@@ -8,13 +8,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLanguage } from "@/hooks/use-language";
 import { CopilotExecutionPolicyPanel } from "./copilot-execution-policy-panel";
+import { CopilotInstructionsPanel } from "./copilot-instructions-panel";
 import { CopilotMemoryPanel } from "./copilot-memory-panel";
 import { CopilotStatusBar } from "./copilot-runtime-panel";
 import { CopilotSettingsShell } from "./copilot-settings-shell";
 import { CopilotTeamPanel } from "./copilot-team-panel";
 import { useSettingsCopy } from "./settings-copy";
 
-/** Copilot settings hub: default model & reasoning, execution policy, team, and memory. */
+/** Copilot settings hub: default model & reasoning, execution policy, team, standing instructions, and memory. */
 export function CopilotSettingsPage() {
   const { t } = useLanguage();
   const copy = useSettingsCopy();
@@ -43,6 +44,7 @@ export function CopilotSettingsPage() {
         </Card>
         <CopilotExecutionPolicyPanel />
         <CopilotTeamPanel />
+        <CopilotInstructionsPanel />
         <CopilotMemoryPanel />
       </div>
     </CopilotSettingsShell>

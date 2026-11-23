@@ -33,7 +33,7 @@ import { executeAgentTool, MAX_TOOL_OUTPUT_BYTES } from "./tool-registry.js";
 import type { AgentLlmClient, AgentToolCall } from "./orchestrator-types.js";
 import { CopilotConversationLog } from "./conversation-log.js";
 import { buildCompressedContext } from "./context.js";
-import { AgentMemoryRepository } from "./memory.js";
+import { AgentMemoryRepository, standingInstructionsMessage } from "./memory.js";
 import { listEnabledCopilotPlaybookSummaries } from "./skills/skill-queries.js";
 import { containsSensitiveAgentValue, redactAgentValue, redactAgentText, redactAgentErrorMessage } from "./redaction.js";
 import { createSecurityPolicy, logSecurityDecision } from "./security-policy.js";
@@ -339,6 +339,12 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                     'This is a delegated coding sub-run. Edit files ONLY through the goal sandbox tools (goal_file_write, goal_file_edit, goal_run_checks); the real project is untouched until the owner merges. '
                     + 'Update only the delegated task. Keep changes minimal and focused on the instructions. '
                     + 'Verify with goal_run_checks before reporting success, and end with a short report: what changed, how it was verified, and any remaining risks.' });
+                // Owner standing instructions ride in the cached prefix of every owner run (user, scheduled, goal, fleet).
+                // Channel runs never see owner-global memory; delegated sub-runs report to their parent instead.
+                if (!input.executionMode && !input.channelScope) {
+                    const standing = standingInstructionsMessage(new AgentMemoryRepository(deps.db, input.userId).standingInstructions());
+                    if (standing) prefixMessages.push({ role: 'user', content: standing });
+                }
                 if (input.goalId) {
                     const goalMessage = scopeContextMessage(deps.db, input.userId, input.goalId);
                     if (goalMessage) suffixMessages.push({ role: 'user', content: goalMessage });

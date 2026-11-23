@@ -580,6 +580,8 @@ replaced by a fresh request; its original resource baseline is not rewritten.
 
 `copilot_run_updated` includes `revision` and is a refresh hint; REST is authoritative. Memory endpoints accept `conversationId` for session scope. Global memory rejects project/conversation association; project/session writes require owned scope IDs. Unbound historical session memories are excluded from recall. `write_memory` is an operation, not a scheduled read.
 
+Standing instructions are memory entries of kind `instruction`: global scope only, at most 20 entries of at most 2000 characters each (`COPILOT_INSTRUCTION_SCOPE` / `COPILOT_INSTRUCTION_TOO_LONG` → 400, `COPILOT_INSTRUCTION_LIMIT` → 409). Only the owner HTTP endpoint (`POST /api/v1/copilot/memory/entries`) writes them: `memory.write` refuses the kind from a Copilot run or an MCP client, and the model's `write_memory` schema does not accept it. Every owner run without an `executionMode` (chat, scheduled automation, goal and fleet runs) carries them, oldest first, in the cached request prefix; channel-scoped runs and delegated sub-runs do not. Keyword recall and memory search skip them. `GET /api/v1/copilot/memory/entries` accepts an optional `kind` filter.
+
 ### Governed platform actions and mixed-project management (P1, 2026-09-05)
 
 All paths below are under `/api/v1`, require an active authenticated user and

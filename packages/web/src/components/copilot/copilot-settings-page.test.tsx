@@ -15,6 +15,7 @@ vi.mock("@/lib/copilot-api", () => ({
   updateCopilotPreferences: vi.fn().mockResolvedValue({ modelId: null, thinkingEffort: "medium" }),
 }));
 vi.mock("./copilot-memory-panel", () => ({ CopilotMemoryPanel: () => <div>Memory</div> }));
+vi.mock("./copilot-instructions-panel", () => ({ CopilotInstructionsPanel: () => <div>Instructions</div> }));
 vi.mock("./copilot-execution-policy-panel", () => ({ CopilotExecutionPolicyPanel: () => null }));
 vi.mock("./copilot-team-panel", () => ({ CopilotTeamPanel: () => null }));
 

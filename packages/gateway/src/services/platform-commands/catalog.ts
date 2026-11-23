@@ -57,7 +57,7 @@ function terminalProgressEmitter(ctx: CommandContext, projectId: string, command
         bus.emitEvent({ ...base, outputTail: String(redactAgentValue(outputTail)), status, occurredAt: new Date() });
     };
 }
-export const memoryWriteInput = z.object({ kind: z.enum(['fact', 'preference', 'decision', 'project_note']), scope: z.enum(['global', 'project', 'session']), text: z.string().min(1).max(8192), projectId: id.optional(), conversationId: id.optional(), metadata: z.record(z.unknown()).optional() }).strict();
+export const memoryWriteInput = z.object({ kind: z.enum(['fact', 'preference', 'decision', 'project_note', 'instruction']), scope: z.enum(['global', 'project', 'session']), text: z.string().min(1).max(8192), projectId: id.optional(), conversationId: id.optional(), metadata: z.record(z.unknown()).optional() }).strict();
 export const machineRootRegisterInput = z.object({ label: z.string().trim().min(1).max(200), path: z.string().trim().min(1).max(1024) }).strict();
 export const machineRootUnregisterInput = z.object({ rootId: id }).strict();
 function project(ctx: CommandContext, id: string) {
@@ -245,6 +245,9 @@ export function createPlatformCommands(): Map<string, PlatformCommand> {
         command({ id: 'memory.write', effect: 'database', inputSchema: memoryWriteInput,
             resolve(ctx, input) {
                 const v = memoryWriteInput.parse(input);
+                // Standing instructions steer every later run: only the owner writes them, never a run or an MCP client.
+                if (v.kind === 'instruction' && (v.scope !== 'global' || ctx.actionOrigin?.kind === 'copilot' || ctx.mcpTokenId))
+                    throw new Error('PLATFORM_MEMORY_INSTRUCTION_OWNER_ONLY');
                 if (v.scope === 'project') {
                     if (!v.projectId)
                         throw new Error('Project memory requires project');

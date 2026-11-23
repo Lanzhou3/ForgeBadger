@@ -28,6 +28,7 @@ import { authenticate } from "../auth/middleware.js";
 import { buildAgentStack, type AgentStackDeps } from "../services/agent/agent-stack.js";
 import { createPlatformTools } from "../services/agent/tools/index.js";
 import { CopilotRunLedger } from "../services/agent/run-ledger.js";
+import { MAX_STANDING_INSTRUCTION_CHARS, MAX_STANDING_INSTRUCTIONS } from "../services/agent/memory.js";
 import { listRunTrace } from "../services/agent/run-trace.js";
 import { AgentError } from "../services/agent/types.js";
 import { CopilotToolPreferenceRepository } from "../db/repositories/copilot-tool-preference-repository.js";
@@ -56,15 +57,16 @@ const sendMessageSchema = z.object({
   mode: z.enum(["plan", "execute"]).optional(),
 }).strict();
 const memoryScopeSchema = z.enum(["global", "project", "session"]);
+const memoryKindSchema = z.enum(["fact", "preference", "decision", "project_note", "instruction"]);
 const writeMemorySchema = z.object({
-  kind: z.enum(["fact", "preference", "decision", "project_note"]),
+  kind: memoryKindSchema,
   scope: memoryScopeSchema,
   text: z.string().trim().min(1).max(8 * 1024),
   projectId: z.string().max(128).optional(),
   conversationId: idSchema.optional(),
   metadata: z.record(z.unknown()).optional()
 }).strict();
-const listMemorySchema = z.object({ scope: memoryScopeSchema.default("global"), projectId: z.string().max(128).optional(), conversationId: idSchema.optional(), limit: z.coerce.number().int().min(1).max(100).optional() }).strict();
+const listMemorySchema = z.object({ kind: memoryKindSchema.optional(), scope: memoryScopeSchema.default("global"), projectId: z.string().max(128).optional(), conversationId: idSchema.optional(), limit: z.coerce.number().int().min(1).max(100).optional() }).strict();
 const searchMemorySchema = z.object({ q: z.string().trim().min(1).max(512), scope: memoryScopeSchema.default("global"), projectId: z.string().max(128).optional(), conversationId: idSchema.optional(), limit: z.coerce.number().int().min(1).max(20).optional() }).strict();
 const toolEnabledSchema = z.object({ enabled: z.boolean() }).strict();
 
@@ -363,10 +365,18 @@ export function createCopilotRoutes(deps: CopilotRouteDeps): Router {
   router.get("/memory/entries", (req, res) => withQuery(req.query, listMemorySchema, res, (value) => {
     const { memory } = buildAgentStack(deps, userId(req));
     const scope = { scope: value.scope ?? "global", ...(value.projectId !== undefined ? { projectId: value.projectId } : {}), ...(value.conversationId ? {conversationId:value.conversationId} : {}) };
-    res.json(ok({ entries: memory.list(scope, value.limit ?? 50) }));
+    res.json(ok({ entries: memory.list(scope, value.limit ?? 50, value.kind) }));
   }));
 
   router.post("/memory/entries", (req, res) => withBody(req.body, writeMemorySchema, res, async (value) => {
+    if (value.kind === "instruction") {
+      if (value.scope !== "global" || value.projectId !== undefined || value.conversationId !== undefined)
+        return res.status(400).json({ code: 1, message: "Standing instructions are global", details: { code: "COPILOT_INSTRUCTION_SCOPE" } });
+      if (Array.from(value.text).length > MAX_STANDING_INSTRUCTION_CHARS)
+        return res.status(400).json({ code: 1, message: `A standing instruction is at most ${MAX_STANDING_INSTRUCTION_CHARS} characters`, details: { code: "COPILOT_INSTRUCTION_TOO_LONG" } });
+      if (buildAgentStack(deps, userId(req)).memory.standingInstructions().length >= MAX_STANDING_INSTRUCTIONS)
+        return res.status(409).json({ code: 1, message: `At most ${MAX_STANDING_INSTRUCTIONS} standing instructions`, details: { code: "COPILOT_INSTRUCTION_LIMIT" } });
+    }
     try {
       const entry=await new PlatformActions({db:deps.db,userId:userId(req)},createPlatformCommands()).executeOwner("memory.write",value,randomUUID());
       res.status(201).json(ok({entry}));

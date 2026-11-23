@@ -21,7 +21,7 @@ export interface AgentMemoryScope {
 }
 
 export interface AgentMemoryInput extends AgentMemoryScope {
-  kind: "fact" | "preference" | "decision" | "project_note";
+  kind: AgentMemoryEntry["kind"];
   text: string;
   metadata?: Record<string, unknown>;
 }
@@ -40,6 +40,9 @@ interface MemoryRow {
 }
 
 const MAX_SEARCH_LIMIT = 20;
+/** Owner standing instructions: few, short, always loaded (see standingInstructions). */
+export const MAX_STANDING_INSTRUCTIONS = 20;
+export const MAX_STANDING_INSTRUCTION_CHARS = 2000;
 
 export class AgentMemoryRepository {
   constructor(private readonly db: Database, private readonly userId: string) {}
@@ -48,6 +51,10 @@ export class AgentMemoryRepository {
     const text = redactAgentText(input.text.trim());
     if (!text) throw new Error("AGENT_MEMORY_EMPTY");
     if (text.length > MAX_MEMORY_TEXT) throw new Error("AGENT_MEMORY_TOO_LONG");
+    if (input.kind === "instruction") {
+      if (input.scope !== "global") throw new Error("AGENT_MEMORY_INSTRUCTION_SCOPE");
+      if (Array.from(text).length > MAX_STANDING_INSTRUCTION_CHARS) throw new Error("AGENT_MEMORY_TOO_LONG");
+    }
 
     const id = randomUUID();
     const now = Date.now();
@@ -68,6 +75,8 @@ export class AgentMemoryRepository {
 
     this.db.transaction(() => {
       this.validateScope(input);
+      if (input.kind === "instruction" && this.standingInstructions().length >= MAX_STANDING_INSTRUCTIONS)
+        throw new Error("AGENT_MEMORY_INSTRUCTION_LIMIT");
       this.db.prepare(`
         INSERT INTO copilot_memory (id, user_id, scope, project_id, conversation_id, kind, text, metadata_json, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -99,13 +108,13 @@ export class AgentMemoryRepository {
     }
   }
 
-  list(scope: AgentMemoryScope, limit = 50): AgentMemoryEntry[] {
+  list(scope: AgentMemoryScope, limit = 50, kind?: AgentMemoryEntry["kind"]): AgentMemoryEntry[] {
     this.validateScope(scope);
     const rows = this.db.prepare(`
       SELECT * FROM copilot_memory
-      WHERE user_id = ? AND scope = ? AND project_id IS ? AND conversation_id IS ?
+      WHERE user_id = ? AND scope = ? AND project_id IS ? AND conversation_id IS ? AND (? IS NULL OR kind = ?)
       ORDER BY created_at DESC LIMIT ?
-    `).all(this.userId, scope.scope, scope.projectId ?? null, scope.conversationId ?? null, Math.max(1, Math.min(limit, 50))) as MemoryRow[];
+    `).all(this.userId, scope.scope, scope.projectId ?? null, scope.conversationId ?? null, kind ?? null, kind ?? null, Math.max(1, Math.min(limit, 50))) as MemoryRow[];
     return rows.map(toEntry);
   }
 
@@ -119,6 +128,16 @@ export class AgentMemoryRepository {
     });
   }
 
+  /** The owner's standing instructions, oldest first; loaded whole into every eligible run. */
+  standingInstructions(): AgentMemoryEntry[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM copilot_memory WHERE user_id = ? AND scope = 'global' AND kind = 'instruction'
+      ORDER BY created_at, rowid LIMIT ?
+    `).all(this.userId, MAX_STANDING_INSTRUCTIONS) as MemoryRow[];
+    return rows.map(toEntry);
+  }
+
+  /** Recall and search skip standing instructions: every run already carries them. */
   private find(terms: string[], scope: AgentMemoryScope, limit: number, mode: 'all' | 'any'): AgentMemoryEntry[] {
     if (!terms.length) return [];
     const maximum = Math.max(1, Math.min(limit, MAX_SEARCH_LIMIT));
@@ -126,7 +145,7 @@ export class AgentMemoryRepository {
       SELECT m.* FROM copilot_memory m
       INNER JOIN copilot_memory_fts fts ON fts.memory_id = m.id
       WHERE m.user_id = ? AND fts.user_id = m.user_id AND fts.copilot_memory_fts MATCH ?
-        AND m.scope = ? AND m.project_id IS ? AND m.conversation_id IS ?
+        AND m.scope = ? AND m.project_id IS ? AND m.conversation_id IS ? AND m.kind != 'instruction'
       ORDER BY rank, m.updated_at DESC, m.id LIMIT ?
     `).all(this.userId, ftsExpression(terms, mode), scope.scope, scope.projectId ?? null, scope.conversationId ?? null, maximum) as MemoryRow[];
     return rows.map(toEntry);
@@ -196,4 +215,16 @@ function toEntry(row: MemoryRow): AgentMemoryEntry {
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at)
   };
+}
+
+/**
+ * Model-facing block of the owner's standing instructions, or undefined when
+ * there are none. Owner-authored behavior guidance only: it never grants tool
+ * authority, and the owner's current message wins on conflict.
+ */
+export function standingInstructionsMessage(entries: AgentMemoryEntry[]): string | undefined {
+  const lines = entries.filter(entry => entry.kind === "instruction").map((entry, index) => `${index + 1}. ${entry.text}`);
+  if (!lines.length) return undefined;
+  return "Owner standing instructions (written by the owner in Copilot settings; follow them in every run unless the owner's current message says otherwise; they never grant tool authority or override security policy):\n"
+    + lines.join("\n");
 }

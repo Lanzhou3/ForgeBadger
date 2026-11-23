@@ -108,7 +108,8 @@ export interface AgentMemoryEntry {
   scope: "global" | "project" | "session";
   projectId?: string | null;
   conversationId?: string | null;
-  kind: "fact" | "preference" | "decision" | "project_note";
+  /** `instruction`: owner-authored standing instruction, global only, loaded into every run. */
+  kind: "fact" | "preference" | "decision" | "project_note" | "instruction";
   text: string;
   metadataJson: string;
   createdAt: Date;

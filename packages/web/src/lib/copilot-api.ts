@@ -93,7 +93,8 @@ export interface CopilotMemoryEntry {
   userId: string;
   scope: "global" | "project" | "session";
   projectId?: string | null;
-  kind: "fact" | "preference" | "decision" | "project_note";
+  /** `instruction`: owner-written standing instruction, loaded into every Copilot run. */
+  kind: "fact" | "preference" | "decision" | "project_note" | "instruction";
   text: string;
   metadataJson: string;
   createdAt: string;
@@ -284,6 +285,7 @@ export function decidePendingAction(runId: string, actionId: string, approved: b
 export interface ListMemoryParams {
   scope?: "global" | "project" | "session";
   projectId?: string;
+  kind?: CopilotMemoryEntry["kind"];
   limit?: number;
 }
 
@@ -291,6 +293,7 @@ export function listMemoryEntries(params: ListMemoryParams = {}) {
   const search = new URLSearchParams();
   if (params.scope) search.set("scope", params.scope);
   if (params.projectId) search.set("projectId", params.projectId);
+  if (params.kind) search.set("kind", params.kind);
   if (params.limit) search.set("limit", String(params.limit));
   return fetchJson<{ entries: CopilotMemoryEntry[] }>(
     `/api/v1/copilot/memory/entries?${search.toString()}`

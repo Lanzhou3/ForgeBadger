@@ -49,6 +49,18 @@ describe("CopilotMemoryPanel", () => {
     expect(screen.getByText("没有匹配的记忆条目。")).toBeTruthy();
   });
 
+  it("leaves standing instructions to their own card", async () => {
+    vi.mocked(copilotApi.listMemoryEntries).mockResolvedValue({
+      entries: [
+        { id: "m1", userId: "u1", scope: "global", kind: "fact", text: "Visible fact", metadataJson: "{}", createdAt: "", updatedAt: "" },
+        { id: "m2", userId: "u1", scope: "global", kind: "instruction", text: "Hidden instruction", metadataJson: "{}", createdAt: "", updatedAt: "" },
+      ],
+    });
+    mount();
+    expect(await screen.findByText("Visible fact")).toBeTruthy();
+    expect(screen.queryByText("Hidden instruction")).toBeNull();
+  });
+
   it("hides search input when 3 or fewer entries exist", async () => {
     vi.mocked(copilotApi.listMemoryEntries).mockResolvedValue({
       entries: [

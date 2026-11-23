@@ -40,7 +40,8 @@ export function CopilotMemoryPanel() {
     },
   });
 
-  const entries = memory.data?.entries ?? [];
+  // Standing instructions have their own card (CopilotInstructionsPanel).
+  const entries = (memory.data?.entries ?? []).filter((entry) => entry.kind !== "instruction");
 
   const scopeLabel = (scope: string) =>
     scope === "global" ? copy.memoryScopeGlobal : scope === "project" ? copy.memoryScopeProject : scope === "session" ? copy.memoryScopeSession : scope;
