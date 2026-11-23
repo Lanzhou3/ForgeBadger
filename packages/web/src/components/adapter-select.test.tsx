@@ -114,13 +114,17 @@ describe("AdapterSelect", () => {
     ).toBe("true");
   });
 
-  it("hides undetected adapters when showMissing is false", async () => {
+  it("hides missing and check_failed adapters when showMissing is false", async () => {
+    discoverAdaptersMock.mockResolvedValue({
+      adapters: [CLAUDE, CODEX, makeAdapter("kimi", { available: false, status: "check_failed" })],
+    });
     renderAdapterSelect({ value: "claude", showMissing: false });
 
     await openAdapterSelect();
 
     await screen.findByRole("option", { name: "Claude Code" });
     expect(screen.queryByRole("option", { name: /Codex/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /kimi/i })).toBeNull();
   });
 
   it("labels a failed probe as detection failed rather than missing", async () => {

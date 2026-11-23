@@ -242,6 +242,7 @@ export function SessionLaunchDialog({
                   <Label htmlFor="launch-adapter">{t("common.aiTool")}</Label>
                   <AdapterSelect
                     id="launch-adapter"
+                    showMissing={false}
                     ariaLabel={t("common.aiTool")}
                     className="h-10 w-full"
                     value={adapter}

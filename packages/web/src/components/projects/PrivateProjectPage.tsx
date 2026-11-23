@@ -735,6 +735,7 @@ export default function ProjectDetailPage({
             <div className="flex flex-wrap items-center gap-2">
               <AdapterSelect
                 id="runtime-adapter"
+                showMissing={false}
                 ariaLabel={t("projects.selectRuntimeCli")}
                 value={selectedRuntimeAdapter || ""}
                 onValueChange={setSelectedRuntimeAdapter}
