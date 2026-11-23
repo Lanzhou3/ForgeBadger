@@ -87,7 +87,7 @@ function FleetBody({ fleetId, data, team, teamFailed }: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
-  const { fleet, tasks, journal, timers, pendingEvents, leadActive } = data;
+  const { fleet, tasks, journal, timers, pendingEvents, leadActive, leadApproval } = data;
   const live = fleet.status === "active";
   const view: View = pickedView ?? (narrow ? "flow" : "board");
 
@@ -161,8 +161,8 @@ function FleetBody({ fleetId, data, team, teamFailed }: {
           </div>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <span aria-hidden className={cn("size-2 rounded-full", leadActive ? "bg-brand-accent motion-safe:animate-[forgebadger-pulse-dot_1.4s_ease-in-out_infinite]" : "bg-muted-foreground/40")} />
-              {leadActive ? copy.leadRunning : copy.leadIdle}
+              <span aria-hidden className={cn("size-2 rounded-full", leadApproval ? "bg-hue-gold" : leadActive ? "bg-brand-accent motion-safe:animate-[forgebadger-pulse-dot_1.4s_ease-in-out_infinite]" : "bg-muted-foreground/40")} />
+              {leadApproval ? copy.leadAwaitingApproval : leadActive ? copy.leadRunning : copy.leadIdle}
             </span>
             {pendingEvents > 0 ? <span>{copy.pendingEvents(pendingEvents)}</span> : null}
             <span>{copy.listCounts(tasks.filter((task) => task.status !== "cancelled").length, done)}</span>
@@ -188,6 +188,14 @@ function FleetBody({ fleetId, data, team, teamFailed }: {
         <p role="status" className="rounded-md border border-hue-gold/40 bg-hue-gold/10 px-3 py-2 text-sm">
           <span className="font-medium">{copy.pausedReason}</span> {copy.pausedReasons[fleet.pausedReason] ?? fleet.pausedReason}
         </p>
+      ) : null}
+      {leadApproval ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hue-gold/40 bg-hue-gold/10 px-3 py-2 text-sm">
+          <span>{copy.approvalBanner(leadApproval.toolName)}</span>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/copilot?c=${encodeURIComponent(leadApproval.conversationId)}`}>{copy.openApproval}</Link>
+          </Button>
+        </div>
       ) : null}
       {actionError ? <p role="alert" className="text-sm text-destructive">{actionError instanceof Error ? actionError.message : copy.actionFailed}</p> : null}
       {teamFailed ? <p role="status" className="text-xs text-muted-foreground">{copy.teamLoadFailed}</p> : null}

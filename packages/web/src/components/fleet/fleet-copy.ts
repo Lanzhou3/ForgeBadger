@@ -54,6 +54,11 @@ const zh = {
   actionFailed: "操作失败，请重试。",
   leadRunning: "旗舰运行中",
   leadIdle: "旗舰空闲",
+  leadAwaitingApproval: "等待审批",
+  approvalBanner: (toolName: string | null) => toolName
+    ? `旗舰正在等待你审批操作（${toolName}），新事件暂时排队。`
+    : "旗舰正在等待你审批操作，新事件暂时排队。",
+  openApproval: "前往审批",
   pendingEvents: (n: number) => `${n} 个事件排队`,
   workspaceBranch: (branch: string) => `工作区：${branch}`,
   workspaceNone: "工作区尚未建立",
@@ -210,6 +215,11 @@ const en: Copy = {
   actionFailed: "That did not work; please retry.",
   leadRunning: "Flagship running",
   leadIdle: "Flagship idle",
+  leadAwaitingApproval: "Awaiting approval",
+  approvalBanner: (toolName: string | null) => toolName
+    ? `The flagship is waiting for your approval (${toolName}); new events are queued meanwhile.`
+    : "The flagship is waiting for your approval; new events are queued meanwhile.",
+  openApproval: "Review approval",
   pendingEvents: (n) => `${n} event(s) queued`,
   workspaceBranch: (branch) => `Workspace: ${branch}`,
   workspaceNone: "No workspace yet",
@@ -357,6 +367,11 @@ const zhTW: Copy = {
   actionFailed: "操作失敗，請重試。",
   leadRunning: "旗艦執行中",
   leadIdle: "旗艦閒置",
+  leadAwaitingApproval: "等待審批",
+  approvalBanner: (toolName: string | null) => toolName
+    ? `旗艦正在等待你審批操作（${toolName}），新事件暫時排隊。`
+    : "旗艦正在等待你審批操作，新事件暫時排隊。",
+  openApproval: "前往審批",
   pendingEvents: (n) => `${n} 個事件排隊中`,
   workspaceBranch: (branch) => `工作區：${branch}`,
   workspaceNone: "工作區尚未建立",

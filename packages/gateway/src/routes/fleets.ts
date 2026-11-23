@@ -186,7 +186,8 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
       journal: store.recentJournal(fleet.id, JOURNAL_LIMIT).map(journalDto),
       timers: new FleetTimers(deps.db, owner).listPending(fleet.id).map(timerDto),
       pendingEvents: new FleetInbox(deps.db, owner).countPending(fleet.id),
-      leadActive: store.hasActiveGoalRun(fleet.id) || store.hasActiveRun(fleet.conversation_id)
+      leadActive: store.hasActiveGoalRun(fleet.id) || store.hasActiveRun(fleet.conversation_id),
+      leadApproval: store.activeApproval(fleet.id)
     }));
   }));
 

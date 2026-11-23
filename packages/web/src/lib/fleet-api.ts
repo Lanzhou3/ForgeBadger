@@ -75,6 +75,13 @@ export interface FleetTimer {
   note: string;
 }
 
+export interface FleetPendingApproval {
+  runId: string;
+  conversationId: string;
+  pendingActionId: string | null;
+  toolName: string | null;
+}
+
 export interface FleetDetail {
   fleet: Fleet;
   tasks: FleetTask[];
@@ -82,6 +89,7 @@ export interface FleetDetail {
   timers: FleetTimer[];
   pendingEvents: number;
   leadActive: boolean;
+  leadApproval?: FleetPendingApproval | null;
 }
 
 /** Same shape as the Goal team view. */

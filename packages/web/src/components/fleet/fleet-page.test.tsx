@@ -171,3 +171,15 @@ it("switches to the flow list", async () => {
   expect(await screen.findByRole("region", { name: "任务走向" })).toBeTruthy();
   expect(screen.getByText("旗舰在等你回答")).toBeTruthy();
 });
+
+it("shows the awaiting-approval indicator and banner linking to the flagship conversation", async () => {
+  vi.mocked(api.getFleet).mockResolvedValue(detailOf({
+    leadActive: true,
+    leadApproval: { runId: "r1", conversationId: "conv-flagship", pendingActionId: "pa1", toolName: "goal_dispatch_task" },
+  }));
+  mount();
+  expect(await screen.findByText("等待审批")).toBeTruthy();
+  expect(screen.getByText(/goal_dispatch_task/)).toBeTruthy();
+  const link = screen.getByRole("link", { name: "前往审批" }) as HTMLAnchorElement;
+  expect(link.getAttribute("href")).toBe("/copilot?c=conv-flagship");
+});

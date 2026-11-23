@@ -186,11 +186,13 @@ export function createGoalDelegateTools(): AgentTool[] {
         if (!isAdapterId(aiTool)) throw new AgentError('COPILOT_GOAL_INPUT_INVALID', `Unknown adapter '${aiTool}'`);
         assertAdapterAutonomy(aiTool);
         const task = taskOf(store, goalId, taskId);
-        // Fleet scope only: a held task waits for the owner; parallel work may not overlap a running file scope.
+        // Fleet scope only: a held task waits for the owner; parallel work may not overlap a running or unintegrated file scope.
         const fleetTask = isFleetStore(store) ? store.getTask(goalId, taskId) : undefined;
-        if (fleetTask) {
+        if (fleetTask && isFleetStore(store)) {
           assertFleetTaskDispatchable(fleetTask);
-          if (parsed.parallel === true && isFleetStore(store)) assertNoFileScopeOverlap(store, goalId, fleetTask);
+          const fleetGoal = store.getGoal(goalId);
+          if (parsed.parallel === true || (fleetGoal && await taskWorkspaceState(db, fleetGoal, taskId) !== 'none'))
+            await assertNoFileScopeOverlap(db, store, goalId, fleetTask);
         }
         // The board's dependency graph gates CLI work exactly like PM dispatch.
         const board = linkedWorkItem(db, context.userId, store.getGoal(goalId)!, task);
@@ -229,7 +231,7 @@ export function createGoalDelegateTools(): AgentTool[] {
         // Fleets record which member got the task; goals ignore it.
         store.setTaskDispatched(goalId, taskId, session.id, member?.id ?? null);
         let result: Awaited<ReturnType<typeof dispatchSessionInput>>;
-        const fleetNotes = fleetTask ? fleetDispatchNotes(db, context.userId, goalId, fleetTask, member?.id) : '';
+        const fleetNotes = fleetTask ? fleetDispatchNotes(db, context.userId, goalId, fleetTask, member?.id, store.getGoal(goalId)) : '';
         try { result = await dispatchSessionInput(sessionManager, session.id, adapter, `${instructions}${rolePreamble(member)}${fleetNotes}${workspaceNote(workspace, taskTree)}`, {}); }
         catch (error) { store.settleDispatch(taskId, 'failed'); throw error; }
         store.appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null,

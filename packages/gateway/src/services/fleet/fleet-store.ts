@@ -24,6 +24,15 @@ import type { WorkStore } from '../agent/work-store.js';
 export const FLEET_STATUSES = ['active', 'paused'] as const;
 export type FleetStatus = (typeof FLEET_STATUSES)[number];
 export type FleetTaskCreator = 'owner' | 'lead';
+/** Consecutive completed lead runs that changed nothing on the board before the fleet pauses (`no_progress`). */
+export const NO_PROGRESS_RUN_LIMIT = 6;
+
+export interface FleetPendingApproval {
+  runId: string;
+  conversationId: string;
+  pendingActionId: string | null;
+  toolName: string | null;
+}
 
 export interface FleetRow {
   id: string; user_id: string; project_id: string; conversation_id: string;
@@ -371,6 +380,23 @@ export class FleetStore implements WorkStore {
   hasActiveRun(conversationId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM copilot_runs WHERE user_id=? AND conversation_id=? AND status IN ('pending','running','awaiting_approval') LIMIT 1`)
       .get(this.userId, conversationId);
+  }
+
+  /** Pending owner approval stalling the flagship run of this fleet, if any. */
+  activeApproval(fleetId: string): FleetPendingApproval | null {
+    const run = this.db.prepare(`SELECT id, conversation_id FROM copilot_runs
+        WHERE user_id=? AND goal_id=? AND status='awaiting_approval' ORDER BY updated_at DESC, rowid DESC LIMIT 1`)
+      .get(this.userId, fleetId) as { id: string; conversation_id: string } | undefined;
+    if (!run) return null;
+    const action = this.db.prepare(`SELECT id, tool FROM copilot_pending_actions
+        WHERE user_id=? AND run_id=? AND status='pending' ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+      .get(this.userId, run.id) as { id: string; tool: string } | undefined;
+    return {
+      runId: run.id,
+      conversationId: run.conversation_id,
+      pendingActionId: action?.id ?? null,
+      toolName: action?.tool ?? null
+    };
   }
 
   // --- internals -------------------------------------------------------------

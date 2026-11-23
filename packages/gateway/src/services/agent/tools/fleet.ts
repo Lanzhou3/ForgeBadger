@@ -105,8 +105,14 @@ export function createFleetTools(): AgentTool[] {
       async execute(input, context) {
         const fleet = fleetForLeadRun(context);
         const parsed = writeNoteInput.parse(input);
-        const note = new FleetNotes(context.db as Database, context.userId).write(fleet.id, parsed.scope, parsed.refId, parsed.body);
-        return { note: { scope: note.scope, refId: note.ref_id, chars: Array.from(note.body).length, updatedAt: new Date(note.updated_at).toISOString() } };
+        const db = context.db as Database;
+        const note = new FleetNotes(db, context.userId).write(fleet.id, parsed.scope, parsed.refId, parsed.body);
+        const chars = Array.from(note.body).length;
+        if (note.scope === 'member') {
+          new FleetStore(db, context.userId).appendJournal(fleet.id, runIdOf(context),
+            `Updated member note for '${note.ref_id}' (${chars} chars).`);
+        }
+        return { note: { scope: note.scope, refId: note.ref_id, chars, updatedAt: new Date(note.updated_at).toISOString() } };
       }
     },
     {

@@ -3,10 +3,11 @@ import type { Database } from '../../../db/types.js';
 import { ProjectRepository } from '../../../db/repositories/project-repository.js';
 import { AgentError } from '../types.js';
 import type { GoalRow, GoalTaskRow } from '../goal-store.js';
-import { workStore } from '../work-store.js';
-import { assertScopeTaskOpen } from '../../fleet/fleet-dispatch.js';
+import { isFleetStore, workStore } from '../work-store.js';
+import { assertFleetChangesInScope, assertScopeTaskOpen, findModifiedVerifySurfacePaths } from '../../fleet/fleet-dispatch.js';
 import { ensureGoalWorkspace } from '../goal-workspace.js';
-import { ensureTaskWorkspace, integrateTaskWorkspace, sharedTreeWriters, taskWorkspaceIdentity, taskWorkspaceState } from '../goal-task-workspace.js';
+import { hasAvailableCrossCliReviewer, readReviewState, writerAdapterOf } from '../goal-review.js';
+import { ensureTaskWorkspace, integrateTaskWorkspace, listTaskWorkspaceChanges, sharedTreeWriters, taskWorkspaceIdentity, taskWorkspaceState, taskWorktreeExists } from '../goal-task-workspace.js';
 import { goalIdForRun } from './goals.js';
 import type { AgentTool } from '../tool-registry.js';
 
@@ -44,13 +45,51 @@ export function createGoalIntegrateTools(): AgentTool[] {
       await ensureGoalWorkspace(db, context.userId, goal, project);
       const fresh = store.getGoal(goalId)!;
       await assertReady(db, context.userId, fresh, task);
+      let modifiedVerifyFiles: string[] = [];
+      let verifySurfaceWarning: string | undefined;
+      const fleetMode = isFleetStore(store);
+      if (fleetMode) {
+        const pendingChanges = await listTaskWorkspaceChanges(db, fresh, taskId);
+        const fleetTask = store.getTask(goalId, taskId)!;
+        assertFleetChangesInScope(fleetTask, pendingChanges.map(change => change.path));
+        modifiedVerifyFiles = findModifiedVerifySurfacePaths(pendingChanges);
+        if (modifiedVerifyFiles.length) {
+          const verified = verifiedTree(task.evidence);
+          const state = readReviewState(db, goalId, taskId);
+          const approved = !!verified && state.attempts.some(attempt => attempt.status === 'reported' && attempt.tree === verified && attempt.report?.verdict === 'approve');
+          if (!approved) {
+            if (hasAvailableCrossCliReviewer(writerAdapterOf(db, context.userId, task))) {
+              throw new AgentError('COPILOT_GOAL_REVIEW_REQUIRED',
+                `Task #${fleetTask.seq} modified or deleted existing test/verify files (${modifiedVerifyFiles.slice(0, 10).join(', ')}). `
+                + 'Run a cross-CLI review (goal_review_task) and get an \'approve\' verdict on the current verified tree before integrating, or hold the task (fleet_hold_task) for the owner.');
+            }
+            verifySurfaceWarning = `Task #${fleetTask.seq} modified or deleted existing test/verify files (${modifiedVerifyFiles.slice(0, 10).join(', ')}); no cross-CLI reviewer is configured, so verify carefully before passing.`;
+          }
+        }
+      }
       const { commit, changes } = await integrateTaskWorkspace(db, context.userId, fresh, taskId);
       const changedFiles = changes.map(change => `${change.status}: ${change.path}`);
-      store.appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null,
+      const runId = typeof context.runId === 'string' ? context.runId : null;
+      store.appendJournal(goalId, runId,
         `Integrated task '${taskId}' into the goal branch at ${commit.slice(0, 12)} (${changes.length ? `${changes.length} files` : 'nothing new'}).`);
+      if (verifySurfaceWarning) store.appendJournal(goalId, runId, verifySurfaceWarning);
+      let concurrentTasks: Array<{ id: string; seq: number; description: string; status: string }> | undefined;
+      let recommendedFleetChecks: string[] | undefined;
+      if (fleetMode) {
+        const tasksAfter = store.listTasks(goalId);
+        concurrentTasks = tasksAfter
+          .filter(other => other.id !== taskId && other.status !== 'passes' && other.status !== 'cancelled'
+            && (other.dispatch_status === 'running' || taskWorktreeExists(db, fresh, other.id)))
+          .map(other => ({ id: other.id, seq: other.seq, description: other.description, status: other.status }));
+        recommendedFleetChecks = [...new Set(tasksAfter.map(entry => entry.verify_command?.trim()).filter((cmd): cmd is string => Boolean(cmd)))].slice(0, 10);
+      }
       return {
         integrated: true, commit, changedFiles: changedFiles.slice(0, MAX_REPORTED_FILES),
         changedFileCount: changedFiles.length, conflicts: [],
+        ...(modifiedVerifyFiles.length ? { modifiedVerifyFiles: modifiedVerifyFiles.slice(0, 20) } : {}),
+        ...(verifySurfaceWarning ? { verifySurfaceWarning } : {}),
+        ...(concurrentTasks ? { concurrentTasks } : {}),
+        ...(recommendedFleetChecks ? { recommendedFleetChecks } : {}),
         note: 'Tasks were verified separately: re-run the relevant checks on the goal tree (goal_run_checks without taskId) before relying on the combined result.'
       };
     }

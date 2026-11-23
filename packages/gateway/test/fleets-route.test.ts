@@ -31,7 +31,7 @@ const FLEET_KEYS = ["createdAt", "grants", "id", "instructions", "pausedReason",
 const LIST_KEYS = ["id", "pausedReason", "projectId", "projectName", "status", "taskDone", "taskHeld", "taskRunning", "taskTotal", "title", "updatedAt"];
 const TASK_KEYS = ["boardStatus", "createdAt", "createdBy", "description", "details", "dispatchStatus", "dispatchUpdatedAt", "dispatchedSessionId", "evidence",
   "fileScope", "goalId", "hold", "id", "memberId", "note", "seq", "status", "updatedAt", "verifiedAt", "verifyCommand", "verifyExitCode", "workItemId"];
-const DETAIL_KEYS = ["fleet", "journal", "leadActive", "pendingEvents", "tasks", "timers"];
+const DETAIL_KEYS = ["fleet", "journal", "leadActive", "leadApproval", "pendingEvents", "tasks", "timers"];
 
 interface Envelope<T> { code: number; message: string; data?: T; details?: { code?: string } }
 type Json = Record<string, unknown>;
@@ -166,6 +166,7 @@ describe("fleets routes", () => {
     assert.equal(typeof (data.timers as Json[])[0]!.dueAt, "number");
     assert.equal(typeof data.pendingEvents, "number");
     assert.equal(typeof data.leadActive, "boolean");
+    assert.equal(data.leadApproval, null);
 
     const team = await call<Json>(token, "GET", `/${fleetId}/team`);
     assert.equal(team.status, 200);
@@ -296,12 +297,17 @@ describe("fleets routes", () => {
     assert.deepEqual(keys(diff.body.data), ["files", "truncated", "unintegratedTasks"]);
     assert.deepEqual(diff.body.data!.unintegratedTasks, [{ taskId: inflight.id, description: "In flight" }]);
 
-    // An active flagship run blocks.
+    // An active flagship run blocks, and an awaiting_approval run surfaces leadApproval.
     const conversation = (db.prepare("SELECT conversation_id FROM fleets WHERE id=?").get(fleetId) as { conversation_id: string }).conversation_id;
     const leadRun = randomUUID();
-    db.prepare("INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,input_json,created_at,updated_at) VALUES(?,?,?,'running',?,'{}',?,?)")
+    db.prepare("INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,input_json,created_at,updated_at) VALUES(?,?,?,'awaiting_approval',?,'{}',?,?)")
       .run(leadRun, userId, conversation, fleetId, Date.now(), Date.now());
-    assert.equal((await call<Json>(token, "GET", `/${fleetId}`)).body.data!.leadActive, true);
+    const pendingActionId = randomUUID();
+    db.prepare("INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)")
+      .run(pendingActionId, leadRun, userId, "goal_dispatch_task", "{}", "digest", Date.now(), Date.now());
+    const detailWithApproval = (await call<Json>(token, "GET", `/${fleetId}`)).body.data!;
+    assert.equal(detailWithApproval.leadActive, true);
+    assert.deepEqual(detailWithApproval.leadApproval, { runId: leadRun, conversationId: conversation, pendingActionId, toolName: "goal_dispatch_task" });
     const busy = await call(token, "POST", `/${fleetId}/merge`);
     assert.deepEqual([busy.status, busy.body.details?.code], [409, "COPILOT_GOAL_STATE"]);
     db.prepare("UPDATE copilot_runs SET status='completed' WHERE id=?").run(leadRun);

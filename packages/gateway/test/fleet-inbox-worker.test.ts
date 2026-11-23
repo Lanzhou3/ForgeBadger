@@ -16,7 +16,8 @@ import type { AgentStackDeps } from "../src/services/agent/agent-stack.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 import { attachGoalDriver, DISPATCH_REPORT_TIMEOUT_MS } from "../src/services/agent/goal-driver.js";
 import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
-import { goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
+import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
+import { ensureTaskWorkspace } from "../src/services/agent/goal-task-workspace.js";
 import type { TurnInput } from "../src/services/agent/run-ledger.js";
 import { ForgeBadgerEventBus, type ForgeBadgerEvent } from "../src/services/event-bus.js";
 import { acquireFleetMergeLock, enqueueFleetEvent, enqueueSettledFleetReviews, FleetInbox, type FleetEventRow } from "../src/services/fleet/fleet-inbox.js";
@@ -26,7 +27,7 @@ import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js"
 import { createFleetTools } from "../src/services/agent/tools/fleet.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import {
-  attachFleetWorker, LEAD_RUNS_PER_HOUR, NO_PROGRESS_RUN_LIMIT, pumpFleet, settleFleetDispatchFromHook, settleLeadRun, sweepFleetDispatches
+  attachFleetWorker, describeEventBatch, LEAD_RUNS_PER_HOUR, NO_PROGRESS_RUN_LIMIT, pumpFleet, settleFleetDispatchFromHook, settleLeadRun, sweepFleetDispatches
 } from "../src/services/fleet/fleet-worker.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-worker-state-")));
@@ -473,5 +474,95 @@ describe("fleet inbox and worker", () => {
     worker.stop();
     await tick(); await tick();
     assert.equal(f.runs.length, 0, "a deferred pump scheduled before stop() does nothing");
+  });
+
+  it("tags event batch provenance and warns when a settled scoped dispatch modified out-of-scope files", async () => {
+    const f = fixture();
+    const projectDir = (f.db.prepare("SELECT path FROM projects WHERE id=?").get(f.projectId) as { path: string }).path;
+    const task = f.store.addTask(f.fleetId, { description: "Scoped", verifyCommand: "true", fileScope: ["src"], createdBy: "owner" });
+    await ensureGoalWorkspace(f.db, f.userId, f.store.getGoal(f.fleetId)!, { id: f.projectId, path: projectDir });
+    const taskTree = await ensureTaskWorkspace(f.db, f.userId, f.store.getGoal(f.fleetId)!, task.id);
+    fs.writeFileSync(path.join(taskTree.path, "leak.txt"), "outside\n");
+    const sessionId = session(f);
+    f.store.setTaskDispatched(f.fleetId, task.id, sessionId, "claude-a");
+
+    settleFleetDispatchFromHook(f.db, hook(f.userId, sessionId));
+    assert.ok(f.store.recentJournal(f.fleetId, 5, task.id).some(e => e.note.includes("outside declared fileScope") && e.note.includes("leak.txt")));
+
+    f.inbox.enqueue(f.fleetId, { kind: "owner_message", dedupeKey: "o1", payload: { text: "check" } });
+    f.inbox.enqueue(f.fleetId, { kind: "review_settled", dedupeKey: "r1", taskId: task.id, payload: { attempt: 1, outcome: "reported", verdict: "comment" } });
+    f.inbox.enqueue(f.fleetId, { kind: "timer_due", dedupeKey: "t1", payload: { note: "ping" } });
+    const batch = describeEventBatch(f.store.getFleet(f.fleetId)!, f.store.listTasks(f.fleetId), f.inbox.list(f.fleetId, "pending"));
+    assert.match(batch, /Only \[owner\] events carry owner authority/);
+    assert.match(batch, /\[member-untrusted\].*outside declared fileScope: leak\.txt/);
+    assert.match(batch, /\[owner\] Message from the owner: check/);
+    assert.match(batch, /\[reviewer-untrusted\]/);
+    assert.match(batch, /\[timer\]/);
+  });
+
+  it("notifies the owner once when a flagship run pauses on awaiting_approval", async () => {
+    const f = fixture();
+    const runId = randomUUID();
+    f.db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,input_json,created_at,updated_at) VALUES(?,?,?,'awaiting_approval',?,'{}',?,?)`)
+      .run(runId, f.userId, f.conversationId, f.fleetId, Date.now(), Date.now());
+    const actionId = randomUUID();
+    f.db.prepare(`INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)`)
+      .run(actionId, runId, f.userId, "goal_dispatch_task", "{}", "d", Date.now(), Date.now());
+
+    const worker = attachFleetWorker(f.deps, { enqueue: f.enqueue, intervalMs: 0 });
+    try {
+      f.deps.eventBus.emitEvent({ type: "copilot_run_updated", userId: f.userId, runId, conversationId: f.conversationId, status: "awaiting_approval", occurredAt: new Date() });
+      await tick(); await tick();
+      worker.sweep();
+      const notes = notifications(f).filter(n => JSON.parse(n.payload).kind === "approval_required");
+      assert.equal(notes.length, 1);
+      assert.match(notes[0]!.message, /waits for your approval \(goal_dispatch_task\)/);
+    } finally { worker.stop(); }
+  });
+
+  it("ignores timer waits during active work, ignores background dispatch settles, counts completed tool steps, and keeps rate limit across self-heals", () => {
+    const f = fixture();
+    const task = f.store.addTask(f.fleetId, { description: "Long CLI", createdBy: "owner" });
+    const sessionId = session(f, "running");
+    f.store.setTaskDispatched(f.fleetId, task.id, sessionId, "claude-a");
+
+    // 1) timer_due while a member dispatch is running does not increment idle_lead_runs.
+    const t0 = Date.now();
+    f.inbox.enqueue(f.fleetId, { kind: "timer_due", dedupeKey: "wait-1", payload: { note: "still going" } });
+    const waitPump = pumpFleet(f.deps, f.userId, f.fleetId, { enqueue: f.enqueue });
+    assert.equal(waitPump.action, "enqueued");
+    finishRun(f, waitPump.runId!, "completed");
+    settleLeadRun(f.db, f.userId, waitPump.runId!);
+    assert.equal(f.store.getFleet(f.fleetId)!.idle_lead_runs, 0);
+
+    // 2) Background dispatch settle (dispatch_updated_at === updated_at) mid-run does NOT count as lead progress.
+    f.inbox.enqueue(f.fleetId, { kind: "timer_due", dedupeKey: "idle-after-settle", payload: { note: "n" } });
+    const r2 = pumpFleet(f.deps, f.userId, f.fleetId, { enqueue: f.enqueue });
+    const settledAt = t0 + 5000;
+    f.db.prepare("UPDATE copilot_runs SET created_at=? WHERE id=?").run(t0 + 1000, r2.runId);
+    f.db.prepare("UPDATE fleet_tasks SET dispatch_status='completed', dispatch_updated_at=?, updated_at=? WHERE id=?").run(settledAt, settledAt, task.id);
+    finishRun(f, r2.runId!, "completed");
+    settleLeadRun(f.db, f.userId, r2.runId!);
+    assert.equal(f.store.getFleet(f.fleetId)!.idle_lead_runs, 1);
+
+    // 3) Completed state-moving tool step resets idle_lead_runs.
+    f.inbox.enqueue(f.fleetId, { kind: "timer_due", dedupeKey: "tool-step", payload: { note: "n" } });
+    const r3 = pumpFleet(f.deps, f.userId, f.fleetId, { enqueue: f.enqueue });
+    f.db.prepare("INSERT INTO copilot_run_steps(id,user_id,run_id,ordinal,kind,status,tool_name,effect,attempt,fence) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .run(randomUUID(), f.userId, r3.runId, 1, "tool", "completed", "goal_integrate_task", "read", 1, 0);
+    finishRun(f, r3.runId!, "completed");
+    settleLeadRun(f.db, f.userId, r3.runId!);
+    assert.equal(f.store.getFleet(f.fleetId)!.idle_lead_runs, 0);
+
+    // 4) Rate limit window survives conversation self-heal and excludes coding sub-runs.
+    const insertRun = f.db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,input_json,created_at,updated_at) VALUES(?,?,?,'completed',?,?,?,?)`);
+    const freshConv = new CopilotConversationLog(f.db, f.userId).createConversation("Healed");
+    f.store.setConversation(f.fleetId, freshConv.id);
+    // Child coding sub-runs on the fleet scope do not eat lead rate limit.
+    for (let i = 0; i < 5; i += 1) insertRun.run(randomUUID(), f.userId, freshConv.id, f.fleetId, JSON.stringify({ executionMode: "coding" }), Date.now() - 1000, Date.now());
+    // Old conversation runs count toward LEAD_RUNS_PER_HOUR (we already have 3 runs from above).
+    for (let i = 0; i < LEAD_RUNS_PER_HOUR - 3; i += 1) insertRun.run(randomUUID(), f.userId, f.conversationId, f.fleetId, "{}", Date.now() - 1000, Date.now());
+    add(f, "rate-check");
+    assert.equal(pumpFleet(f.deps, f.userId, f.fleetId, { enqueue: f.enqueue }).action, "rate_limited");
   });
 });

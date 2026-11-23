@@ -1,12 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 import type { Database } from '../../../db/types.js';
 import { ProjectRepository } from '../../../db/repositories/project-repository.js';
+import { findModifiedVerifySurfacePaths } from '../../fleet/fleet-dispatch.js';
 import { AgentError } from '../types.js';
-import { workStore } from '../work-store.js';
+import { isFleetStore, workStore } from '../work-store.js';
 import { editSandboxFile, readSandboxFile, runSandboxCommand, sandboxCommandEnv, writeSandboxFile } from '../goal-sandbox.js';
 import { SANDBOX_FAILURE_HINT, goalCheckSandboxMode, prepareCheckSandbox, type GoalCheckIsolation } from '../command-sandbox.js';
 import { ensureGoalWorkspace } from '../goal-workspace.js';
-import { ensureTaskWorkspace, existingTaskWorkspace, taskWorkspaceIdentity, taskWorkspaceState } from '../goal-task-workspace.js';
+import { ensureTaskWorkspace, existingTaskWorkspace, listTaskWorkspaceChanges, taskWorkspaceIdentity, taskWorkspaceState } from '../goal-task-workspace.js';
 import { goalIdForRun } from './goals.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
@@ -78,12 +80,22 @@ async function goalSandboxFor(context: AgentToolContext, taskId?: string, requir
   return { goalId, sandboxDir: workspace.path, projectRoot: project.path, tree: 'goal' };
 }
 
-function verifySummary(command: string, result: { stdout: string; stderr: string; durationMs: number }, isolation?: GoalCheckIsolation, treeIdentity?: string): string {
+function verifySummary(command: string, result: { stdout: string; stderr: string; durationMs: number }, isolation?: GoalCheckIsolation, treeIdentity?: string, modifiedVerifyFiles?: readonly string[]): string {
   const tail = (result.stdout || result.stderr).trim().slice(-MAX_OUTPUT_CHARS);
   // The isolation marker exists only when isolation is enabled, so records written with it off keep their shape.
   const marker = isolation ? `, ${isolation === 'seatbelt' ? 'sandboxed' : 'unsandboxed'}` : '';
+  const verifySurfaceNote = modifiedVerifyFiles?.length ? `\nverify-surface-modified: ${modifiedVerifyFiles.slice(0, 10).join(', ')}` : '';
   // The task tree fingerprint at verification time; goal_integrate_task refuses a tree that changed since.
-  return `verify: ${command} (exit 0, ${result.durationMs}ms${marker})\n${tail}${treeIdentity ? `\nverified-tree: ${treeIdentity}` : ''}`;
+  return `verify: ${command} (exit 0, ${result.durationMs}ms${marker})\n${tail}${treeIdentity ? `\nverified-tree: ${treeIdentity}` : ''}${verifySurfaceNote}`;
+}
+
+function gitHeadShort(directory: string): string | undefined {
+  try {
+    const out = execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'rev-parse', '--short', 'HEAD'], {
+      cwd: directory, timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    return out || undefined;
+  } catch { return undefined; }
 }
 
 /**
@@ -157,9 +169,10 @@ export function createGoalSandboxTools(): AgentTool[] {
         const { command, timeoutMs, taskId, unsandboxed } = runChecksInput.parse(input);
         const { goalId, sandboxDir, projectRoot, tree } = await goalSandboxFor(context, taskId);
         const { result, isolation } = await runCheck(context, { sandboxDir, projectRoot }, { command, timeoutMs, unsandboxed });
+        const store = workStore(context.db as Database, context.userId, goalId);
         let verified: unknown;
+        let modifiedVerifyFiles: string[] = [];
         if (taskId && result.exitCode === 0) {
-          const store = workStore(context.db as Database, context.userId, goalId);
           const task = store.listTasks(goalId).find(entry => entry.id === taskId);
           if (!task) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
           // The verify gate only accepts the task's declared verify_command:
@@ -171,15 +184,27 @@ export function createGoalSandboxTools(): AgentTool[] {
               `Command does not match the task verify_command (${task.verify_command}); refusing to record verification`);
           const goal = store.getGoal(goalId);
           const identity = tree === 'task-worktree' && goal ? await taskWorkspaceIdentity(context.db as Database, goal, taskId).catch(() => undefined) : undefined;
-          const refreshed = store.markTaskVerified(goalId, taskId, 0, verifySummary(command, result, isolation, identity));
+          if (isFleetStore(store) && tree === 'task-worktree' && goal) {
+            const changes = await listTaskWorkspaceChanges(context.db as Database, goal, taskId).catch(() => []);
+            modifiedVerifyFiles = findModifiedVerifySurfacePaths(changes);
+          }
+          const refreshed = store.markTaskVerified(goalId, taskId, 0, verifySummary(command, result, isolation, identity, modifiedVerifyFiles));
           verified = { taskId: refreshed.id, verifiedAt: refreshed.verified_at };
+        } else if (!taskId && tree === 'goal' && isFleetStore(store)) {
+          const head = gitHeadShort(sandboxDir);
+          store.appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null,
+            `Fleet integration check ${result.exitCode === 0 ? 'passed' : `failed (exit ${result.exitCode})`}${head ? ` at ${head}` : ''}: ${command.trim().slice(0, 200)}`);
         }
         return {
           ...result,
           workspace: tree,
           ...(isolation ? { isolation } : {}),
           ...(isolation === 'seatbelt' && result.exitCode !== 0 ? { sandboxHint: SANDBOX_FAILURE_HINT } : {}),
-          ...(verified ? { verified } : {})
+          ...(verified ? { verified } : {}),
+          ...(modifiedVerifyFiles.length ? {
+            modifiedVerifyFiles: modifiedVerifyFiles.slice(0, 20),
+            verifySurfaceWarning: 'Existing test or verify files were modified/deleted; cross-CLI review (or owner hold if no reviewer is configured) is required before integration.'
+          } : {})
         };
       }
     }

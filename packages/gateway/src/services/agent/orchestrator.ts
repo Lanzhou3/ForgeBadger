@@ -504,7 +504,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             try { checkAgentScope(context, tool.name, raw); } catch (error) { rejection = error instanceof Error ? error.message : "Tool scope rejected"; }
             const decision = policy.evaluate({ userId: input.userId, toolName: tool.name, toolRisk: tool.risk, requiresApproval: tool.requiresApproval, input: raw });
             policyReason = decision.reason;
-            const autoApproved = (input.source ?? "user") === "user" && decision.action === "auto_approve";
+            const isFleetRun = input.fleetScope === true || (!!input.goalId && scopeKind(deps.db, input.userId, input.goalId) === 'fleet');
+            const autoApproved = (input.source ?? "user") === "user" && !isFleetRun && decision.action === "auto_approve";
             // Goal authorization package (M3): an owner-created grant covering
             // this tool's category auto-approves operate calls inside the
             // goal run. User-sourced runs only; scheduled/reactive write
@@ -542,6 +543,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             } else if (!rejection && tool.risk === "operate" && action?.status !== "approved" && !goalGrant) {
                 ledger.waitApproval(c, step);
                 traceRunEvent(deps.db, input.userId, c.runId, c.fence, 'tool_gate', { toolName: tool.name, decision: 'approval_required', reason: policyReason }, step.id);
+                const pending = ledger.log.listPendingActions(c.runId).find(a => a.stepId === step.id);
+                emit(ledger, c.runId, { toolName: tool.name, ...(pending ? { pendingActionId: pending.id } : {}) });
                 return;
             }
             if (!rejection && goalGrant && tool.risk === "operate") {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/types.js';
-import { readReviewState, type ReviewAttempt } from '../agent/goal-review.js';
+import { readReviewState, reviewTaskIdsOnDisk, type ReviewAttempt } from '../agent/goal-review.js';
 import { AgentError } from '../agent/types.js';
 import { FleetStore } from './fleet-store.js';
 
@@ -225,28 +225,45 @@ export function reviewEventKey(taskId: string, attempt: number): string {
   return `review:${taskId}:${attempt}`;
 }
 
+const knownReviewEventKeys = new WeakMap<Database, Set<string>>();
+
+function knownReviewSet(db: Database): Set<string> {
+  let set = knownReviewEventKeys.get(db);
+  if (!set) { set = new Set(); knownReviewEventKeys.set(db, set); }
+  return set;
+}
+
 /**
  * review_settled for every settled review attempt of the fleet (idempotent by
  * attempt). Used by the goal driver's review hook for fleet scopes and by the
  * worker's periodic pass, so a review settled by either path wakes the lead once.
  */
 export function enqueueSettledFleetReviews(db: Database, userId: string, fleetId: string, options: { unresolvedOnly?: boolean } = {}): number {
+  const taskIds = reviewTaskIdsOnDisk(db, fleetId);
+  if (!taskIds.length) return 0;
   const store = new FleetStore(db, userId);
   if (!store.getFleet(fleetId)) return 0;
+  const diskSet = new Set(taskIds);
+  const known = knownReviewSet(db);
   let inserted = 0;
   for (const task of store.listTasks(fleetId)) {
+    if (!diskSet.has(task.id)) continue;
     if (options.unresolvedOnly && (task.status === 'passes' || task.status === 'cancelled')) continue;
     let attempts: ReviewAttempt[];
     try { attempts = readReviewState(db, fleetId, task.id).attempts; } catch { continue; }
     for (const attempt of attempts) {
       if (attempt.status === 'running') continue;
+      const dedupeKey = reviewEventKey(task.id, attempt.attempt);
+      const cacheKey = `${fleetId}:${dedupeKey}`;
+      if (known.has(cacheKey)) continue;
       const added = enqueueFleetEvent(db, userId, fleetId, {
-        kind: 'review_settled', dedupeKey: reviewEventKey(task.id, attempt.attempt), taskId: task.id,
+        kind: 'review_settled', dedupeKey, taskId: task.id,
         payload: {
           attempt: attempt.attempt, outcome: attempt.status, reviewer: attempt.reviewer.id,
           ...(attempt.report ? { verdict: attempt.report.verdict, findings: attempt.report.findings.length } : {})
         }
       });
+      known.add(cacheKey);
       if (added) inserted += 1;
     }
   }

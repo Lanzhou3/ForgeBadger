@@ -83,6 +83,24 @@ export function describeChangedFiles(goal: GoalRow | undefined, taskId?: string)
   catch { return 'changed files: unavailable'; }
 }
 
+/** Best-effort changed file paths for a task (task worktree vs. fork point, or shared goal tree vs. base commit). Never throws. */
+export function listTaskChangedPaths(goal: GoalRow | undefined, taskId?: string): string[] | undefined {
+  if (!goal?.workspace_kind || goal.workspace_kind !== 'worktree') return undefined;
+  if (taskId) {
+    const directory = taskWorktreeDirFor(goal, taskId);
+    if (directory && goal.workspace_branch) {
+      try {
+        const forkPoint = runGit(directory, ['merge-base', 'HEAD', `refs/heads/${goal.workspace_branch}`]).trim();
+        if (!COMMIT.test(forkPoint)) return undefined;
+        return listWorktreeChanges(directory, forkPoint);
+      } catch { return undefined; }
+    }
+  }
+  if (!goal.workspace_path || !goal.workspace_base_commit || !COMMIT.test(goal.workspace_base_commit)) return undefined;
+  try { return listWorktreeChanges(goal.workspace_path, goal.workspace_base_commit); }
+  catch { return undefined; }
+}
+
 /** Suffix for the settle journal note (hook path). Never throws. */
 export function buildHookReportSuffix(goal: GoalRow | undefined, event: SessionNotification, taskId?: string): string {
   let message: string;

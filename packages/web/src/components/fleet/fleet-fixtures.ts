@@ -20,5 +20,5 @@ export const reviewAttempt = (over: Partial<CopilotGoalReviewAttempt> = {}): Cop
 export const detailOf = (over: Partial<FleetDetail> = {}): FleetDetail => ({
   fleet: { id: "f1", projectId: "p1", projectName: "orders", title: "Orders fleet", instructions: "Keep tests green.", status: "active", pausedReason: null, grants: [],
     workspace: { kind: "worktree", branch: "forgebadger/fleet-f1", baseCommit: "abc", targetBranch: "main" }, createdAt: 1, updatedAt: 1 },
-  tasks: [], journal: [], timers: [], pendingEvents: 0, leadActive: false, ...over,
+  tasks: [], journal: [], timers: [], pendingEvents: 0, leadActive: false, leadApproval: null, ...over,
 });

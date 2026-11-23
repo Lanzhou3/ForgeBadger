@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Database } from '../../db/types.js';
 import { NotificationService } from '../notification-service.js';
-import type { FleetRow, FleetTaskRow } from './fleet-store.js';
+import type { FleetPendingApproval, FleetRow, FleetTaskRow } from './fleet-store.js';
 
 /**
  * The fleet's outbox (spec §3.8), quiet by default. Immediate notifications:
@@ -13,7 +13,7 @@ import type { FleetRow, FleetTaskRow } from './fleet-store.js';
 
 export const FLEET_NOTIFICATION_TYPE = 'copilot_fleet';
 export const FLEET_NOTIFICATION_TITLE_KEY = 'notifications.copilotFleetUpdated';
-export type FleetNotificationKind = 'hold' | 'events_failed' | 'run_rate_limit' | 'no_progress' | 'cleared';
+export type FleetNotificationKind = 'hold' | 'approval_required' | 'events_failed' | 'run_rate_limit' | 'no_progress' | 'cleared';
 
 const MAX_MESSAGE_PART = 300;
 
@@ -52,6 +52,14 @@ export function notifyFleetHold(db: Database, userId: string, fleet: FleetRow, t
   if (!task.hold_question) return false;
   return notifyOnce(db, userId, fleet, 'hold', `hold:${task.id}:${task.hold_asked_at ?? 0}:${digest(task.hold_question)}`,
     `Fleet "${clip(fleet.title, 120)}" task #${task.seq} waits for your decision: ${clip(task.hold_question)}`, task.id);
+}
+
+/** Once per pending approval action stalling the flagship run. */
+export function notifyFleetApprovalRequired(db: Database, userId: string, fleet: FleetRow, approval: FleetPendingApproval): boolean {
+  const key = `approval:${approval.runId}:${approval.pendingActionId ?? approval.toolName ?? 'action'}`;
+  const toolPart = approval.toolName ? ` (${clip(approval.toolName, 64)})` : '';
+  return notifyOnce(db, userId, fleet, 'approval_required', key,
+    `Fleet "${clip(fleet.title, 120)}" flagship waits for your approval${toolPart}; pending events are paused until you decide.`);
 }
 
 /** Once per given-up batch (keyed by the lead run, or the enqueue attempt that failed). */

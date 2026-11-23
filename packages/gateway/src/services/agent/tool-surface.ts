@@ -94,6 +94,7 @@ export interface ToolSurface {
 }
 
 const NON_USER_HIDDEN_TOOLS = ['takeover_session'];
+const FLEET_AUTHORITY_HIDDEN_TOOLS: ReadonlySet<string> = new Set([...NON_USER_HIDDEN_TOOLS, 'register_machine_root', 'unregister_machine_root']);
 /** Model-initiated mode tools: only owner-driven top-level runs (no goal/fleet/sub-run scope) may use them. */
 export const MODE_TOOLS: ReadonlySet<string> = new Set(['enter_plan_mode', 'propose_mode_switch']);
 
@@ -131,7 +132,7 @@ function exclusionReasons(input: ToolSurfaceInput, context: ToolSurfaceContext, 
   if (SESSION_RUNTIME_TOOLS.has(name) && !context.hasSessionManager) verdicts.push({ layer: 'session-runtime', reason: 'SESSION_RUNTIME_UNAVAILABLE' });
   if (name.startsWith('mcp_') && input.source && input.source !== 'user') verdicts.push({ layer: 'mcp-source', reason: 'MCP_SOURCE_AUTHORITY' });
   // An event-woken flagship keeps source 'user' (grants depend on it) but never gets owner-only or external tools.
-  if (input.fleet && (name.startsWith('mcp_') || NON_USER_HIDDEN_TOOLS.includes(name))) verdicts.push({ layer: 'fleet-authority', reason: 'FLEET_AUTHORITY' });
+  if (input.fleet && (name.startsWith('mcp_') || FLEET_AUTHORITY_HIDDEN_TOOLS.has(name))) verdicts.push({ layer: 'fleet-authority', reason: 'FLEET_AUTHORITY' });
   if (context.isToolDisabled?.(name)) verdicts.push({ layer: 'owner-disabled', reason: 'OWNER_DISABLED' });
   if (GOAL_TOOLS.has(name) && !input.goalId && input.executionMode !== 'coding') verdicts.push({ layer: 'goal-catalog', reason: 'GOAL_CATALOG' });
   if (BOARD_PLANNING_TOOLS.has(name) && !input.goalId && !(input.mode === 'plan' && name === 'pm_get_plan'))

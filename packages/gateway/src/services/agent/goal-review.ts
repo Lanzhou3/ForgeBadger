@@ -164,6 +164,24 @@ export function pickReviewer(memberId: string | undefined, writerAdapter: string
     : 'No enabled team member has the reviewer role; ask the owner to add one in Copilot settings → Team members');
 }
 
+/** True when at least one enabled programmatic reviewer uses a different CLI than the writer. */
+export function hasAvailableCrossCliReviewer(writerAdapter: string | null): boolean {
+  const usable = (member: TeamMember) => (PROGRAMMATIC_SUBMIT_ADAPTERS as readonly string[]).includes(member.adapter);
+  return enabledReviewerMembers().some(member => usable(member) && member.adapter !== writerAdapter);
+}
+
+/** Task IDs that currently have a review state JSON file on disk for this scope (empty when none exist). */
+export function reviewTaskIdsOnDisk(db: Database, goalId: string): string[] {
+  const root = reviewsRoot(db, goalId);
+  if (!root) return [];
+  try {
+    return fs.readdirSync(root)
+      .filter(name => name.endsWith('.json'))
+      .map(name => name.slice(0, -'.json'.length))
+      .filter(id => UUID.test(id));
+  } catch { return []; }
+}
+
 // --- Checkout --------------------------------------------------------------
 
 export interface PreparedReview { state: ReviewState; attempt: number; checkout: GoalReviewCheckout; scope: 'task' | 'goal'; diffFile: boolean; changedFiles: number }
@@ -266,7 +284,7 @@ export function reviewInstructions(input: { task: GoalTaskRow; reviewer: TeamMem
     `This directory is a throwaway detached checkout of the result. The changes under review are \`git diff ${base} HEAD\`${prepared.diffFile ? ` (also saved as ${REVIEW_DIFF_FILE})` : ''}`
       + `${prepared.scope === 'goal' ? '; this task shares its tree with other tasks of the goal, so the diff holds all of the goal\'s work so far - review only what belongs to this task' : ''}. `
       + 'Read surrounding code as needed. Do not fix anything, commit, push or switch branches: this checkout is deleted when you finish.',
-    'Report only defects in the changed code or directly caused by it (bugs, broken behaviour, security, missing error handling, tests that do not test the change). No style preferences, no praise.',
+    'Report only defects in the changed code or directly caused by it (bugs, broken behaviour, security, missing error handling, tests that do not test the change, or modified/weakened/deleted tests and build/verify scripts such as package.json scripts designed to make verify_command pass artificially). No style preferences, no praise.',
     `Write your result to ${REVIEW_REPORT_FILE} in this directory as JSON, exactly this shape, then end your turn:`,
     '{"verdict":"approve|request_changes|comment","summary":"one or two sentences","findings":[{"file":"path/in/repo","line":123,"severity":"critical|high|medium|low","message":"what is wrong and why"}]}',
     `Use "findings": [] when you found nothing; at most ${MAX_FINDINGS} findings; "line" is the line in the new file, or null.`
