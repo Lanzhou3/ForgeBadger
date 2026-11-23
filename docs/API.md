@@ -4082,7 +4082,7 @@ supplied over HTTP.
 
 | Method | Path below `/api/v1/copilot` | Contract |
 |---|---|---|
-| POST | `/conversations/:id/followups` | Same content/model/project options as messages; `clientRequestId` required. Returns `{ followup: { id, status, runId } }`. At most 10 queued per conversation; same key/body returns the same item; different body conflicts. |
+| POST | `/conversations/:id/followups` | Same content/model/project options as messages; `clientRequestId` required. Returns `{ followup: { id, status, runId } }`. At most 10 queued per conversation; same key/body returns the same item; different body conflicts. When the conversation is idle, consecutive queued follow-ups with identical options (model, mode, project) are admitted as one run: each text stays its own user message, every merged follow-up reports the same `runId`, and the trace event `followup_promoted` carries `batchSize`. A slash command always runs alone; a batch stays within 32 KiB. |
 | GET | `/conversations/:id/followups` | `{ followups }`; up to 100 rows, pending first. Rows expose redacted content, status, runId, error and createdAt; no internal request digest or authority metadata. |
 | DELETE | `/followups/:id` | `{ cancelled: boolean }`; succeeds only for this owner's still-queued item. A promoted item must be cancelled via its run. |
 | GET | `/runs/:id` | Run additionally exposes `phase` and `phaseStartedAt`. |

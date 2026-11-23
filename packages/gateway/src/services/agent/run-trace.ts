@@ -13,7 +13,7 @@ export type RunTraceDetail = Record<string, string | number | boolean | null>;
 const DETAIL_KEYS = new Set([
   'status', 'toolName', 'decision', 'reason', 'attempt', 'tokens', 'durationMs',
   'executionMode', 'phase', 'kind', 'childRunId',
-  'source', 'parentRunId',
+  'source', 'parentRunId', 'batchSize',
   // machine_search evidence: which local root was queried, how, and how many
   // matches it surfaced (scalar-only, never file content).
   'root', 'query', 'matchCount', 'mode',

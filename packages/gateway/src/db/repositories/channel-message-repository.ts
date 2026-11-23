@@ -3,6 +3,8 @@ import type { Database } from '../types.js';
 export interface ChannelMessage {
   id:string; chat_id:string|null; route_id:string; account_id:string; event_id:string; message_id:string;
   payload_encrypted:string; payload_digest:string; status:string; run_id:string|null; created_at:number; conversation_id:string|null;
+  /** Insertion order (candidates are ordered by it). */
+  rowid:number;
 }
 export class ChannelMessageRepository {
   constructor(private readonly db:Database, private readonly userId:string) {}
@@ -40,7 +42,7 @@ export class ChannelMessageRepository {
       .run(conversationId,this.userId,id);
   }
   candidates():ChannelMessage[] {
-    return this.db.prepare(`SELECT m.* FROM channel_messages m WHERE m.user_id=? AND m.status='pending'
+    return this.db.prepare(`SELECT m.*, m.rowid AS rowid FROM channel_messages m WHERE m.user_id=? AND m.status='pending'
       ORDER BY m.rowid LIMIT 1000`).all(this.userId) as ChannelMessage[];
   }
   busy(conversationId:string):boolean {
@@ -48,6 +50,14 @@ export class ChannelMessageRepository {
   }
   adopt(id:string,runId:string):void {
     if(this.db.prepare("UPDATE channel_messages SET status='adopted',run_id=? WHERE user_id=? AND id=? AND status='pending'").run(runId,this.userId,id).changes!==1)throw new Error('CHANNEL_ADOPTION_CONFLICT');
+  }
+  /**
+   * Joined the batch of a later adopted message: its text is part of that run,
+   * and it gets no reply of its own. run_id stays NULL because one run maps to
+   * exactly one channel message (idx_channel_message_run).
+   */
+  merge(id:string):void {
+    if(this.db.prepare("UPDATE channel_messages SET status='merged' WHERE user_id=? AND id=? AND status='pending'").run(this.userId,id).changes!==1)throw new Error('CHANNEL_ADOPTION_CONFLICT');
   }
   reject(id:string):void {
     this.db.prepare("UPDATE channel_messages SET status='rejected' WHERE user_id=? AND id=? AND status='pending'").run(this.userId,id);

@@ -364,11 +364,12 @@ it('durably deduplicates encrypted input and adopts FIFO once into real native r
     assert.equal(f.inbox.receive(f.peer,incoming('1')).id,first.id);
     assert.equal(f.inbox.receive(f.peer,{...incoming('1'),eventId:'redelivery-event'}).id,first.id);
     assert.throws(()=>f.inbox.receive(f.peer,incoming('1','changed text')));
+    const adopted=f.inbox.adoptNext(); assert.equal(adopted.status,'adopted'); if(adopted.status!=='adopted')return;
+    assert.equal(adopted.messageId,first.id);
+    // Arrives while the first run is active, so it queues behind it (messages queued together are batched).
     const second=f.inbox.receive(f.peer,incoming('2'));
     assert.throws(()=>f.inbox.receive(f.peer,{...incoming('2'),eventId:'event-1'}));
     assert.equal(JSON.stringify(f.db.prepare('SELECT * FROM channel_messages').all()).includes('Check project progress'),false);
-    const adopted=f.inbox.adoptNext(); assert.equal(adopted.status,'adopted'); if(adopted.status!=='adopted')return;
-    assert.equal(adopted.messageId,first.id);
     assert.equal(f.inbox.adoptNext().status,'idle');
     const orchestrator=createCopilotOrchestrator({db:f.db,masterKey:f.key,eventBus:new ForgeBadgerEventBus(),toolRegistry:createAgentToolRegistry([]),llm:llmFixture});
     await orchestrator.executeRun(f.user.id,adopted.runId);
@@ -453,8 +454,9 @@ it('reopens pending/adopted messages without creating duplicate native runs',()=
   const directory=mkdtempSync(join(tmpdir(),'fb-native-inbox-'));const path=join(directory,'test.db');const f=inboxFixture(path);
   let db:Sqlite.Database=f.db;
   try {
-    const first=f.inbox.receive(f.peer,incoming('1'));const second=f.inbox.receive(f.peer,incoming('2'));
+    const first=f.inbox.receive(f.peer,incoming('1'));
     const adopted=f.inbox.adoptNext();assert.equal(adopted.status,'adopted');
+    const second=f.inbox.receive(f.peer,incoming('2'));
     db.close();db=new Sqlite(path);const inbox=new NativeChannelInbox(db,f.user.id,f.key);
     assert.equal(inbox.receive(f.peer,incoming('1')).id,first.id);
     assert.equal(inbox.messages.get(first.id)?.status,'adopted');assert.equal(inbox.messages.get(second.id)?.status,'pending');

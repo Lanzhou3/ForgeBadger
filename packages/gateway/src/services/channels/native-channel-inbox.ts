@@ -14,6 +14,11 @@ import { assertChannelRunScope } from './channel-run-scope.js';
 import type { TurnInput } from '../agent/run-ledger.js';
 
 const id=z.string().min(1).max(128);
+/** Consecutive messages of one chat that become one run (the last one carries the reply). */
+export const MAX_CHANNEL_BATCH=10;
+/** A merged turn stays within the size of one inbound message. */
+const MAX_CHANNEL_BATCH_CHARS=32000;
+interface PendingMessage { item:ReturnType<ChannelMessageRepository['candidates']>[number]; text:string }
 const messageSchema=z.object({eventId:id,messageId:id,text:z.string().min(1).max(32000)}).strict();
 export class ChannelIngressRejection extends Error {}
 export class NativeChannelInbox {
@@ -66,13 +71,16 @@ export class NativeChannelInbox {
         if(item.conversation_id && item.conversation_id!==admission.conversationId)throw new ChannelIdentityError();
       } catch { this.messages.reject(item.id); return {status:'rejected'} as const; }
       if(this.messages.busy(admission.conversationId))continue;
-      this.messages.recordChat(item.id,input.peer.chatId);
-      this.messages.bindConversation(item.id,admission.conversationId);
+      const batch=[{item,text:input.text},...this.followers(item,input.peer,admission.conversationId)];
+      for(const member of batch) {
+        this.messages.recordChat(member.item.id,input.peer.chatId);
+        this.messages.bindConversation(member.item.id,admission.conversationId);
+      }
       const modelId=this.authority.records.session(item.route_id,input.peer)?.modelProfileId;
       // Snapshot the explicit choice; an invalid/deleted profile fails in execution with a terminal reply.
       let runId:string;
       try {
-        runId=new CopilotRunLedger(this.db,this.userId).admit({userId:this.userId,conversationId:admission.conversationId,userText:input.text,...(modelId?{modelId}:{})},16);
+        runId=this.admitBatch(admission.conversationId,batch,modelId??undefined);
       } catch(error) {
         const projectRequired=error instanceof AgentError&&error.code==='COPILOT_CONVERSATION_PROJECT_REQUIRED';
         if(!(error instanceof ChannelIdentityError)&&!projectRequired)throw error;
@@ -83,11 +91,47 @@ export class NativeChannelInbox {
         new ChannelDeliveryRepository(this.db,this.userId).enqueue(item.id,'admission_rejected',JSON.stringify(encryptSecret(notice,{key:this.masterKey})));
         return {status:'rejected'} as const;
       }
-      this.messages.adopt(item.id,runId);
-      return {status:'adopted',runId,messageId:item.id} as const;
+      // The last message carries the reply (delivery, typing, approvals); earlier ones share its run.
+      const last=batch.at(-1)!.item;
+      for(const member of batch.slice(0,-1))this.messages.merge(member.item.id);
+      this.messages.adopt(last.id,runId);
+      return {status:'adopted',runId,messageId:last.id} as const;
       }
       return {status:'idle'} as const;
     }).immediate();
+  }
+  /** One message keeps the original admission; a batch appends every message to the one run in order. */
+  private admitBatch(conversationId:string,batch:PendingMessage[],modelId:string|undefined):string {
+    const ledger=new CopilotRunLedger(this.db,this.userId);
+    const base={userId:this.userId,conversationId,...(modelId?{modelId}:{})};
+    if(batch.length===1)return ledger.admit({...base,userText:batch[0]!.text},16);
+    const runId=ledger.admit({...base,userText:batch.map(member=>member.text).join('\n\n'),skipUserMessage:true},16);
+    for(const member of batch)ledger.append(runId,{role:'user',kind:'text',content:member.text});
+    return runId;
+  }
+  /**
+   * Pending messages queued right behind `first` in the same chat and
+   * conversation, from the same sender. Other chats are skipped; a message of
+   * this chat that cannot join stops the batch so order is kept.
+   */
+  private followers(first:PendingMessage['item'],peer:TrustedChannelPeer,conversationId:string):PendingMessage[] {
+    const followers:PendingMessage[]=[];
+    let length=Array.from(this.decryptText(first)??'').length;
+    for(const item of this.messages.candidates()) {
+      if(item.rowid<=first.rowid || item.route_id!==first.route_id || item.chat_id!==peer.chatId)continue;
+      if(followers.length>=MAX_CHANNEL_BATCH-1)break;
+      let stored:{peer:TrustedChannelPeer;text:string};
+      try { stored=JSON.parse(decryptSecret(JSON.parse(item.payload_encrypted) as EncryptedSecret,{key:this.masterKey})); } catch { break; }
+      if((stored.peer.threadId??'')!==(peer.threadId??''))continue;
+      if(item.conversation_id!==conversationId || !samePeer(stored.peer,peer))break;
+      length+=Array.from(stored.text).length+2;
+      if(length>MAX_CHANNEL_BATCH_CHARS)break;
+      followers.push({item,text:stored.text});
+    }
+    return followers;
+  }
+  private decryptText(item:PendingMessage['item']):string|undefined {
+    try { return (JSON.parse(decryptSecret(JSON.parse(item.payload_encrypted) as EncryptedSecret,{key:this.masterKey})) as {text:string}).text; } catch { return undefined; }
   }
   result(messageId:string,peer:TrustedChannelPeer) {
     const item=this.messages.get(id.parse(messageId)); if(!item)throw new ChannelIdentityError();
@@ -190,4 +234,9 @@ export function createTelegramNativeIngress(input:{db:Database;userId:string;mas
     }
     return {status:'admitted',...inbox.receive(peer,{eventId:event.eventId,messageId:event.messageId,text})} as const;
   };
+}
+
+function samePeer(a:TrustedChannelPeer,b:TrustedChannelPeer):boolean {
+  return a.channel===b.channel && a.accountId===b.accountId && a.accountRevision===b.accountRevision
+    && a.externalUserId===b.externalUserId && a.chatId===b.chatId && a.chatType===b.chatType && (a.threadId??'')===(b.threadId??'');
 }

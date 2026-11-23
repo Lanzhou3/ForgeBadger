@@ -69,7 +69,8 @@ export class FeishuTypingRepository {
     const row = this.db.prepare(`SELECT m.status,r.status run_status FROM channel_messages m
       LEFT JOIN copilot_runs r ON r.user_id=m.user_id AND r.id=m.run_id WHERE m.user_id=? AND m.id=?`)
       .get(this.userId, job.inbox_id) as { status: string; run_status: string | null } | undefined;
-    if (!row || row.status === 'rejected' || ['failed','cancelled','stopped','indeterminate'].includes(row.run_status ?? '')) return true;
+    // A merged message joined a later message's run; Typing stays on that message only.
+    if (!row || row.status === 'rejected' || row.status === 'merged' || ['failed','cancelled','stopped','indeterminate'].includes(row.run_status ?? '')) return true;
     // Completion alone is not delivery: keep Typing while the final response is queued/retrying.
     return Boolean(this.db.prepare(`SELECT 1 FROM channel_deliveries WHERE user_id=? AND inbox_id=?
       AND status IN ('delivered','failed','unknown','cancelled') LIMIT 1`).get(this.userId, job.inbox_id));
