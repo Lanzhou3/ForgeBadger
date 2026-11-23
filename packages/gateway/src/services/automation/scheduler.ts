@@ -24,15 +24,9 @@ export function startAutomationScheduler(deps: AgentStackDeps, options?: { tickM
   const leaseMs = options?.leaseMs ?? DEFAULT_LEASE_MS;
 
   const timer = setInterval(() => {
-    void tick().catch(() => undefined);
+    void runAutomationSchedulerTick(deps, new Date(), leaseMs).catch(() => undefined);
   }, tickMs);
   timer.unref?.();
-
-  async function tick(): Promise<void> {
-    const now = new Date();
-    const due = listDueAutomations(deps, now);
-    await Promise.allSettled(due.map((automation) => dispatchDue(deps, automation, now, leaseMs)));
-  }
 
   return {
     stop() {
@@ -41,10 +35,22 @@ export function startAutomationScheduler(deps: AgentStackDeps, options?: { tickM
   };
 }
 
+/**
+ * One scheduler pass: dispatch every due automation. Each automation runs in
+ * its own Copilot conversation, so automations of one user run side by side.
+ */
+export async function runAutomationSchedulerTick(deps: AgentStackDeps, now: Date, leaseMs = DEFAULT_LEASE_MS): Promise<void> {
+  const due = listDueAutomations(deps, now);
+  await Promise.allSettled(due.map((automation) => dispatchDue(deps, automation, now, leaseMs)));
+}
+
 async function dispatchDue(deps: AgentStackDeps, automation: Automation, now: Date, leaseMs: number): Promise<void> {
   try {
     const repo = new AutomationRepository(deps.db, automation.userId, deps.masterKey);
     repo.releaseExpiredClaims(now);
+    // A slot that is still running keeps the schedule where it is: the next
+    // tick after it settles fires the due slot instead of failing it as busy.
+    if (repo.hasActiveRun(automation.id, now)) return;
     const due = automation.nextRunAt ?? now;
     const slot = slotKey(automation.scheduleKind, automation.scheduleExpression, due);
     const run = repo.claimSlot({ automation, scheduledSlot: slot, triggerKind: "schedule", now, leaseMs });

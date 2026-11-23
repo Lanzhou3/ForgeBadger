@@ -282,6 +282,45 @@ export class AutomationRepository {
     `).run(code, message, Date.now(), Date.now(), id, this.userId);
   }
 
+  /** True while another run of this automation holds an unexpired claim (claimed or running). */
+  hasActiveRun(automationId: string, now: Date): boolean {
+    return !!this.db.prepare(`
+      SELECT 1 FROM copilot_automation_runs
+      WHERE user_id = ? AND automation_id = ? AND status IN ('claimed', 'running')
+        AND (claim_expires_at IS NULL OR claim_expires_at > ?)
+      LIMIT 1
+    `).get(this.userId, automationId, now.getTime());
+  }
+
+  /** Link an automation run to the Copilot run that executed it. */
+  linkExecution(id: string, copilotRunId: string): void {
+    this.db.prepare(`UPDATE copilot_automation_runs SET execution_id = ?, updated_at = ? WHERE id = ? AND user_id = ? AND execution_id IS NULL`)
+      .run(copilotRunId, Date.now(), id, this.userId);
+  }
+
+  /** The automation's own Copilot conversation: the one its latest linked run used, unless deleted. */
+  latestConversationId(automationId: string): string | undefined {
+    const row = this.db.prepare(`
+      SELECT r.conversation_id FROM copilot_automation_runs a
+      JOIN copilot_runs r ON r.user_id = a.user_id AND r.id = a.execution_id
+      JOIN copilot_conversations c ON c.user_id = r.user_id AND c.id = r.conversation_id AND c.status != 'deleted'
+      WHERE a.user_id = ? AND a.automation_id = ? AND a.execution_id IS NOT NULL
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1
+    `).get(this.userId, automationId) as { conversation_id: string } | undefined;
+    return row?.conversation_id;
+  }
+
+  /** The latest completed run's report other than `excludeRunId`, for "what was already said". */
+  previousReport(automationId: string, excludeRunId: string): { content: string; completedAt: Date | null } | undefined {
+    const row = this.db.prepare(`
+      SELECT id, completed_at FROM copilot_automation_runs
+      WHERE user_id = ? AND automation_id = ? AND id != ? AND status = 'completed' AND generated_content_encrypted IS NOT NULL
+      ORDER BY completed_at DESC, rowid DESC LIMIT 1
+    `).get(this.userId, automationId, excludeRunId) as { id: string; completed_at: number | null } | undefined;
+    if (!row) return undefined;
+    return { content: this.decryptContent(row.id), completedAt: row.completed_at !== null ? new Date(row.completed_at) : null };
+  }
+
   /** Release a claimed run whose lease expired so a later tick may retry it. */
   releaseExpiredClaims(now: Date): void {
     this.db.prepare(`

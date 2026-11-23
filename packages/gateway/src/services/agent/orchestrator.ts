@@ -393,7 +393,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                     ...(!input.executionMode ? { memory: new AgentMemoryRepository(deps.db, input.userId) } : {}), memoryConversationId: input.conversationId, signal,
                     ...(input.projectId ? { memoryProjectId: input.projectId } : {}), memoryGlobalAllowed: !input.channelScope, canCommit: live,
                     tools, prefixMessages, suffixMessages, reservedTokens: 4096,
-                    ...(input.goalId && input.goalContinuation ? { latestTurnOnly: true } : {}),
+                    // Goal continuations start from the goal state; scheduled automations carry their previous report in the prompt.
+                    ...((input.goalId && input.goalContinuation) || input.source === 'scheduled' ? { latestTurnOnly: true } : {}),
                     ...(deps.llm.contextBudget ? { maxContextTokens: deps.llm.contextBudget(modelId) } : {}),
                     ...(recoveryBudget === undefined ? {} : {maxContextTokens:recoveryBudget,strictCompression:true})
                 });

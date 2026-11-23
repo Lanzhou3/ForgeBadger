@@ -150,6 +150,8 @@ export function createAutomationRoutes(deps: AutomationRouteDeps): Router {
     const automation = repo.get(id);
     if (!automation) return notFound(res);
     const now = new Date();
+    if (repo.hasActiveRun(automation.id, now))
+      return res.status(409).json({ code: 1, message: "A run is already in progress", details: { code: "AUTOMATION_RUN_BUSY" } });
     const run = repo.claimSlot({
       automation,
       scheduledSlot: `manual:${slotKey(automation.scheduleKind, automation.scheduleExpression, now)}`,

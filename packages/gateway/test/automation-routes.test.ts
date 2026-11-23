@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { createGatewayApp } from "../src/server.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
+import { AutomationRepository } from "../src/services/automation/automation-repository.js";
 import { InMemoryApiKeyStore } from "../src/secrets/api-key-store.js";
 
 const jwtSecret = "0123456789abcdef0123456789abcdef";
@@ -108,6 +109,25 @@ describe("copilot automation routes", () => {
 
     const del = await fetch(`${baseUrl}/api/v1/copilot/automations/${created.id}`, { method: "DELETE", headers });
     assert.equal(del.status, 200);
+  });
+
+  it("refuses a manual run while another run of the automation is active", async () => {
+    const token = await register("auto-busy@example.com");
+    const headers = authenticated(token);
+    const create = await fetch(`${baseUrl}/api/v1/copilot/automations`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "忙碌", scopeType: "global", prompt: "x", scheduleKind: "cron", scheduleExpression: "0 9 * * *" })
+    });
+    const automation = ((await create.json()) as AutomationBody).data!.automation!;
+    const userId = (db.prepare("SELECT user_id FROM copilot_automations WHERE id=?").get(automation.id) as { user_id: string }).user_id;
+    const repo = new AutomationRepository(db, userId, masterKey);
+    repo.claimSlot({ automation: repo.get(automation.id)!, scheduledSlot: "busy:slot", triggerKind: "schedule", now: new Date(), leaseMs: 60_000 });
+
+    const run = await fetch(`${baseUrl}/api/v1/copilot/automations/${automation.id}/run`, { method: "POST", headers });
+    const body = (await run.json()) as { details?: { code?: string } };
+    assert.equal(run.status, 409);
+    assert.equal(body.details?.code, "AUTOMATION_RUN_BUSY");
   });
 
   it("rejects an invalid cron expression at create time", async () => {
