@@ -48,7 +48,7 @@ export function isUnsandboxedCheckRequest(input: unknown): boolean {
 }
 
 /** Workspace-relative paths a dispatched CLI executes from; shared with the goal file tools. */
-export const PROTECTED_CLI_CONFIG_FILES = ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json', 'opencode.json', 'opencode.jsonc'] as const;
+export const PROTECTED_CLI_CONFIG_FILES = ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json', 'opencode.json', 'opencode.jsonc', '.agents/hooks.json'] as const;
 export const PROTECTED_CLI_CONFIG_DIRECTORIES = ['.claude/hooks', '.codex', '.opencode', '.grok', '.kimi', '.pi'] as const;
 
 /**

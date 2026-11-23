@@ -132,6 +132,30 @@ const mcodeFields: CliConfigFieldSpec[] = [
   }
 ];
 
+const agyFields: CliConfigFieldSpec[] = [
+  { key: "model", path: "model", label: "Default model", type: "string" },
+  {
+    key: "effort",
+    path: "effort",
+    label: "Reasoning effort",
+    type: "enum",
+    values: ["low", "medium", "high", "xhigh", "max"]
+  },
+  {
+    key: "agentMode",
+    path: "agentMode",
+    label: "Agent mode",
+    type: "enum",
+    values: ["default", "accept-edits", "auto", "plan"]
+  },
+  {
+    key: "notifications",
+    path: "notifications",
+    label: "Notifications",
+    type: "boolean"
+  }
+];
+
 export const cliConfigFieldCatalog: Record<AdapterId, CliConfigFieldSpec[]> = {
   claude: claudeFields,
   opencode: opencodeFields,
@@ -139,7 +163,8 @@ export const cliConfigFieldCatalog: Record<AdapterId, CliConfigFieldSpec[]> = {
   kimi: kimiFields,
   pi: piFields,
   mcode: mcodeFields,
-  grok: grokFields
+  grok: grokFields,
+  agy: agyFields
 };
 
 const maxFieldValueChars = 512;

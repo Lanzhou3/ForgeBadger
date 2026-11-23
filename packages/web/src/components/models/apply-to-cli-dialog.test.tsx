@@ -250,6 +250,31 @@ describe("uninstalled CLI gating", () => {
     const applyButton = screen.getByRole("button", { name: "models.applyConfig" }) as HTMLButtonElement;
     expect(applyButton.disabled).toBe(false);
   });
+
+  it("hides vault credential selection for Google subscription OAuth providers applied to agy", async () => {
+    setup(
+      {
+        providerKey: "google-antigravity",
+        name: "Google Antigravity 订阅登录",
+        baseUrl: "https://antigravity.google",
+        productType: "subscription",
+        apiFormat: "google",
+        authType: "oauth",
+        supportedAdapters: ["agy"],
+      },
+      [makeModel({ id: "m-agy", name: "Gemini 4 Neon", modelId: "gemini-4-neon-high" })],
+      [],
+      "agy"
+    );
+    expect(screen.queryByRole("combobox", { name: "models.credentials" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "models.applyConfig" }));
+    await waitFor(() =>
+      expect(applyCliConfigToAdapter).toHaveBeenCalledWith("agy", {
+        providerProfileId: "provider-1",
+        modelProfileId: "m-agy",
+      })
+    );
+  });
 });
 
 describe("maskSecrets", () => {

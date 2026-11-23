@@ -106,6 +106,12 @@ const ADAPTER_DEPENDENCY_CHECKS: DependencyCheck[] = [
     command: "grok",
     args: ["--version"],
     required: false
+  },
+  {
+    // Antigravity CLI is a standalone native binary (`agy`).
+    command: "agy",
+    args: ["--version"],
+    required: false
   }
 ];
 

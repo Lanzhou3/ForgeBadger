@@ -203,4 +203,22 @@ describe("isNativeSessionResolvable", () => {
     assert.equal(await isNativeSessionResolvable("opencode", "any-id", WORKING_DIR), true);
     assert.equal(await isNativeSessionResolvable("grok", "any-id", WORKING_DIR), false);
   });
+
+  it("agy resolves only when <ANTIGRAVITY_CLI_HOME>/brain/<id> is an existing directory without traversal", async () => {
+    const home = makeHome();
+    try {
+      const env = { ...home.env, ANTIGRAVITY_CLI_HOME: home.dir };
+      const id = "conv-123";
+      assert.equal(await isNativeSessionResolvable("agy", id, WORKING_DIR, { env }), false);
+      mkdirSync(path.join(home.dir, "brain", id), { recursive: true });
+      assert.equal(await isNativeSessionResolvable("agy", id, WORKING_DIR, { env }), true);
+      write(home.dir, "brain/not-a-dir", "file\n");
+      assert.equal(await isNativeSessionResolvable("agy", "not-a-dir", WORKING_DIR, { env }), false);
+      for (const bad of [".", "..", "../other", "a/b", "a\\b", "id\0bad"]) {
+        assert.equal(await isNativeSessionResolvable("agy", bad, WORKING_DIR, { env }), false);
+      }
+    } finally {
+      home.cleanup();
+    }
+  });
 });

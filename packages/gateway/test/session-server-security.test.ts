@@ -98,13 +98,17 @@ function helloLine(token: string, protocolVersion: number = PROTOCOL_VERSION): s
 }
 
 describe("buildSanitizedEnv", () => {
-  it("keeps GROK_HOME while stripping unrelated credential variables", () => {
+  it("keeps GROK_HOME and ANTIGRAVITY_CLI_HOME while stripping unrelated credential variables", () => {
     const env = buildSanitizedEnv({
       GROK_HOME: "/custom/grok",
+      ANTIGRAVITY_CLI_HOME: "/custom/agy",
       GROK_API_KEY: "must-not-inherit",
       FORGEBADGER_MASTER_KEY: "must-not-inherit"
     });
-    assert.deepStrictEqual(env, { GROK_HOME: "/custom/grok" });
+    assert.deepStrictEqual(env, {
+      GROK_HOME: "/custom/grok",
+      ANTIGRAVITY_CLI_HOME: "/custom/agy"
+    });
   });
 
   it("keeps allowlisted base variables", () => {

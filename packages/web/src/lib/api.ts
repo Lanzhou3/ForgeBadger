@@ -128,7 +128,7 @@ export interface ProjectManagerStarterPack {
   id: string;
   name: string;
   description: string;
-  recommendedAdapter: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok";
+  recommendedAdapter: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
   promptFrame: string;
   acceptanceChecklist: string[];
   verificationGuidance: string[];
@@ -642,7 +642,7 @@ export interface ProjectSkill {
 export type ProviderAuthType = "api_key" | "bearer_token" | "oauth" | "none";
 /** Wire protocol the provider endpoint speaks (not the vendor). */
 export type ProviderApiFormat = "anthropic" | "openai-responses" | "openai-compatible" | "google";
-export type ProviderSupportedAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok";
+export type ProviderSupportedAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
 
 /**
  * Canonical adapter id list for the web surface.
@@ -660,7 +660,8 @@ export const runtimeAdapterIds = [
   "kimi",
   "pi",
   "mcode",
-  "grok"
+  "grok",
+  "agy"
 ] as const satisfies readonly ProviderSupportedAdapter[];
 export type ProviderProductType = "payg_api" | "coding_plan" | "token_plan" | "subscription" | "local";
 
@@ -956,7 +957,7 @@ export interface TokenDailyPoint {
 }
 
 export interface UsageSyncResultItem {
-  adapter: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok";
+  adapter: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
   scanned: number;
   inserted: number;
 }
@@ -967,7 +968,7 @@ export interface UsageSyncResult {
 }
 
 export interface AdapterDiscovery {
-  id: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok";
+  id: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
   label: string;
   command: string;
   supportLevel: "supported" | "prototype";
@@ -3382,7 +3383,7 @@ export interface GitTemplateImportResult {
   name: string;
   // `pi` was missing from this union even though the gateway can return it, so
   // consumers had to cast. Kept in sync with the other adapter unions.
-  adapter: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | null;
+  adapter: "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy" | null;
   fileCount: number;
   skippedFiles: string[];
 }
@@ -3824,7 +3825,7 @@ export type RuntimeSettingKey =
   | "goal_check_sandbox"
   | "copilot_team";
 
-export type CopilotTeamAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok";
+export type CopilotTeamAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
 export type CopilotTeamRole = "writer" | "reviewer";
 
 export interface CopilotTeamMember {

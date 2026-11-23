@@ -29,7 +29,8 @@ const NOTIFICATION_TITLE_ADAPTERS: ReadonlySet<string> = new Set([
   "kimi",
   "pi",
   "mcode",
-  "grok"
+  "grok",
+  "agy"
 ]);
 
 type PersistableNotificationEvent = SessionNotificationEvent | AppActionNotificationEvent;

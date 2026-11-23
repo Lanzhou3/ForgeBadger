@@ -799,6 +799,10 @@ live 代码不再读写。Provider 只保存服务商元数据、模型与加密
 配置文件（claude `~/.claude/settings.json`、codex `~/.codex/config.toml`、
 opencode `opencode.json`、kimi `~/.kimi-code/config.toml`、
 grok `$GROK_HOME/config.toml`，默认 `~/.grok/config.toml`）。
+Antigravity CLI（`agy`）通过原生 Google 账号管理模型，支持全局
+`$ANTIGRAVITY_CLI_HOME/settings.json`（默认 `~/.gemini/antigravity-cli/settings.json`）
+配置检视/字段编辑与全局 `~/.gemini/config/hooks.json` 生命周期通知钩子，不承接第三方
+`apply-provider` 写入。
 Grok 启动计划显式传递 Gateway 解析后的 `GROK_HOME`，保证已运行的 Session
 Server daemon 与模型中心使用同一配置目录；已应用状态通过 catalog key
 解析实际模型 ID 后再判断是否过期。

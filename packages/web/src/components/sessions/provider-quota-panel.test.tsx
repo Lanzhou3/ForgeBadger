@@ -20,9 +20,9 @@ vi.mock("@/lib/api", () => ({
   checkProviderBalance: vi.fn(),
   getCliAccount: vi.fn(),
   refreshCliAccountQuota: vi.fn(),
-  runtimeAdapterIds: ["claude", "opencode", "codex", "kimi", "pi", "mcode"] as const,
-  // Adapters with a native login/quota surface; opencode and pi are excluded.
-  CLI_ACCOUNT_ADAPTERS: ["claude", "codex", "kimi", "mcode"] as const,
+  runtimeAdapterIds: ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok", "agy"] as const,
+  // Adapters with a native login/quota surface; opencode, pi, and agy are excluded.
+  CLI_ACCOUNT_ADAPTERS: ["claude", "codex", "kimi", "mcode", "grok"] as const,
 }));
 
 const FETCHED_AT = "2026-09-22T12:00:00Z";
@@ -101,7 +101,7 @@ describe("native account adapter selection", () => {
   });
 
   it("does not probe adapters with no native account surface", async () => {
-    for (const adapter of ["opencode", "pi"]) {
+    for (const adapter of ["opencode", "pi", "agy"]) {
       renderPanel(adapter);
     }
 

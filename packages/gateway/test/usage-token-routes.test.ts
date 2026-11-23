@@ -39,7 +39,7 @@ describe("usage token routes", () => {
   let root: string;
   let projectA: string;
   let projectB: string;
-  const sourceEnv = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_DB"] as const;
+  const sourceEnv = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_DB", "ANTIGRAVITY_CLI_HOME"] as const;
   let previousEnv: Array<string | undefined>;
 
   beforeEach(() => {

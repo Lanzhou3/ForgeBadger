@@ -217,6 +217,7 @@ function cliNotificationTitleKey(
     if (adapter === "codex") return "notifications.codexPermissionRequest";
     if (adapter === "kimi") return "notifications.kimiPermissionRequest";
     if (adapter === "pi") return "notifications.piPermissionRequest";
+    if (adapter === "agy") return "notifications.agyPermissionRequest";
     return "notifications.claudePermissionRequest";
   }
   if (notificationType === "permission_denied") {
@@ -224,6 +225,7 @@ function cliNotificationTitleKey(
     if (adapter === "codex") return "notifications.codexPermissionDenied";
     if (adapter === "kimi") return "notifications.kimiPermissionDenied";
     if (adapter === "pi") return "notifications.piPermissionDenied";
+    if (adapter === "agy") return "notifications.agyPermissionDenied";
     return "notifications.claudePermissionDenied";
   }
   if (notificationType === "task_completed") return "notifications.taskCompleted";
@@ -239,6 +241,7 @@ function adapterLabel(adapter?: string): string | undefined {
   if (adapter === "codex") return "Codex";
   if (adapter === "kimi") return "Kimi Code";
   if (adapter === "pi") return "PI";
+  if (adapter === "agy") return "Antigravity";
   return adapter;
 }
 

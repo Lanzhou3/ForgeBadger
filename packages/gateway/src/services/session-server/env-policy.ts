@@ -7,6 +7,7 @@
  */
 
 const SAFE_BASE_ENV_KEYS = new Set([
+  "ANTIGRAVITY_CLI_HOME",
   "APPDATA",
   "COLORTERM",
   "COMSPEC",

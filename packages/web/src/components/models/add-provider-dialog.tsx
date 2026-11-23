@@ -24,6 +24,7 @@ import {
 import {
   adapterLabel,
   apiFormatLabel,
+  authTypeHint,
   authTypeLabel,
   customProviderHasEndpoint,
   customProviderHasPlaintextHttp,
@@ -83,7 +84,8 @@ export function AddProviderDialog({
 
   const filteredPresets = filterProviderPresets(providerPresets, presetQuery);
 
-  const requiresCredential = customProvider.authType !== "none";
+  const isNativeOauth = customProvider.authType === "oauth" && customProvider.apiFormat === "google";
+  const requiresCredential = customProvider.authType !== "none" && !isNativeOauth;
   const hasEndpoint = customProviderHasEndpoint(customProvider);
   const hasPlaintextHttp = hasEndpoint && customProviderHasPlaintextHttp(customProvider);
   const hasPrivateNetwork = hasEndpoint && customProviderHasPrivateNetworkUrl(customProvider);
@@ -159,7 +161,7 @@ export function AddProviderDialog({
                     <div className="text-sm font-medium leading-snug break-words">{preset.name}</div>
                     <div className="mt-1 text-xs text-muted-foreground">{apiFormatLabel(preset.apiFormat, t)}</div>
                     <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                      {preset.openaiBaseUrl ?? preset.anthropicBaseUrl}
+                      {preset.openaiBaseUrl ?? preset.anthropicBaseUrl ?? preset.baseUrl}
                     </div>
                   </button>
                 ))
@@ -337,7 +339,7 @@ export function AddProviderDialog({
             </div>
           ) : (
             <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-sm text-muted-foreground">
-              {t("models.noCredentialRequired")}
+              {isNativeOauth ? authTypeHint("oauth", t) : t("models.noCredentialRequired")}
             </div>
           ))}
 

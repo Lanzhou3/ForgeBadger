@@ -55,10 +55,11 @@ export class AdapterUpdateError extends Error {
 }
 
 interface AdapterUpdateConfig {
-  npmPackage: string;
+  npmPackage?: string;
   updateCommand?: "npm";
   args: string[];
   installArgs: string[];
+  installCommand?: string;
   minNode?: string;
   /**
    * Human-readable engines range. The check itself only enforces `minNode`, so
@@ -132,6 +133,15 @@ const updateConfig: Record<AdapterId, AdapterUpdateConfig> = {
     updateCommand: "npm",
     args: GROK_NPM_INSTALL_ARGS,
     installArgs: GROK_NPM_INSTALL_ARGS
+  },
+  // Antigravity CLI is a standalone native binary distributed via its official
+  // installer script and updated in-place via `agy update`.
+  agy: {
+    args: ["update"],
+    installArgs: [],
+    installCommand: process.platform === "win32"
+      ? "irm https://antigravity.google/cli/install.ps1 | iex"
+      : "curl -fsSL https://antigravity.google/cli/install.sh | bash"
   }
 };
 
@@ -173,11 +183,18 @@ export async function checkAdapterUpdate(
   }
 
   try {
-    const latestSource = id === "kimi" ? "official" : isHomebrewOpenCode(id, dependencies) ? "homebrew" : "npm";
+    const latestSource = id === "kimi" || id === "agy"
+      ? "official"
+      : isHomebrewOpenCode(id, dependencies)
+        ? "homebrew"
+        : "npm";
     const latestVersion = latestSource === "homebrew"
       ? await fetchHomebrewOpenCodeVersion(dependencies)
-      : id === "kimi" ? await fetchKimiVersion(installedVersion, dependencies)
-      : await fetchLatestVersion(id, dependencies);
+      : id === "kimi"
+        ? await fetchKimiVersion(installedVersion, dependencies)
+        : id === "agy"
+          ? await fetchAgyVersion(dependencies)
+          : await fetchLatestVersion(id, dependencies);
     return {
       id,
       state: compareVersions(installedVersion, latestVersion) < 0 ? "update_available" : "up_to_date",
@@ -216,7 +233,7 @@ export async function updateAdapter(
       // OpenCode's npm install pulls a ~250MB platform binary through its
       // postinstall's nested npm and only links the bin shim afterwards; the
       // 300s deadline killed cold downloads mid-reify, wiping a working shim.
-      timeoutMs: id === "codex" || id === "opencode" ? 900_000 : command === "npm" ? 300_000 : 180_000,
+      timeoutMs: id === "codex" || id === "opencode" ? 900_000 : id === "agy" || command === "npm" ? 300_000 : 180_000,
       maxOutputBytes: 16 * 1024,
       killGraceMs: 5000,
       killProcessTree: true,
@@ -262,6 +279,13 @@ export async function installAdapter(
     const before = await checkAdapterCommand(definition.command, definition.versionArgs, dependencies.runner, safeCommandOptions());
     if (before.available) throw new AdapterUpdateError("CLI is already installed", 409);
     if (before.checkFailed) throw new AdapterUpdateError("CLI installation state could not be verified", 503);
+    if (!updateConfig[id].npmPackage) {
+      throw new AdapterUpdateError(
+        "Antigravity CLI must be installed using its official installer script",
+        409,
+        "install_method"
+      );
+    }
     await assertNpmInstallationAvailable(id, dependencies);
     const result = await (dependencies.runner ?? runCommand)("npm", updateConfig[id].installArgs, {
       // A first-time OpenCode install is always a cold ~250MB download through
@@ -330,7 +354,16 @@ function formatUpdateCommand(id: AdapterId, latestSource: AdapterUpdateStatus["l
 }
 
 function formatInstallCommand(id: AdapterId): string {
-  return ["npm", ...updateConfig[id].installArgs].join(" ");
+  const config = updateConfig[id];
+  if (!config.npmPackage) {
+    if (id === "agy") {
+      return process.platform === "win32"
+        ? "irm https://antigravity.google/cli/install.ps1 | iex"
+        : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+    }
+    return config.installCommand ?? "";
+  }
+  return ["npm", ...config.installArgs].join(" ");
 }
 
 async function assertNpmInstallationAvailable(id: AdapterId, dependencies: AdapterUpdateDependencies): Promise<void> {
@@ -364,7 +397,7 @@ const UPDATE_ENV_KEYS = new Set([
   "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
   "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "PNPM_HOME",
   "NPM_CONFIG_PREFIX", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-  "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "DISABLE_UPDATES",
+  "CODEX_HOME", "KIMI_CODE_HOME", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_CLI_HOME", "DISABLE_UPDATES",
   "KIMI_CODE_NO_AUTO_UPDATE", "KIMI_CODE_UPDATE_CHANNEL", "KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST"
 ]);
 
@@ -428,12 +461,42 @@ async function fetchHomebrewOpenCodeVersion(dependencies: AdapterUpdateDependenc
 }
 
 async function fetchLatestVersion(id: AdapterId, dependencies: AdapterUpdateDependencies): Promise<string> {
-  const packageName = updateConfig[id].npmPackage.replace("/", "%2F");
+  const npmPackage = updateConfig[id].npmPackage;
+  if (!npmPackage) {
+    throw new Error(`No npm package configured for ${id}`);
+  }
+  const packageName = npmPackage.replace("/", "%2F");
   const url = `https://registry.npmjs.org/${packageName}/latest`;
   const body = await fetchPublicText(url, dependencies);
   const version = (JSON.parse(body) as { version?: unknown }).version;
   const parsed = parseVersion(version);
   if (!parsed || parsed !== version) throw new Error("Registry returned an invalid version");
+  return parsed;
+}
+
+const AGY_RELEASE_BASE_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
+
+function agyManifestPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): string {
+  const normalizedArch = arch === "arm64" ? "arm64" : "amd64";
+  if (platform === "darwin") return `darwin_${normalizedArch}`;
+  if (platform === "win32") return "windows_amd64";
+  return `linux_${normalizedArch}`;
+}
+
+async function fetchAgyVersion(dependencies: AdapterUpdateDependencies): Promise<string> {
+  // Query the official Antigravity CLI release manifest used by `install.sh`
+  // and `agy update` (~300 bytes JSON) rather than the multi-product
+  // changelog.md (which exceeds 600 KB and can lag behind patch releases).
+  const url = `${AGY_RELEASE_BASE_URL}/manifests/${agyManifestPlatform()}.json`;
+  const body = await fetchPublicText(url, dependencies);
+  const version = (JSON.parse(body) as { version?: unknown }).version;
+  const parsed = parseVersion(version);
+  if (!parsed || parsed !== version) {
+    throw new Error("Antigravity CLI release manifest returned an invalid version");
+  }
   return parsed;
 }
 

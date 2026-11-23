@@ -414,7 +414,7 @@ describe("Claude Code session hook route", () => {
     assert.equal(eventBus.getSessionWorkState(session.userId, session.id)?.state, "idle");
   });
 
-  for (const [adapter, label] of [["pi", "PI"], ["grok", "Grok"]] as const) {
+  for (const [adapter, label] of [["pi", "PI"], ["grok", "Grok"], ["agy", "Antigravity"]] as const) {
     it(`labels adapter-less ${adapter} payloads with the session's own aiTool`, async () => {
       const user = new UserRepository(db).create("pi-fallback@example.com", "hash");
       const project = new ProjectRepository(db, user.id).create({

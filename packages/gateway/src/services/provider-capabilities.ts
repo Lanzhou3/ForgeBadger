@@ -57,6 +57,13 @@ const capabilities: readonly ProviderAdapterCapability[] = Object.freeze([
     adapter: "grok", apiFormats: ["anthropic", "openai-responses", "openai-compatible"],
     authModes: ["managed_credential", "host_environment", "none"], scopes: ["global"],
     projectionScope: "user-global", modelSelection: "native-config", remoteModelList: false
+  },
+  {
+    // Antigravity CLI (`agy`) authenticates via native Google subscription login
+    // (OAuth); third-party API-key providers are not written into settings.json.
+    adapter: "agy", apiFormats: ["google"],
+    authModes: ["native_cli_login"], scopes: ["global"],
+    projectionScope: "user-global", modelSelection: "native-config", remoteModelList: false
   }
 ]);
 

@@ -41,6 +41,9 @@ interface Props {
  *            verbatim — NOT the MiniMax corporate M logo (magenta→coral
  *            gradient), which the product does not use.
  *
+ * - agy:     original ForgeBadger geometric Antigravity mark (upward A-chevron
+ *            with orbital lift arc and sky-blue core in #4285F4 / #0EA5E9).
+ *
  * All trademarks belong to their respective owners and are used here solely
  * to identify the corresponding CLI.
  */
@@ -116,6 +119,21 @@ const CLI_ICON_MARKS: Record<Exclude<CliBrandId, "codex">, ReactNode> = {
       <circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none" />
       <path d="M12 2.8v3.4M12 17.8v3.4M2.8 12h3.4M17.8 12h3.4M5.4 5.4l2.5 2.5M16.1 16.1l2.5 2.5M18.6 5.4l-2.5 2.5M7.9 16.1l-2.5 2.5" />
     </g>
+  ),
+  // Original geometric Antigravity mark: upward A-chevron in Google blue (#4285F4),
+  // orbital lift arc, and suspended sky-blue core for crisp legibility at 12-16px.
+  agy: (
+    <>
+      <path d="M12 2.75L20.5 19.75H16.3L12 10.9L7.7 19.75H3.5L12 2.75Z" fill="#4285F4" />
+      <path
+        d="M4.25 14.5C8.9 11.6 15.1 11.6 19.75 14.5"
+        fill="none"
+        stroke="#60A5FA"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <path d="M12 13.25L14.5 17L12 20.75L9.5 17L12 13.25Z" fill="#0EA5E9" />
+    </>
   ),
   // ForgeBadger's CLI-agnostic terminal session. Original mark: the classic
   // shell prompt glyph (">" + underscore cursor), monochrome — it follows the

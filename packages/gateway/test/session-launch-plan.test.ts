@@ -81,7 +81,7 @@ describe("createLaunchPlan GROK_HOME", () => {
 
 describe("disabledCliHookAdapters", () => {
   it("parses comma-separated adapter names and ignores codex/pi/unknown values", () => {
-    assert.deepEqual([...disabledCliHookAdapters("claude,kimi,opencode")].sort(), ["claude", "kimi", "opencode"]);
+    assert.deepEqual([...disabledCliHookAdapters("claude,kimi,opencode,agy")].sort(), ["agy", "claude", "kimi", "opencode"]);
     assert.deepEqual([...disabledCliHookAdapters(" claude , kimi ")].sort(), ["claude", "kimi"]);
     assert.deepEqual([...disabledCliHookAdapters("codex,pi,bogus")], []);
     assert.deepEqual([...disabledCliHookAdapters("")], []);

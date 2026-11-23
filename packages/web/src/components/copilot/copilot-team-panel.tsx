@@ -43,6 +43,7 @@ const ADAPTER_LABELS: Record<CopilotTeamAdapter, string> = {
   pi: "Pi",
   mcode: "MiniMax Code",
   grok: "Grok",
+  agy: "Antigravity",
 };
 
 const EMPTY_ROSTER: CopilotTeamRoster = { maxParallelWriters: DEFAULT_PARALLEL, members: [] };

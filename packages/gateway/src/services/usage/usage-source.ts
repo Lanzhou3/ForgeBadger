@@ -18,7 +18,7 @@ import { expandUserPath } from "../../lib/user-path.js";
  * purpose: an adapter without a source must be absent rather than present and
  * silently returning zero rows.
  */
-export type UsageTokenAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode";
+export type UsageTokenAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "agy";
 
 export interface TokenUsageRecord {
   /** Which CLI the record came from. */
@@ -135,6 +135,34 @@ export function piSessionsRoot(options: UsagePathOptions = {}): string {
     pathApi
   );
   return pathApi.join(agentDir, "sessions");
+}
+
+/** Root of Antigravity CLI data (ANTIGRAVITY_CLI_HOME-aware). */
+export function agyDataRoot(options: UsagePathOptions = {}): string {
+  const { env, homeDir, pathApi } = usagePathContext(options);
+  return expandUserPath(
+    env.ANTIGRAVITY_CLI_HOME?.trim() || pathApi.join(homeDir, ".gemini", "antigravity-cli"),
+    homeDir,
+    pathApi
+  );
+}
+
+/** Root of Antigravity CLI per-conversation brain directories. */
+export function agyBrainRoot(options: UsagePathOptions = {}): string {
+  const { pathApi } = usagePathContext(options);
+  return pathApi.join(agyDataRoot(options), "brain");
+}
+
+/** Absolute path of Antigravity CLI's conversation summaries SQLite database. */
+export function agySummariesDbPath(options: UsagePathOptions = {}): string {
+  const { pathApi } = usagePathContext(options);
+  return pathApi.join(agyDataRoot(options), "conversation_summaries.db");
+}
+
+/** Absolute path of Antigravity CLI's history.jsonl fallback index. */
+export function agyHistoryPath(options: UsagePathOptions = {}): string {
+  const { pathApi } = usagePathContext(options);
+  return pathApi.join(agyDataRoot(options), "history.jsonl");
 }
 
 /** Decode a Claude encode-project-dir into an absolute path (`-Users-a-B` -> `/Users/a/B`). */

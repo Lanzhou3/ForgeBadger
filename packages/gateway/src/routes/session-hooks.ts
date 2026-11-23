@@ -356,6 +356,7 @@ function adapterLabel(adapter: string): string {
   if (adapter === "pi") return "PI";
   if (adapter === "mcode") return "MiniMax Code";
   if (adapter === "grok") return "Grok";
+  if (adapter === "agy") return "Antigravity";
   return "Claude Code";
 }
 

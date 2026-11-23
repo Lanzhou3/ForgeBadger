@@ -170,6 +170,7 @@ export default function ModelsPage() {
       const created = await createModelProvider({
         name: customProvider.name.trim(),
         providerKey: customProvider.providerKey.trim(),
+        ...(customProvider.productType ? { productType: customProvider.productType } : {}),
         authType: customProvider.authType,
         apiFormat: customProvider.apiFormat,
         baseUrl: customProviderPrimaryBaseUrl(customProvider),
@@ -226,6 +227,7 @@ export default function ModelsPage() {
       const openaiBaseUrl = customProvider.openaiBaseUrl.trim();
       return updateModelProvider(editingProvider.id, {
         name: customProvider.name.trim(),
+        ...(customProvider.productType ? { productType: customProvider.productType } : {}),
         authType: customProvider.authType,
         apiFormat: customProvider.apiFormat,
         // The raw baseUrl fallback keeps a provider's bare baseUrl intact even

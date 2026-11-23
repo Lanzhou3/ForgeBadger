@@ -23,7 +23,8 @@ const mainFiles: Record<ProviderAdapter, string> = {
   mcode: "config.yaml",
   // Grok Build user config. Project `.grok/config.toml` cannot hold models
   // (only MCP, plugins, and permission), so apply always targets this file.
-  grok: "config.toml"
+  grok: "config.toml",
+  agy: "settings.json"
 };
 
 export function cliConfigMainFile(adapter: ProviderAdapter): string {
@@ -59,6 +60,9 @@ export function cliConfigTargetPath(input: {
       // permission rules. Model tables belong in the user config.
       throw new Error("Grok config is global-only ($GROK_HOME/config.toml); project scope is not supported");
     }
+    if (input.adapter === "agy") {
+      throw new Error("Antigravity CLI settings are global-only (~/.gemini/antigravity-cli/settings.json); project scope is not supported");
+    }
     return path.join(root, mainFiles[input.adapter]);
   }
   return path.join(globalConfigRoot(input.adapter), mainFiles[input.adapter]);
@@ -77,6 +81,9 @@ export function globalConfigRoot(
   if (adapter === "grok") {
     // Grok Build reads $GROK_HOME, then ~/.grok. There is no second fallback.
     return resolveUserRoot(env.GROK_HOME, path.join(homeDir, ".grok"), homeDir);
+  }
+  if (adapter === "agy") {
+    return resolveUserRoot(env.ANTIGRAVITY_CLI_HOME, path.join(homeDir, ".gemini", "antigravity-cli"), homeDir);
   }
   if (adapter === "mcode") {
     // MiniMax Code's data directory. Verified against @minimax-ai/code

@@ -183,14 +183,15 @@ describe("adapter updates", () => {
 
     const results = await checkAdapterUpdates({ runner, fetcher, resolveHost: publicResolver });
 
-    assert.deepEqual(results.map((result) => result.id), ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok"]);
+    assert.deepEqual(results.map((result) => result.id), ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok", "agy"]);
     assert.deepEqual(results.map((result) => result.state), [
-      "update_available", "update_available", "update_available", "missing", "update_available", "update_available", "update_available"
+      "update_available", "update_available", "update_available", "missing", "update_available", "update_available", "update_available", "update_available"
     ]);
-    assert.equal(urls.length, 6);
+    assert.equal(urls.length, 7);
     assert.ok(urls.includes("https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/latest"));
     assert.ok(urls.includes("https://registry.npmjs.org/@xai-official%2Fgrok/latest"));
     assert.ok(urls.includes("https://registry.npmjs.org/@minimax-ai%2Fcode/latest"));
+    assert.ok(urls.some((url) => /^https:\/\/antigravity-cli-auto-updater-974169037036\.us-central1\.run\.app\/manifests\/(darwin|linux|windows)_(arm64|amd64)\.json$/.test(url)));
     assert.equal(results.find((result) => result.id === "pi")?.command, "pi update --self");
   });
 
@@ -361,7 +362,8 @@ describe("adapter updates", () => {
         "--ignore-scripts=false",
         "--include=optional",
         "--allow-scripts=@xai-official/grok"
-      ]
+      ],
+      agy: ["update"]
     };
     for (const id of Object.keys(expected) as AdapterId[]) {
       let installed = "1.0.0";
@@ -433,7 +435,7 @@ describe("adapter updates", () => {
   });
 
   it("offers and runs fixed official npm install commands for every missing CLI", async () => {
-    const expected: Record<AdapterId, string[]> = {
+    const expected: Record<Exclude<AdapterId, "agy">, string[]> = {
       claude: ["install", "-g", "@anthropic-ai/claude-code"],
       opencode: [
         "install", "-g", "@opencode/cli",
@@ -457,7 +459,7 @@ describe("adapter updates", () => {
         "--allow-scripts=@xai-official/grok"
       ]
     };
-    for (const id of Object.keys(expected) as AdapterId[]) {
+    for (const id of Object.keys(expected) as Exclude<AdapterId, "agy">[]) {
       let installed = false;
       const commands: Array<[string, string[]]> = [];
       const runner: CommandRunner = async (command, args, options) => {

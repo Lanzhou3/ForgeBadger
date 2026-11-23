@@ -155,6 +155,7 @@ export function ApplyToCliDialog({ provider, models, credentials, open, initialA
     setPreviewExpanded(false);
   }, [open, targets, defaultModel?.id, activeCredentials, detectedAdapters, initialAdapter]);
 
+  const agyNativeOauth = adapter === "agy" && provider.authType === "oauth";
   const previewInput = useMemo(
     () => {
       const mapping = Object.fromEntries(
@@ -164,7 +165,7 @@ export function ApplyToCliDialog({ provider, models, credentials, open, initialA
         providerProfileId: provider.id,
         // OpenCode apply is additive and carries no single model selection.
         ...(adapter !== "opencode" && modelProfileId ? { modelProfileId } : {}),
-        ...(credentialId ? { credentialId } : {}),
+        ...(!agyNativeOauth && credentialId ? { credentialId } : {}),
         ...(adapter === "claude" && Object.keys(mapping).length > 0 ? { modelMapping: mapping } : {}),
         ...(adapter === "codex" && reasoningEffort ? { reasoningEffort } : {}),
         ...(adapter === "kimi" && permissionMode ? { permissionMode } : {}),
@@ -173,7 +174,7 @@ export function ApplyToCliDialog({ provider, models, credentials, open, initialA
         ...(routeEffective ? { routeThroughGateway: true } : {}),
       };
     },
-    [adapter, credentialId, modelMapping, modelProfileId, permissionMode, routeEffective, provider.id, reasoningEffort]
+    [adapter, agyNativeOauth, credentialId, modelMapping, modelProfileId, permissionMode, routeEffective, provider.id, reasoningEffort]
   );
 
   // The change summary is pulled lazily: only while the section is expanded,
@@ -287,21 +288,23 @@ export function ApplyToCliDialog({ provider, models, credentials, open, initialA
               )}
             </div>
           )}
-          <div className="space-y-2">
-            <Label htmlFor="apply-cli-credential">{t("models.credentials")}</Label>
-            <select
-              id="apply-cli-credential"
-              aria-label={t("models.credentials")}
-              className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-              value={credentialId}
-              onChange={(event) => setCredentialId(event.target.value)}
-            >
-              <option value="">{t("models.applyToCliNoCredential")}</option>
-              {activeCredentials.map((credential) => (
-                <option key={credential.id} value={credential.id}>{credentialDisplayName(credential, t("models.apiKey"))}</option>
-              ))}
-            </select>
-          </div>
+          {!agyNativeOauth && (
+            <div className="space-y-2">
+              <Label htmlFor="apply-cli-credential">{t("models.credentials")}</Label>
+              <select
+                id="apply-cli-credential"
+                aria-label={t("models.credentials")}
+                className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                value={credentialId}
+                onChange={(event) => setCredentialId(event.target.value)}
+              >
+                <option value="">{t("models.applyToCliNoCredential")}</option>
+                {activeCredentials.map((credential) => (
+                  <option key={credential.id} value={credential.id}>{credentialDisplayName(credential, t("models.apiKey"))}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {adapter === "opencode" && (

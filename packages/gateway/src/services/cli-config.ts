@@ -117,6 +117,12 @@ const cliConfigMeta: Record<AdapterId, CliConfigMeta> = {
     editableFiles: ["config.toml"],
     fileType: "toml",
     configRoot: () => globalConfigRoot("grok")
+  },
+  agy: {
+    mainFile: "settings.json",
+    editableFiles: ["settings.json"],
+    fileType: "json",
+    configRoot: () => globalConfigRoot("agy")
   }
 };
 
@@ -286,6 +292,8 @@ export async function upsertCliProvider(
         }
         models[providerId] = next;
       });
+    case "agy":
+      throw new Error("Antigravity CLI uses native Google account models and does not manage third-party providers in settings.json");
   }
 }
 
@@ -355,6 +363,8 @@ export async function removeCliProvider(adapter: AdapterId, providerId: string):
         const defaults = asRecord(doc.models);
         if (defaults?.default === providerId) delete defaults.default;
       });
+    case "agy":
+      throw new Error("Antigravity CLI uses native Google account models and does not manage third-party providers in settings.json");
   }
 }
 
@@ -521,6 +531,10 @@ export async function setCliDefaultModel(
       return mutateMainConfig("grok", (doc) => {
         ensureRecord(doc, "models").default = model;
       });
+    case "agy":
+      return mutateMainConfig("agy", (doc) => {
+        doc.model = model;
+      });
   }
 }
 
@@ -633,7 +647,12 @@ async function parseMainConfig(adapter: AdapterId): Promise<{
   if (adapter === "codex") return describeCodex(doc);
   if (adapter === "mcode") return describeMcode(doc);
   if (adapter === "grok") return describeGrok(doc);
+  if (adapter === "agy") return describeAgy(doc);
   return describeKimi(doc);
+}
+
+function describeAgy(doc: ConfigDoc) {
+  return { providers: [], models: [], defaultModel: stringValue(doc.model) };
 }
 
 /**

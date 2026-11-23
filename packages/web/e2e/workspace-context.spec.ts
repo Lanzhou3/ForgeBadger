@@ -83,7 +83,7 @@ async function mockWorkspaceApis(page: Page) {
     }
 
     if (url.pathname === "/api/v1/adapters/order" && method === "GET") {
-      await route.fulfill({ json: envelope({ order: ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok"] }) });
+      await route.fulfill({ json: envelope({ order: ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok", "agy"] }) });
       return;
     }
 

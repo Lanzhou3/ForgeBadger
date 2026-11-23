@@ -18,7 +18,8 @@ export const adapterIds = [
   "kimi",
   "pi",
   "mcode",
-  "grok"
+  "grok",
+  "agy"
 ] as const;
 
 export type CanonicalAdapterId = (typeof adapterIds)[number];

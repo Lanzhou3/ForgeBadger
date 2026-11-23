@@ -104,6 +104,16 @@ const adapterDefinitions: AdapterDefinition[] = [
     launchEnabled: true,
     configDir: ".grok",
     runtimeModes: ["terminal"]
+  },
+  {
+    id: "agy",
+    label: "Antigravity",
+    command: "agy",
+    versionArgs: ["--version"],
+    supportLevel: "supported",
+    launchEnabled: true,
+    configDir: ".gemini/antigravity-cli",
+    runtimeModes: ["terminal"]
   }
 ];
 

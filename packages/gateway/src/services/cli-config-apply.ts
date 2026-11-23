@@ -142,14 +142,14 @@ export interface CliConfigRollbackResult {
 interface ApplyContext {
   adapter: AdapterId;
   provider: ProviderProfile;
-  model: ModelProfile;
+  model: ModelProfile | null;
   /** All active model profiles of the provider (OpenCode writes them all). */
   activeModels: ModelProfile[];
   /** Claude role slots resolved to model profiles; unset slots fall back to the primary model. */
   slotModels: Partial<Record<ClaudeModelSlot, ModelProfile>>;
   reasoningEffort: CodexReasoningEffort | undefined;
   permissionMode: KimiPermissionMode | undefined;
-  credential: ProviderCredentialSummary;
+  credential: ProviderCredentialSummary | null;
   providerKey: string;
   /** The provider's own endpoint (SSRF-validated); used for context-window special cases. */
   providerEndpoint: string | null;
@@ -244,8 +244,8 @@ export async function previewCliConfigApply(input: CliConfigApplyInput): Promise
   return {
     adapter: context.adapter,
     providerProfileId: context.provider.id,
-    modelProfileId: context.model.id,
-    credentialId: context.credential.id,
+    modelProfileId: context.model?.id ?? "",
+    credentialId: context.credential?.id ?? "",
     files,
     warnings
   };
@@ -267,9 +267,12 @@ export async function applyCliConfigToAdapter(input: CliConfigApplyInput): Promi
     );
   }
   // Routed applies write the loopback route token, never the provider key.
-  const secret = context.routeToken
-    ?? new ModelProviderRepository(input.db, input.userId, input.masterKey)
-      .decryptCredential(context.credential.id);
+  // Antigravity CLI uses native Google OAuth login and writes no secrets.
+  const secret = context.adapter === "agy"
+    ? null
+    : context.routeToken
+      ?? new ModelProviderRepository(input.db, input.userId, input.masterKey)
+        .decryptCredential(context.credential!.id);
   const primaryTarget = cliConfigTargetPath({ adapter: context.adapter, scope: "global" });
   return withInProcessLock(primaryTarget, async () => {
     // Plan every file up front, then write and verify one at a time so a
@@ -330,11 +333,11 @@ export async function applyCliConfigToAdapter(input: CliConfigApplyInput): Promi
     // pointer only records the apply so read-only surfaces (session sidebar
     // quota) can resolve the current provider without parsing CLI configs.
     new CliConfigAppliedProviderRepository(input.db, input.userId)
-      .upsert(context.adapter, context.provider.id, context.model.id);
+      .upsert(context.adapter, context.provider.id, context.model?.id ?? null);
     // Keep the route assignment in sync with what Claude Code now points at.
     if (context.adapter === "claude") {
       const routeRepository = new ClaudeRouteRepository(input.db, input.userId, input.masterKey);
-      if (context.routeMode === "routed") {
+      if (context.routeMode === "routed" && context.credential) {
         routeRepository.upsertAssignment(context.provider.id, context.credential.id);
       } else {
         // A direct (Anthropic-protocol) apply supersedes any routed target.
@@ -443,15 +446,22 @@ async function resolveApplyContext(input: CliConfigApplyInput): Promise<ApplyCon
   if (!provider || provider.status !== "active") {
     throw new CliConfigApplyError("CLI_CONFIG_APPLY_PROVIDER_NOT_FOUND", "Provider profile not found");
   }
+  const isAgyNativeLogin = input.adapter === "agy";
+  if (isAgyNativeLogin && (provider.apiFormat !== "google" || provider.authType !== "oauth")) {
+    throw new CliConfigApplyError(
+      "CLI_CONFIG_APPLY_ADAPTER_UNSUPPORTED",
+      "Antigravity CLI only supports Google subscription (OAuth) login providers"
+    );
+  }
   if (!provider.supportedAdapters.includes(input.adapter)) {
     throw new CliConfigApplyError("CLI_CONFIG_APPLY_ADAPTER_UNSUPPORTED", "Provider does not support the selected adapter");
   }
   const models = repository.listModelProfiles(provider.id)
     .filter((model) => model.status === "active");
   const model = input.modelProfileId
-    ? models.find((entry) => entry.id === input.modelProfileId)
-    : models.find((entry) => entry.isDefault) ?? models[0];
-  if (!model) {
+    ? models.find((entry) => entry.id === input.modelProfileId) ?? null
+    : models.find((entry) => entry.isDefault) ?? models[0] ?? null;
+  if ((!model && !isAgyNativeLogin) || (input.modelProfileId && !model)) {
     throw new CliConfigApplyError("CLI_CONFIG_APPLY_MODEL_NOT_FOUND", "Model profile not found for the provider");
   }
   if (input.modelMapping && Object.keys(input.modelMapping).length > 0 && input.adapter !== "claude") {
@@ -478,24 +488,28 @@ async function resolveApplyContext(input: CliConfigApplyInput): Promise<ApplyCon
       slotModels[slot] = slotModel;
     }
   }
-  const credential = input.credentialId
-    ? repository.listCredentials(provider.id)
-      .find((entry) => entry.status === "active" && entry.id === input.credentialId)
-    : repository.getOldestActiveCredential(provider.id);
-  if (!credential) {
+  const credential = isAgyNativeLogin
+    ? null
+    : input.credentialId
+      ? repository.listCredentials(provider.id)
+        .find((entry) => entry.status === "active" && entry.id === input.credentialId) ?? null
+      : repository.getOldestActiveCredential(provider.id) ?? null;
+  if (!credential && !isAgyNativeLogin) {
     throw new CliConfigApplyError("CLI_CONFIG_APPLY_CREDENTIAL_NOT_FOUND", "An active provider credential is required");
   }
   // The provider endpoint is validated up front even when routed, so an
   // unsafe target fails at apply time instead of on the first routed request
   // (the forwarder re-checks per request regardless).
   const providerEndpoint = endpointForAdapter(provider, input.adapter);
-  try {
-    await assertResolvedPublicHttpsEndpoint(providerEndpoint, input.resolveHost, { allowPlaintextHttp: provider.allowPlaintextHttp, allowPrivateNetworks: provider.allowPrivateNetworks });
-  } catch (error) {
-    throw new CliConfigApplyError(
-      "CLI_CONFIG_APPLY_ENDPOINT_UNSAFE",
-      error instanceof Error ? error.message : "Provider endpoint is not a public HTTPS endpoint"
-    );
+  if (!isAgyNativeLogin || providerEndpoint) {
+    try {
+      await assertResolvedPublicHttpsEndpoint(providerEndpoint, input.resolveHost, { allowPlaintextHttp: provider.allowPlaintextHttp, allowPrivateNetworks: provider.allowPrivateNetworks });
+    } catch (error) {
+      throw new CliConfigApplyError(
+        "CLI_CONFIG_APPLY_ENDPOINT_UNSAFE",
+        error instanceof Error ? error.message : "Provider endpoint is not a public HTTPS endpoint"
+      );
+    }
   }
   // Claude Code routing resolution:
   // - OpenAI-protocol providers can only reach Claude Code through the
@@ -656,6 +670,9 @@ function applyTargets(adapter: AdapterId): ApplyTarget[] {
     // Single user-level TOML file. auth.json is owned by `grok login`.
     return [{ targetPath: main, fileType: "toml", role: "config" }];
   }
+  if (adapter === "agy") {
+    return [{ targetPath: main, fileType: "json", role: "config" }];
+  }
   return [{
     targetPath: main,
     fileType: adapter === "claude" || adapter === "opencode" ? "json" : "toml",
@@ -669,20 +686,34 @@ function buildApplyDocument(
   doc: Record<string, unknown>,
   plaintextSecret: string | null
 ): void {
+  if (context.adapter === "agy") {
+    // Native Google subscription login: OAuth tokens stay in Antigravity CLI,
+    // never in settings.json. Pin the default model when selected while
+    // preserving every other user setting.
+    if (context.model) {
+      doc.model = context.model.modelId;
+    }
+    return;
+  }
+  const selectedModel = context.model;
+  if (!selectedModel) {
+    throw new CliConfigApplyError("CLI_CONFIG_APPLY_MODEL_NOT_FOUND", "Model profile not found for the provider");
+  }
+  const resolvedContext = { ...context, model: selectedModel };
   const secret = plaintextSecret ?? "__FORGEBADGER_APPLY_PREVIEW__";
-  if (context.adapter === "claude") {
+  if (resolvedContext.adapter === "claude") {
     const env = record(doc.env);
-    if (context.baseUrl) env.ANTHROPIC_BASE_URL = context.baseUrl;
+    if (resolvedContext.baseUrl) env.ANTHROPIC_BASE_URL = resolvedContext.baseUrl;
     else delete env.ANTHROPIC_BASE_URL;
     // Routed applies carry the loopback route token; the provider key stays
     // in the Gateway vault and is injected per request by the forwarder.
-    env.ANTHROPIC_AUTH_TOKEN = context.routeToken ?? secret;
+    env.ANTHROPIC_AUTH_TOKEN = resolvedContext.routeToken ?? secret;
     // A stale ANTHROPIC_API_KEY left by a previous apply (or by hand) must not
     // shadow the freshly written token.
     delete env.ANTHROPIC_API_KEY;
     // Role mapping (official alias pinning): unset slots fall back to the
     // primary model — fill only, never overwriting explicit user values.
-    const primary = context.model;
+    const primary = resolvedContext.model;
     const opus = context.slotModels.opus ?? primary;
     const sonnet = context.slotModels.sonnet ?? primary;
     const haiku = context.slotModels.haiku ?? primary;
@@ -720,13 +751,13 @@ function buildApplyDocument(
     if (!context.baseUrl) {
       throw new CliConfigApplyError("CLI_CONFIG_APPLY_ENDPOINT_UNSAFE", "Codex providers require a base URL");
     }
-    doc.model = context.model.modelId;
+    doc.model = selectedModel.modelId;
     doc.model_provider = context.providerKey;
     // Third-party models may not recognize Codex's reasoning effort values
     // (e.g. Qwen only accepts "xhigh"/"medium"/"low"). Only write the field
     // for models Codex natively supports reasoning on; otherwise remove it
     // so the provider uses its own default.
-    if (context.reasoningEffort && codexNativeReasoningModel(context.model.modelId)) {
+    if (context.reasoningEffort && codexNativeReasoningModel(selectedModel.modelId)) {
       doc.model_reasoning_effort = context.reasoningEffort;
     } else {
       delete doc.model_reasoning_effort;
@@ -779,7 +810,7 @@ function buildApplyDocument(
       // other user setting (theme, keybindings, ...) survives the
       // parse/mutate/serialize cycle untouched.
       doc.defaultProvider = context.providerKey;
-      doc.defaultModel = context.model.modelId;
+      doc.defaultModel = selectedModel.modelId;
       return;
     }
     if (!context.baseUrl) {
@@ -892,11 +923,11 @@ function buildApplyDocument(
     // Custom providers are referenced with an explicit `custom_provider:`
     // prefix; the bare `<provider>/<model>` form only resolves inside the
     // bundled registry.
-    doc.defaultModel = `custom_provider:${context.providerKey}/${context.model.modelId}`;
+    doc.defaultModel = `custom_provider:${context.providerKey}/${selectedModel.modelId}`;
     return;
   }
   if (context.adapter === "grok") {
-    applyGrokModel(doc, context, secret);
+    applyGrokModel(doc, resolvedContext, secret);
     return;
   }
   const providers = record(doc.providers);
@@ -955,7 +986,7 @@ function buildApplyDocument(
   }
   doc.providers = providers;
   doc.models = models;
-  doc.default_model = `${context.providerKey}/${context.model.modelId}`;
+  doc.default_model = `${context.providerKey}/${selectedModel.modelId}`;
   if (context.permissionMode) doc.default_permission_mode = context.permissionMode;
 }
 
@@ -1251,7 +1282,7 @@ function grokApiBackend(apiFormat: ProviderApiFormat): "chat_completions" | "res
  */
 function applyGrokModel(
   doc: Record<string, unknown>,
-  context: ApplyContext,
+  context: ApplyContext & { model: ModelProfile },
   secret: string
 ): void {
   if (!context.baseUrl) {

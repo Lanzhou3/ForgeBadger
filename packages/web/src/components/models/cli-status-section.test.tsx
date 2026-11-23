@@ -26,7 +26,7 @@ vi.mock("@/lib/api", () => ({
   refreshCliAccountQuota: vi.fn(),
   // The component enumerates adapters from this list rather than a local copy,
   // so the mock has to provide it or the module fails to load.
-  runtimeAdapterIds: ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok"] as const,
+  runtimeAdapterIds: ["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok", "agy"] as const,
 }));
 
 const provider: ProviderProfile = {
@@ -116,7 +116,7 @@ describe("cli-status-section login badges", () => {
     expect(kimiText).not.toContain("models.cliAccountLoggedIn");
     expect(kimiText).not.toContain("models.cliAccountNotLoggedIn");
     expect(kimiText).not.toContain("models.cliAccountDetectFailed");
-    for (const adapter of ["opencode", "pi"]) {
+    for (const adapter of ["opencode", "pi", "agy"]) {
       expect(cardText(adapter)).not.toContain("models.cliAccount");
     }
   });
@@ -250,6 +250,42 @@ describe("cli-status-section grok row", () => {
     await waitFor(() => expect(cardText("grok")).toContain("models.cliAccountNotLoggedIn"));
     expect(cardText("grok")).toContain("models.cliAccountLoginHintGrok");
     expect(cardText("grok")).toContain("models.cliAccountQuotaTokenExpired");
+  });
+});
+
+describe("cli-status-section agy row", () => {
+  it("renders the Antigravity card without a login hint and disables Apply when provider does not support agy while keeping View Config enabled", async () => {
+    const onApply = vi.fn();
+    const onViewConfig = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(ADAPTER_DISCOVERY_QUERY_KEY, {
+      adapters: [{ id: "agy", available: true, status: "available" }],
+    });
+    vi.mocked(getCliAccounts).mockResolvedValue({ accounts: [] });
+
+    render(
+      <QueryClientProvider client={client}>
+        <CliStatusSection
+          provider={{ ...provider, supportedAdapters: ["claude", "codex", "kimi"] }}
+          onApply={onApply}
+          onViewConfig={onViewConfig}
+        />
+      </QueryClientProvider>
+    );
+
+    const card = await screen.findByTestId("cli-status-agy");
+    expect(card.textContent).toContain("Antigravity");
+    expect(card.textContent).toContain("models.sdkInstalled");
+    expect(card.textContent).not.toContain("models.cliAccount");
+
+    const buttons = Array.from(card.querySelectorAll("button"));
+    expect(buttons).toHaveLength(2);
+    const [applyBtn, viewConfigBtn] = buttons as [HTMLButtonElement, HTMLButtonElement];
+    expect(applyBtn.disabled).toBe(true);
+    expect(applyBtn.title).toBe("models.cliStatusApplyUnsupported");
+    expect(viewConfigBtn.disabled).toBe(false);
+    fireEvent.click(viewConfigBtn);
+    expect(onViewConfig).toHaveBeenCalledWith("agy");
   });
 });
 

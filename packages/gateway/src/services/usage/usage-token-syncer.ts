@@ -9,6 +9,7 @@
 import type { Database } from "../../db/types.js";
 import { UsageOwnershipRepository } from "../../db/repositories/usage-ownership-repository.js";
 import { TokenUsageRepository } from "../../db/repositories/token-usage-repository.js";
+import { AgySource } from "./agy-source.js";
 import { ClaudeCodeSource } from "./claude-code-source.js";
 import { CodexSource } from "./codex-source.js";
 import { KimiSource } from "./kimi-source.js";
@@ -31,7 +32,7 @@ export interface UsageSyncSummary {
 
 export function createUsageTokenSyncer(db: Database): {
   syncForUser: (userId: string, source: UsageSource) => UsageSyncResult;
-  /** Run every built-in source (Claude + OpenCode + Codex + Kimi + PI + mcode) for a user and return totals. */
+  /** Run every built-in source (Claude + OpenCode + Codex + Kimi + PI + mcode + Antigravity) for a user and return totals. */
   syncAllForUser: (userId: string) => UsageSyncSummary;
 } {
   const syncForUser = (userId: string, source: UsageSource): UsageSyncResult => {
@@ -60,7 +61,8 @@ export function createUsageTokenSyncer(db: Database): {
         syncForUser(userId, new CodexSource()),
         syncForUser(userId, new KimiSource()),
         syncForUser(userId, new PiSource()),
-        syncForUser(userId, new McodeSource())
+        syncForUser(userId, new McodeSource()),
+        syncForUser(userId, new AgySource())
       ];
       return {
         byAdapter: results,

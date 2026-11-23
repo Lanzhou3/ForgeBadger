@@ -3,6 +3,10 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import {
+  agyBrainRoot,
+  agyDataRoot,
+  agyHistoryPath,
+  agySummariesDbPath,
   claudeProjectsRoot,
   decodeClaudeProjectDir,
   opencodeDbPath,
@@ -63,6 +67,37 @@ describe("usage source paths", () => {
         env: { PI_CODING_AGENT_SESSION_DIR: "/var/pi-sessions" }
       }),
       "/var/pi-sessions"
+    );
+  });
+
+  it("resolves Antigravity CLI data roots and ANTIGRAVITY_CLI_HOME overrides", () => {
+    assert.equal(
+      agyDataRoot({ platform: "linux", homeDir: "/home/alice", env: {} }),
+      "/home/alice/.gemini/antigravity-cli"
+    );
+    assert.equal(
+      agyDataRoot({ platform: "win32", homeDir: "C:\\Users\\alice", env: {} }),
+      path.win32.join("C:\\Users\\alice", ".gemini", "antigravity-cli")
+    );
+    assert.equal(
+      agyDataRoot({
+        platform: "linux",
+        homeDir: "/home/alice",
+        env: { ANTIGRAVITY_CLI_HOME: "~/.agy-alt" }
+      }),
+      "/home/alice/.agy-alt"
+    );
+    assert.equal(
+      agyBrainRoot({ platform: "linux", homeDir: "/home/alice", env: { ANTIGRAVITY_CLI_HOME: "~/.agy-alt" } }),
+      "/home/alice/.agy-alt/brain"
+    );
+    assert.equal(
+      agySummariesDbPath({ platform: "linux", homeDir: "/home/alice", env: { ANTIGRAVITY_CLI_HOME: "~/.agy-alt" } }),
+      "/home/alice/.agy-alt/conversation_summaries.db"
+    );
+    assert.equal(
+      agyHistoryPath({ platform: "linux", homeDir: "/home/alice", env: { ANTIGRAVITY_CLI_HOME: "~/.agy-alt" } }),
+      "/home/alice/.agy-alt/history.jsonl"
     );
   });
 });

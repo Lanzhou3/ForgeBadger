@@ -22,6 +22,7 @@ export interface ProviderPreset {
   apiFormat: ProviderApiFormat;
   authType: ProviderAuthType;
   supportedAdapters: ProviderSupportedAdapter[];
+  baseUrl?: string;
   anthropicBaseUrl?: string;
   openaiBaseUrl?: string;
 }
@@ -34,6 +35,7 @@ interface PresetInput {
   apiFormat?: ProviderApiFormat;
   authType?: ProviderAuthType;
   supportedAdapters?: ProviderSupportedAdapter[];
+  baseUrl?: string;
   anthropicBaseUrl?: string;
   openaiBaseUrl?: string;
 }
@@ -49,6 +51,16 @@ function preset(input: PresetInput): ProviderPreset {
 }
 
 export const providerPresets: ProviderPreset[] = [
+  preset({
+    id: "google-antigravity",
+    name: "Google Antigravity 订阅登录",
+    description: "Google account subscription login (OAuth) for Antigravity CLI.",
+    productType: "subscription",
+    apiFormat: "google",
+    authType: "oauth",
+    baseUrl: "https://antigravity.google",
+    supportedAdapters: ["agy"],
+  }),
   preset({
     id: "openai",
     name: "OpenAI",
@@ -271,7 +283,15 @@ export function filterProviderPresets(presets: ProviderPreset[], query: string):
   const normalized = query.trim().toLowerCase();
   if (!normalized) return presets;
   return presets.filter((preset) =>
-    [preset.id, preset.name, preset.description, preset.anthropicBaseUrl ?? "", preset.openaiBaseUrl ?? ""]
+    [
+      preset.id,
+      preset.name,
+      preset.description,
+      preset.baseUrl ?? "",
+      preset.anthropicBaseUrl ?? "",
+      preset.openaiBaseUrl ?? "",
+      ...preset.supportedAdapters,
+    ]
       .join("\n")
       .toLowerCase()
       .includes(normalized)
@@ -282,9 +302,10 @@ export function providerPresetToForm(preset: ProviderPreset): CustomProviderForm
   return {
     name: preset.name,
     providerKey: preset.id,
+    productType: preset.productType,
     apiFormat: preset.apiFormat,
     authType: preset.authType,
-    baseUrl: "",
+    baseUrl: preset.baseUrl ?? "",
     anthropicBaseUrl: preset.anthropicBaseUrl ?? "",
     openaiBaseUrl: preset.openaiBaseUrl ?? "",
     supportedAdapters: [...preset.supportedAdapters],

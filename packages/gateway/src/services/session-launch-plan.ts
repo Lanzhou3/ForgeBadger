@@ -12,6 +12,7 @@ import {
 import { ensureForgeBadgerOpenCodePlugin } from "./opencode-notification-settings.js";
 import { ensureMcodeNotificationPreference } from "./mcode-notification-preference.js";
 import { ensureGrokNotificationSettings } from "./grok-notification-settings.js";
+import { ensureAgyNotificationSettings } from "./agy-notification-settings.js";
 import { globalConfigRoot } from "./cli-config-target.js";
 import {
   ensureClaudeTerminalNotificationSettings,
@@ -42,6 +43,9 @@ export function createLaunchPlan(input: LaunchPlanInput): LaunchPlan {
     // Pin the Gateway's current config root even when an existing daemon
     // was started with a different GROK_HOME (or no override).
     env.GROK_HOME = globalConfigRoot("grok");
+  }
+  if (input.adapter === "agy" && process.env.ANTIGRAVITY_CLI_HOME?.trim()) {
+    env.ANTIGRAVITY_CLI_HOME = globalConfigRoot("agy");
   }
   if (input.adapter === "kimi") {
     // Kimi Code upgrades its bare BEL notifications to rich OSC 9 text only
@@ -110,6 +114,12 @@ export async function prepareAdapterLaunchExtras(
     }
     return [];
   }
+  if (adapter === "agy") {
+    if (!hooksDisabled.has("agy")) {
+      await ensureAgyNotificationSettings();
+    }
+    return [];
+  }
   await ensureClaudeTerminalNotificationSettings();
   if (!hooksDisabled.has("claude")) {
     await ensureClaudeNotificationSettings(projectRoot, getGatewayUrl());
@@ -118,18 +128,18 @@ export async function prepareAdapterLaunchExtras(
 }
 
 /**
- * FORGEBADGER_DISABLE_CLI_HOOKS: skip hook injection for claude/kimi/opencode/grok.
+ * FORGEBADGER_DISABLE_CLI_HOOKS: skip hook injection for claude/kimi/opencode/grok/agy.
  * Disabling hooks removes structured lifecycle notifications; generic terminal
  * bells cannot safely recover them. Codex/pi are silently ignored because
  * those adapters require their managed hooks/extensions.
  */
 export function disabledCliHookAdapters(
   value: string | undefined = process.env.FORGEBADGER_DISABLE_CLI_HOOKS
-): Set<"claude" | "kimi" | "opencode" | "grok"> {
-  const disabled = new Set<"claude" | "kimi" | "opencode" | "grok">();
+): Set<"claude" | "kimi" | "opencode" | "grok" | "agy"> {
+  const disabled = new Set<"claude" | "kimi" | "opencode" | "grok" | "agy">();
   for (const entry of value?.split(",") ?? []) {
     const name = entry.trim();
-    if (name === "claude" || name === "kimi" || name === "opencode" || name === "grok") {
+    if (name === "claude" || name === "kimi" || name === "opencode" || name === "grok" || name === "agy") {
       disabled.add(name);
     }
   }

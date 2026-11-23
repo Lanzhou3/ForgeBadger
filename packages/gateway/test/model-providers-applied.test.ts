@@ -18,7 +18,7 @@ import type { CliConfigSnapshot } from "../src/services/cli-config.js";
 
 const secret = "0123456789abcdef0123456789abcdef";
 const masterKey = "abcdef0123456789abcdef0123456789";
-const ADAPTERS: AdapterId[] = ["claude", "opencode", "codex", "kimi", "pi", "grok"];
+const ADAPTERS: AdapterId[] = ["claude", "opencode", "codex", "kimi", "pi", "grok", "agy"];
 
 function createTestDb(): Database.Database {
   const db = new Database(":memory:");

@@ -29,6 +29,7 @@ const allowedRootFiles = new Set([
   "AGENTS.md",
   "AGENTS.override.md",
   "CLAUDE.md",
+  "GEMINI.md",
   "opencode.json",
   "opencode.jsonc"
 ]);
@@ -136,6 +137,9 @@ export function candidateFilesForAdapter(adapter: AdapterId): string[] {
     // .mcode/ directory holds project commands/agents, not provider config, so
     // it is not a managed candidate here.
     return ["AGENTS.md"];
+  }
+  if (adapter === "agy") {
+    return ["AGENTS.md", "GEMINI.md"];
   }
   return [
     "AGENTS.md",
@@ -245,6 +249,9 @@ function candidateGlobalFilesForAdapter(adapter: AdapterId): string[] {
     // auth.json is self-managed by `pi /login` and never listed here.
     return ["settings.json", "models.json"];
   }
+  if (adapter === "agy") {
+    return ["settings.json"];
+  }
   return ["AGENTS.md", "AGENTS.override.md", "config.toml"];
 }
 
@@ -261,7 +268,7 @@ function isAllowedProjectConfigPath(relativePath: string): boolean {
 }
 
 function roleFor(relativePath: string): ProjectAiConfigFile["role"] {
-  if (relativePath === "AGENTS.md" || relativePath === "AGENTS.override.md") {
+  if (relativePath === "AGENTS.md" || relativePath === "AGENTS.override.md" || relativePath === "GEMINI.md") {
     return "instructions";
   }
   if (relativePath.endsWith("CLAUDE.md")) return "instructions";

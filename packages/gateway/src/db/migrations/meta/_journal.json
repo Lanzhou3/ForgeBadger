@@ -1100,6 +1100,13 @@
       "when": 1794600000000,
       "tag": "0157_copilot_single_run_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1794700000000,
+      "tag": "0158_agy_adapter",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,7 @@
 import type { AdapterDiscovery as RuntimeAdapter } from "@/lib/api";
 import type { TranslationKey } from "@/lib/i18n";
 
-export type CliBrandId = "claude" | "codex" | "kimi" | "opencode" | "pi" | "mcode" | "grok" | "terminal";
+export type CliBrandId = "claude" | "codex" | "kimi" | "opencode" | "pi" | "mcode" | "grok" | "agy" | "terminal";
 
 export interface CliBrand {
   id: CliBrandId | "unknown";
@@ -35,6 +35,8 @@ const CLI_BRANDS: Record<CliBrandId, CliBrand> = {
   mcode: { id: "mcode", label: "MiniMax Code", shortLabel: "MiniMax", color: "#68c0ff" },
   // Near-white mark for the dark-first UI. The icon itself uses currentColor.
   grok: { id: "grok", label: "Grok", shortLabel: "Grok", color: "#f5f5f5" },
+  // Google Antigravity blue accent (#4285F4).
+  agy: { id: "agy", label: "Antigravity", shortLabel: "AGY", color: "#4285f4" },
   terminal: { id: "terminal", label: "Terminal", shortLabel: "Terminal", color: "#71717a" },
 };
 

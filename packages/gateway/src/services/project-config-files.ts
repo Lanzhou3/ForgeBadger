@@ -76,6 +76,9 @@ function adaptTemplateFiles(
     if (adapter === "codex" && file.relativePath.startsWith(".agents/skills/")) {
       return [file];
     }
+    if (adapter === "agy" && file.relativePath === "GEMINI.md") {
+      return [file];
+    }
     return [];
   });
 }
@@ -104,7 +107,7 @@ function skillConfigPath(name: string, adapter: AdapterId): string {
   return `${adapterConfigRoot(adapter)}/skills/${slug}/SKILL.md`;
 }
 
-export function adapterConfigRoot(adapter: AdapterId): ".claude" | ".opencode" | ".codex" | ".kimi-code" | ".pi" | ".mcode" | ".grok" {
+export function adapterConfigRoot(adapter: AdapterId): ".claude" | ".opencode" | ".codex" | ".kimi-code" | ".pi" | ".mcode" | ".grok" | ".agents" {
   if (adapter === "opencode") return ".opencode";
   if (adapter === "codex") return ".codex";
   if (adapter === "kimi") return ".kimi-code";
@@ -116,6 +119,7 @@ export function adapterConfigRoot(adapter: AdapterId): ".claude" | ".opencode" |
   // Grok discovers project skills from `.grok/skills/` and reads AGENTS.md
   // from the repo root. Project `.grok/config.toml` is not a model file.
   if (adapter === "grok") return ".grok";
+  if (adapter === "agy") return ".agents";
   return ".claude";
 }
 
@@ -126,6 +130,7 @@ function adaptInstructionContent(content: string, adapter: AdapterId): string {
       : adapter === "pi" ? "PI"
       : adapter === "mcode" ? "MiniMax Code"
       : adapter === "grok" ? "Grok"
+      : adapter === "agy" ? "Antigravity"
       : "Codex";
   return content
     .replaceAll("CLAUDE.md", "AGENTS.md")

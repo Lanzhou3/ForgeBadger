@@ -101,6 +101,8 @@ describe("multi-adapter launch plans", () => {
       const plan = createAdapterLaunchPlan({ ...base, adapter, resumeSessionId: id });
       assert.deepEqual(plan.args, ["--session", id]);
     }
+    const agy = createAdapterLaunchPlan({ ...base, adapter: "agy", resumeSessionId: id });
+    assert.deepEqual(agy.args, ["--conversation", id]);
     // Zero-resume-surface adapters ignore the id entirely.
     for (const adapter of ["grok", "mcode"] as const) {
       const plan = createAdapterLaunchPlan({ ...base, adapter, resumeSessionId: id });

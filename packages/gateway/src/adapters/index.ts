@@ -113,6 +113,16 @@ export function createAdapterLaunchPlan(input: AdapterLaunchPlanInput): LaunchPl
         secretEnvNames: input.secretEnvNames ?? [],
         credentialMode: input.credentialMode
       };
+    case "agy":
+      // Antigravity CLI uses native Google account login and settings.json.
+      return {
+        command: "agy",
+        args: resumeArgs("agy", input.resumeSessionId),
+        cwd: input.projectRoot,
+        env: input.env ?? {},
+        secretEnvNames: input.secretEnvNames ?? [],
+        credentialMode: input.credentialMode
+      };
   }
 }
 
@@ -122,6 +132,9 @@ function resumeArgs(adapter: AdapterId, resumeSessionId: string | undefined): st
   if (!resumeSessionId) return [];
   if (adapter === "opencode" || adapter === "kimi" || adapter === "pi") {
     return ["--session", resumeSessionId];
+  }
+  if (adapter === "agy") {
+    return ["--conversation", resumeSessionId];
   }
   return [];
 }

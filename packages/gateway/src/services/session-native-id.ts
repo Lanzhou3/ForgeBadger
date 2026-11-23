@@ -233,6 +233,24 @@ export async function isNativeSessionResolvable(
     }
     case "opencode":
       return true;
+    case "agy": {
+      if (
+        nativeSessionId === "."
+        || nativeSessionId === ".."
+        || nativeSessionId.includes("/")
+        || nativeSessionId.includes("\\")
+        || nativeSessionId.includes("\0")
+      ) {
+        return false;
+      }
+      const root = probeRoot("agy", options);
+      if (!root) return false;
+      try {
+        return (await stat(path.join(root, "brain", nativeSessionId))).isDirectory();
+      } catch {
+        return false;
+      }
+    }
     default:
       return false;
   }

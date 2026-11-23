@@ -4,6 +4,7 @@ import type {
   ProviderAuthType,
   ProviderBalanceEntry,
   ProviderCredentialSummary,
+  ProviderProductType,
   ProviderProfile,
   ProviderSupportedAdapter,
 } from "@/lib/api";
@@ -11,6 +12,7 @@ import type {
 export interface CustomProviderForm {
   name: string;
   providerKey: string;
+  productType?: ProviderProductType;
   apiFormat: ProviderApiFormat;
   authType: ProviderAuthType;
   /** Raw stored endpoint; kept so an edit never drops a provider's bare baseUrl. */
@@ -54,6 +56,7 @@ export type Translate = (key: any) => string;
 export const emptyCustomProvider: CustomProviderForm = {
   name: "",
   providerKey: "",
+  productType: "payg_api",
   apiFormat: "anthropic",
   authType: "api_key",
   baseUrl: "",
@@ -86,6 +89,7 @@ export function hydrateCustomProviderForm(provider: ProviderProfile): CustomProv
   return {
     name: provider.name,
     providerKey: provider.providerKey,
+    productType: provider.productType ?? "payg_api",
     apiFormat: provider.apiFormat,
     authType: provider.authType,
     baseUrl,
@@ -159,6 +163,7 @@ export function adapterLabel(adapter: ProviderSupportedAdapter): string {
   if (adapter === "opencode") return "OpenCode";
   if (adapter === "codex") return "Codex";
   if (adapter === "kimi") return "Kimi Code";
+  if (adapter === "agy") return "Antigravity";
   return adapter;
 }
 

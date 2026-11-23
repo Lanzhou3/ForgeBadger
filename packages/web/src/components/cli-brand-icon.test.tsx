@@ -7,7 +7,7 @@ import { CliBrandIcon } from "./cli-brand-icon";
 describe("CliBrandIcon", () => {
   it("renders inline svg marks for the other known CLI brands", () => {
     // Arrange & Act
-    const rendered = ["claude", "kimi", "opencode", "pi", "mcode", "terminal"].map((aiTool) =>
+    const rendered = ["claude", "kimi", "opencode", "pi", "mcode", "grok", "agy", "terminal"].map((aiTool) =>
       render(<CliBrandIcon aiTool={aiTool} />)
     );
 
@@ -124,5 +124,15 @@ describe("CliBrandIcon", () => {
     expect(svg?.getAttribute("class")).toContain("shrink-0");
     expect(svg?.getAttribute("class")).toContain("size-5");
     expect(svg?.getAttribute("class")).not.toContain("size-3.5");
+  });
+
+  it("renders the fixed-color geometric Antigravity mark for agy", () => {
+    const { container } = render(<CliBrandIcon aiTool="agy" />);
+    const svg = container.querySelector("svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute("class") ?? "").not.toContain("text-current");
+    const paths = Array.from(container.querySelectorAll("path"));
+    expect(paths.length).toBeGreaterThanOrEqual(2);
+    expect(paths.some((p) => p.getAttribute("fill") === "#4285F4")).toBe(true);
   });
 });

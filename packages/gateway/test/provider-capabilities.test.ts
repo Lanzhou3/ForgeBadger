@@ -15,6 +15,13 @@ describe("provider capability matrix", () => {
     assert.equal(kimi?.projectionScope, "user-global");
     assert.equal(kimi?.modelSelection, "native-config");
     assert.equal(kimi?.remoteModelList, false);
+    const agy = getProviderCapabilities().find((entry) => entry.adapter === "agy");
+    assert.deepEqual(agy?.apiFormats, ["google"]);
+    assert.deepEqual(agy?.authModes, ["native_cli_login"]);
+    assert.deepEqual(agy?.scopes, ["global"]);
+    assert.equal(agy?.projectionScope, "user-global");
+    assert.equal(agy?.modelSelection, "native-config");
+    assert.equal(agy?.remoteModelList, false);
     assert.ok(getProviderCapabilities().every((entry) => !("bindingProjection" in entry)));
     assert.ok(getProviderCapabilities().every((entry) => !("bindingImport" in entry)));
   });

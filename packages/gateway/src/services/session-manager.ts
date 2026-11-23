@@ -142,7 +142,8 @@ const DEFAULT_PROGRAMMATIC_SETTLE_MS: Readonly<Record<AdapterId, number>> = Obje
   kimi: 150,
   pi: 150,
   mcode: 150,
-  grok: 150
+  grok: 150,
+  agy: 150
 });
 
 /**

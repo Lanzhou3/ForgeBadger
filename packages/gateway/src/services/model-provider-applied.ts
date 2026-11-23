@@ -32,7 +32,7 @@ export interface AppliedProvidersOverviewOptions {
   readSnapshot?: ((adapter: AdapterId) => Promise<CliConfigSnapshot>) | undefined;
 }
 
-const ADAPTER_IDS: AdapterId[] = ["claude", "opencode", "codex", "kimi", "pi", "grok"];
+const ADAPTER_IDS: AdapterId[] = ["claude", "opencode", "codex", "kimi", "pi", "grok", "agy"];
 
 export async function buildAppliedProvidersOverview(
   db: Database,
@@ -115,6 +115,7 @@ function isStale(
     return !provider?.hasApiKey || !model;
   }
   if (!snapshot.defaultModel.trim()) return false;
+  if (!resolved.summary.modelId) return false;
   return configModelId(adapter, snapshot) !== resolved.summary.modelId;
 }
 

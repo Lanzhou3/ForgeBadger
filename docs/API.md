@@ -692,7 +692,7 @@ and `forgebadger doctor` remain read-only and install no system software.
 - `GET /api/v1/adapters/discovery`
 
 Returns local AI CLI command discovery for Claude Code, OpenCode, Codex, Kimi
-Code, Pi, MiniMax Code, and Grok. All seven adapters are launch-supported when the corresponding local
+Code, Pi, MiniMax Code, Grok, and Antigravity (`agy`). All eight adapters are launch-supported when the corresponding local
 command is available. `launchEnabled` is false when the command check fails, and
 session creation/start returns `409` before Session Server launch in that case. Every
 adapter reports the `terminal` runtime mode; the former Codex
@@ -779,6 +779,7 @@ on `PATH` (reported as `versionStillBehind`).
 | Pi | [`@earendil-works/pi-coding-agent`](https://pi.dev/docs/latest/quickstart) | [`pi update --self`](https://pi.dev/docs/latest/cli) (official alias of `pi update`) |
 | MiniMax Code | [`@minimax-ai/code@latest`](https://github.com/MiniMax-AI/minimax-code/blob/main/README.md) | The same official npm install command (non-interactive update) |
 | Grok | [`@xai-official/grok`](https://docs.x.ai/build/enterprise) | The official npm install command with lifecycle-script opt-in |
+| Antigravity | Standalone official binary (`curl -fsSL https://antigravity.google/cli/install.sh \| bash` / `irm https://antigravity.google/cli/install.ps1 \| iex`) | [`agy update`](https://antigravity.google/docs/cli/reference) (version checked against the official release manifest) |
 
 ### Projects
 
@@ -1178,11 +1179,15 @@ Management of each code CLI's global config files
 Codex `~/.codex/config.toml` + `~/.codex/auth.json`,
 OpenCode `$XDG_CONFIG_HOME/opencode/opencode.json`,
 Grok `$GROK_HOME/config.toml`, default `~/.grok/config.toml`;
+Antigravity `$ANTIGRAVITY_CLI_HOME/settings.json`, default `~/.gemini/antigravity-cli/settings.json`;
 `KIMI_CODE_HOME` / `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `OPENCODE_CONFIG_DIR` /
-`GROK_HOME` overrides are honored):
+`GROK_HOME` / `ANTIGRAVITY_CLI_HOME` overrides are honored):
 
 Grok apply writes `[models].default` and one managed `[model.<key>]`.
 `auth.json` and `mcp_credentials.json` are not managed targets.
+Antigravity CLI manages models through its native Google account login and
+supports settings inspection/editing (`settings.json`) without third-party
+`apply-provider` writes.
 
 - `GET /api/v1/cli-config/adapters`
 - `GET /api/v1/cli-config/:adapter`

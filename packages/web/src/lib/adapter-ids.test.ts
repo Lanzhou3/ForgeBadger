@@ -15,7 +15,7 @@ import { getCliBrand, type CliBrandId } from "@/lib/cli-brand";
  */
 describe("runtimeAdapterIds", () => {
   it("covers every adapter the gateway ships", () => {
-    expect([...runtimeAdapterIds]).toEqual(["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok"]);
+    expect([...runtimeAdapterIds]).toEqual(["claude", "opencode", "codex", "kimi", "pi", "mcode", "grok", "agy"]);
   });
 
   it("is assignable to the unions that model adapter ids", () => {
@@ -23,9 +23,9 @@ describe("runtimeAdapterIds", () => {
     const asProvider: ProviderSupportedAdapter[] = [...runtimeAdapterIds];
     const asBrand: CliBrandId[] = [...runtimeAdapterIds];
 
-    expect(asRuntime).toHaveLength(7);
-    expect(asProvider).toHaveLength(7);
-    expect(asBrand).toHaveLength(7);
+    expect(asRuntime).toHaveLength(8);
+    expect(asProvider).toHaveLength(8);
+    expect(asBrand).toHaveLength(8);
   });
 
   it("resolves a brand for every adapter", () => {
@@ -46,6 +46,13 @@ describe("runtimeAdapterIds", () => {
     const brand = getCliBrand("grok");
     expect(brand.label).toBe("Grok");
     expect(brand.color).toBe("#f5f5f5");
+  });
+
+  it("resolves Antigravity by its adapter id", () => {
+    const brand = getCliBrand("agy");
+    expect(brand.label).toBe("Antigravity");
+    expect(brand.shortLabel).toBe("AGY");
+    expect(brand.color).toBe("#4285f4");
   });
 
   it("still falls back for an unknown adapter instead of throwing", () => {

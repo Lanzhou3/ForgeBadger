@@ -15,7 +15,7 @@ describe("providerPresets", () => {
   it("every preset has at least one endpoint", () => {
     for (const preset of providerPresets) {
       expect(
-        preset.anthropicBaseUrl ?? preset.openaiBaseUrl,
+        preset.anthropicBaseUrl ?? preset.openaiBaseUrl ?? preset.baseUrl,
         `preset ${preset.id} must define an endpoint`
       ).toBeTruthy();
     }
@@ -54,12 +54,31 @@ describe("providerPresetToForm", () => {
     expect(form).toEqual({
       name: "Kimi For Coding",
       providerKey: "kimi-code",
+      productType: "coding_plan",
       apiFormat: "openai-compatible",
       authType: "api_key",
       baseUrl: "",
       anthropicBaseUrl: "https://api.kimi.com/coding/",
       openaiBaseUrl: "https://api.kimi.com/coding/v1",
       supportedAdapters: ["claude", "opencode", "kimi", "pi"],
+      allowPlaintextHttp: false,
+      allowPrivateNetworks: false,
+    });
+  });
+
+  it("includes Google Antigravity subscription login targeting only agy by default", () => {
+    const agyPreset = providerPresets.find((preset) => preset.id === "google-antigravity");
+    expect(agyPreset).toBeDefined();
+    expect(providerPresetToForm(agyPreset!)).toEqual({
+      name: "Google Antigravity 订阅登录",
+      providerKey: "google-antigravity",
+      productType: "subscription",
+      apiFormat: "google",
+      authType: "oauth",
+      baseUrl: "https://antigravity.google",
+      anthropicBaseUrl: "",
+      openaiBaseUrl: "",
+      supportedAdapters: ["agy"],
       allowPlaintextHttp: false,
       allowPrivateNetworks: false,
     });
