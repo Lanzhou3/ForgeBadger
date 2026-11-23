@@ -2320,6 +2320,48 @@ export const copilotFollowups = sqliteTable('copilot_followups', {
   conversation: foreignKey({ columns: [table.userId, table.conversationId], foreignColumns: [copilotConversations.userId, copilotConversations.id] }).onDelete('cascade'),
   run: foreignKey({ columns: [table.userId, table.runId], foreignColumns: [copilotRuns.userId, copilotRuns.id] }).onDelete('cascade') }));
 
+// Conversation inbox + self-set follow-ups (migration 0159): wake-up reasons
+// for plain Copilot conversations (fleets keep fleet_events / fleet_timers).
+// Owned by services/agent/conversation-inbox.ts and conversation-timers.ts
+// through parameterized raw SQL.
+export const copilotEvents = sqliteTable('copilot_events', {
+  id: text('id').primaryKey().notNull(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  conversationId: text('conversation_id').notNull(),
+  kind: text('kind').notNull(),
+  dedupeKey: text('dedupe_key').notNull(),
+  payloadJson: text('payload_json').notNull().default('{}'),
+  status: text('status').notNull().default('pending'), // pending | claimed | done | failed
+  runId: text('run_id'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  createdAt: integer('created_at').notNull(),
+  claimedAt: integer('claimed_at'),
+  processedAt: integer('processed_at')
+}, (table) => ({
+  dedupe: uniqueIndex('idx_copilot_events_dedupe').on(table.userId, table.conversationId, table.dedupeKey),
+  byStatus: index('idx_copilot_events_status').on(table.userId, table.status, table.conversationId, table.createdAt),
+  byRun: index('idx_copilot_events_run').on(table.userId, table.runId).where(sql`${table.runId} IS NOT NULL`),
+  conversation: foreignKey({ columns: [table.userId, table.conversationId], foreignColumns: [copilotConversations.userId, copilotConversations.id] }).onDelete('cascade'),
+  statusCheck: check('copilot_events_status_check', sql`${table.status} IN ('pending','claimed','done','failed')`)
+}));
+
+export const copilotTimers = sqliteTable('copilot_timers', {
+  id: text('id').primaryKey().notNull(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  conversationId: text('conversation_id').notNull(),
+  dueAt: integer('due_at').notNull(),
+  note: text('note').notNull(),
+  status: text('status').notNull().default('pending'), // pending | fired | cancelled
+  createdByRunId: text('created_by_run_id'),
+  createdAt: integer('created_at').notNull(),
+  firedAt: integer('fired_at')
+}, (table) => ({
+  due: index('idx_copilot_timers_due').on(table.status, table.dueAt),
+  byConversation: index('idx_copilot_timers_conversation').on(table.userId, table.conversationId, table.status),
+  conversation: foreignKey({ columns: [table.userId, table.conversationId], foreignColumns: [copilotConversations.userId, copilotConversations.id] }).onDelete('cascade'),
+  statusCheck: check('copilot_timers_status_check', sql`${table.status} IN ('pending','fired','cancelled')`)
+}));
+
 export const copilotResearchJobs = sqliteTable('copilot_research_jobs', {
   id: text('id').primaryKey(), userId: text('user_id').notNull(), originRunId: text('origin_run_id').notNull(),
   sourceKey: text('source_key').notNull(), conversationId: text('conversation_id').notNull(), childRunId: text('child_run_id').notNull(),

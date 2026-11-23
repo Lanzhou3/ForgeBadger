@@ -20,6 +20,7 @@ import { createAgentToolRegistry } from '../src/services/agent/tool-registry.js'
 import { createPlatformTools } from '../src/services/agent/tools/index.js';
 import { CopilotRunLedger } from '../src/services/agent/run-ledger.js';
 import { readTaskDispatchAttempt } from '../src/services/project-manager/task-execution.js';
+import { setDispatchReviewEnabled } from '../src/services/agent/conversation-inbox.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
@@ -112,6 +113,32 @@ describe('Copilot durable task reports', () => {
     assert.ok(!reports[0]?.content.includes('\\n'));
     assert.equal(f.ledger.log.listMessages(otherConversation.id).length, 0);
     assert.equal(f.enterCount(), 1);
+  });
+
+  it('wakes the conversation once per settled dispatch only when dispatch review is enabled', async () => {
+    const events = (f: ReturnType<typeof fixture>) => f.db.prepare("SELECT conversation_id, kind, dedupe_key, payload_json FROM copilot_events WHERE user_id=?")
+      .all(f.user.id) as Array<{ conversation_id: string; kind: string; dedupe_key: string; payload_json: string }>;
+    const off = fixture();
+    await off.run();
+    off.notify();
+    publishTaskReports(off.deps, off.user.id);
+    assert.equal(off.reports().length, 1);
+    assert.deepEqual(events(off), [], 'the default (off) keeps the report deterministic and wakes nothing');
+
+    setDispatchReviewEnabled(true);
+    try {
+      const on = fixture();
+      await on.run();
+      const item = on.notify();
+      publishTaskReports(on.deps, on.user.id);
+      publishTaskReports(on.deps, on.user.id);
+      const woken = events(on);
+      assert.equal(woken.length, 1);
+      assert.equal(woken[0]?.conversation_id, on.conversation.id);
+      assert.equal(woken[0]?.kind, 'dispatch_settled');
+      assert.equal(woken[0]?.dedupe_key, `dispatch:${readTaskDispatchAttempt(on.pm.getWorkItem(on.project.id, item.id)!)?.id}`);
+      assert.equal((JSON.parse(woken[0]!.payload_json) as { notificationType: string }).notificationType, 'task_completed');
+    } finally { setDispatchReviewEnabled(false); }
   });
 
   it('redacts task report text before conversation persistence and run event emission', async () => {

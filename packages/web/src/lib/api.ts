@@ -3823,7 +3823,8 @@ export type RuntimeSettingKey =
   | "session_prefix"
   | "pm_auto_dispatch"
   | "goal_check_sandbox"
-  | "copilot_team";
+  | "copilot_team"
+  | "copilot_dispatch_review";
 
 export type CopilotTeamAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
 export type CopilotTeamRole = "writer" | "reviewer";

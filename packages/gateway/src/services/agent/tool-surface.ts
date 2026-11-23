@@ -36,6 +36,12 @@ export const GOAL_TOOLS = new Set(['goal_add_tasks', 'goal_update_task', 'goal_w
  */
 export const FLEET_TOOLS: ReadonlySet<string> = new Set<string>(['fleet_hold_task', 'fleet_set_timer', 'fleet_cancel_timer',
   'fleet_write_note', 'fleet_read_note']);
+/**
+ * Self-set follow-ups of a plain conversation (conversation-timers.ts):
+ * owner and reactive runs only; goals, fleets (fleet_set_timer), channels,
+ * sub-runs, Plan Mode and scheduled automations do not see them.
+ */
+export const FOLLOWUP_TOOLS: ReadonlySet<string> = new Set(['set_followup', 'cancel_followup']);
 /** Goal tools a fleet run does not see: a fleet holds one task (fleet_hold_task), never the whole scope. */
 export const FLEET_HIDDEN_GOAL_TOOLS: ReadonlySet<string> = new Set(['goal_ask_user']);
 /** Read-only project task catalog (research sub-runs). */
@@ -139,6 +145,8 @@ function exclusionReasons(input: ToolSurfaceInput, context: ToolSurfaceContext, 
     verdicts.push({ layer: 'goal-catalog', reason: 'GOAL_CATALOG' });
   if (FLEET_TOOLS.has(name) && !(input.goalId && input.fleet)) verdicts.push({ layer: 'goal-catalog', reason: 'FLEET_CATALOG' });
   if (FLEET_HIDDEN_GOAL_TOOLS.has(name) && input.fleet) verdicts.push({ layer: 'goal-catalog', reason: 'FLEET_CATALOG' });
+  if (FOLLOWUP_TOOLS.has(name) && (scheduled || input.channelScope || input.executionMode || input.goalId || input.fleet || input.mode === 'plan'))
+    verdicts.push({ layer: 'context-catalog', reason: 'FOLLOWUP_CONTEXT' });
   if (context.hasMachineRoots === false && MACHINE_ROOT_DEPENDENT_TOOLS.has(name)) verdicts.push({ layer: 'context-catalog', reason: 'NO_MACHINE_ROOT' });
   return verdicts;
 }

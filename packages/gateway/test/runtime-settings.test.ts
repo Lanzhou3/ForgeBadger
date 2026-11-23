@@ -117,6 +117,16 @@ describe("runtime settings store", () => {
     assert.throws(() => store.update("tester", { goal_check_sandbox: "on" }), RuntimeSettingsError);
   });
 
+  it("keeps CLI task review off by default and hot-settable through the store", () => {
+    const store = createRuntimeSettingsStore(db, { env });
+    assert.equal(store.effective().copilotDispatchReview, false);
+    const view = store.views().find((entry) => entry.key === "copilot_dispatch_review");
+    assert.deepEqual({ value: view?.value, hot: view?.hot }, { value: false, hot: true });
+    store.update("tester", { copilot_dispatch_review: true });
+    assert.equal(createRuntimeSettingsStore(db, { env }).effective().copilotDispatchReview, true);
+    assert.throws(() => store.update("tester", { copilot_dispatch_review: "yes" }), RuntimeSettingsError);
+  });
+
   describe("copilot_team", () => {
     const member = (over: Record<string, unknown> = {}) => ({
       id: "claude-dev", name: "Ada", title: "Implementer", description: "Writes code", adapter: "claude",

@@ -32,6 +32,7 @@ import { createGoalDelegateTools } from "./goal-delegate.js";
 import { createGoalIntegrateTools } from "./goal-integrate.js";
 import { createGoalReviewTools } from "./goal-review.js";
 import { createFleetTools } from "./fleet.js";
+import { createFollowupTimerTools } from "./followup-timers.js";
 import { createPlanTools } from "./plan.js";
 import { createModeTools } from "./mode.js";
 
@@ -64,6 +65,7 @@ export function createPlatformTools(): AgentTool[] {
     ...createGoalIntegrateTools(),
     ...createGoalReviewTools(),
     ...createFleetTools(),
+    ...createFollowupTimerTools(),
     ...createPlanTools(),
     ...createModeTools(),
   ];

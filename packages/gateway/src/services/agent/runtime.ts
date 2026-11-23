@@ -10,6 +10,7 @@ import { publishTaskReports } from './task-reports.js';
 import { attachDispatchSupervisor } from './dispatch-supervisor.js';
 import { attachGoalDriver, sweepStaleGoals } from './goal-driver.js';
 import { attachFleetWorker } from '../fleet/fleet-worker.js';
+import { attachConversationWorker } from './conversation-worker.js';
 /** Gateway-owned recovery pump. Scans users, then uses tenant repositories. */
 export function startCopilotRuntime(deps: AgentStackDeps) {
     // Migration fencing precedes native run recovery.
@@ -20,6 +21,8 @@ export function startCopilotRuntime(deps: AgentStackDeps) {
     const goalDriver = attachGoalDriver(deps);
     // Fleet inbox worker: hooks, wake-ups and its own 5 s recovery pass (timers, dead members, claims).
     const fleetWorker = attachFleetWorker(deps);
+    // Conversation inbox worker: follow-up timers, reactive runs and their own 5 s recovery pass.
+    const conversationWorker = attachConversationWorker(deps);
     const control = executionControl(deps.db);
     control.stopped = false;
     const failures = new Map<string, { count: number; retryAt: number }>();
@@ -75,6 +78,7 @@ export function startCopilotRuntime(deps: AgentStackDeps) {
         taskTracking.stop();
         goalDriver.stop();
         fleetWorker.stop();
+        conversationWorker.stop();
         for (const { controller, stopLease } of control.active.values()) {
             stopLease();
             controller.abort();

@@ -7,6 +7,7 @@ import { CopilotRunLedger, type TurnInput } from './run-ledger.js';
 import type { AgentStackDeps } from './agent-stack.js';
 import type { Database } from '../../db/types.js';
 import { redactAgentText } from './redaction.js';
+import { ConversationInbox, dispatchReviewEnabled, wakeConversation } from './conversation-inbox.js';
 
 const scanCursors = new WeakMap<Database, Map<string, TaskReportCursor>>();
 
@@ -54,12 +55,19 @@ export function publishTaskReports(deps: AgentStackDeps, userId: string): void {
         ledger.log.appendMessage(candidate.conversationId, {
           role: 'assistant', kind: 'text', content, toolName: 'pm_task_report', toolCallId: attempt.id,
         });
-        return { run, content };
+        // Optional (runtime setting copilot_dispatch_review): wake the Copilot to check the result, once per attempt.
+        const review = dispatchReviewEnabled() && new ConversationInbox(deps.db, userId).enqueue(candidate.conversationId, {
+          kind: 'dispatch_settled', dedupeKey: `dispatch:${attempt.id}`,
+          payload: { title: item.title, sessionId: attempt.sessionId, notificationType: evidence.notificationType,
+            projectId: candidate.projectId, workItemId: candidate.workItemId },
+        });
+        return { run, content, review };
       }).immediate();
       if (published) deps.eventBus.emitEvent({ type: 'copilot_run_updated', userId,
         runId: published.run.id, conversationId: published.run.conversation_id,
         status: published.run.status, source: published.run.source, revision: published.run.revision,
         message: published.content, occurredAt: new Date() });
+      if (published?.review) wakeConversation(deps.db, userId, candidate.conversationId);
     } catch {
       // A revoked/deleted origin cannot be used to publish further information.
       // A later sweep retries transient DB failures with the same message key.

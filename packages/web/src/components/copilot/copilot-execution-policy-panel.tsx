@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Lock, ShieldCheck } from "lucide-react";
+import { Bot, Eye, Lock, ShieldCheck } from "lucide-react";
 
 import { runtimeSettingsQueryKey } from "@/components/settings/InstanceRuntimeSettings";
 import { SettingsCardHeader, SettingRow } from "@/components/settings/ui";
@@ -20,7 +20,7 @@ import { useSettingsCopy } from "./settings-copy";
 
 /**
  * Unified Execution & Safety Policy card (Copilot settings -> general):
- * merges `pm_auto_dispatch` and `goal_check_sandbox` into one cohesive
+ * merges `pm_auto_dispatch`, `goal_check_sandbox` and `copilot_dispatch_review` into one cohesive
  * instant-save card. Admin-only (the API enforces the same boundary).
  */
 export function CopilotExecutionPolicyPanel() {
@@ -53,6 +53,15 @@ export function CopilotExecutionPolicyPanel() {
     onError: () => toast.error(copy.autonomySaveError),
   });
 
+  const saveDispatchReview = useMutation({
+    mutationFn: (enabled: boolean) => updateRuntimeSettings({ copilot_dispatch_review: enabled }),
+    onSuccess: (state: RuntimeSettingsState, enabled) => {
+      queryClient.setQueryData(runtimeSettingsQueryKey, state);
+      toast.success(enabled ? copy.dispatchReviewEnabled : copy.dispatchReviewDisabled);
+    },
+    onError: () => toast.error(copy.autonomySaveError),
+  });
+
   if (user?.role !== "admin") return null;
 
   const readonly = settings.data?.readonly ?? false;
@@ -61,6 +70,9 @@ export function CopilotExecutionPolicyPanel() {
     : false;
   const sandboxEnabled = settings.data
     ? runtimeSettingsValue<boolean>(settings.data, "goal_check_sandbox") ?? false
+    : false;
+  const dispatchReview = settings.data
+    ? runtimeSettingsValue<boolean>(settings.data, "copilot_dispatch_review") ?? false
     : false;
   const support = settings.data?.capabilities?.goalCheckSandbox;
   const unavailable = support !== undefined && !support.available;
@@ -109,6 +121,14 @@ export function CopilotExecutionPolicyPanel() {
               checked={autoDispatch}
               disabled={readonly || saveAutoDispatch.isPending}
               onCheckedChange={(value) => saveAutoDispatch.mutate(value)}
+            />
+            <SettingRow
+              icon={<Eye className="size-4 text-muted-foreground" />}
+              title={copy.dispatchReviewToggle}
+              description={copy.dispatchReviewDescription}
+              checked={dispatchReview}
+              disabled={readonly || saveDispatchReview.isPending}
+              onCheckedChange={(value) => saveDispatchReview.mutate(value)}
             />
             <SettingRow
               icon={<ShieldCheck className="size-4 text-muted-foreground" />}

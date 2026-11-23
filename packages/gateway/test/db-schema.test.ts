@@ -79,6 +79,7 @@ describe("db schema", () => {
       "copilot_conversations",
       "copilot_development_events",
       "copilot_development_tasks",
+      "copilot_events",
       "copilot_followups",
       "copilot_goal_journal",
       "copilot_goal_tasks",
@@ -102,6 +103,7 @@ describe("db schema", () => {
       "copilot_runs",
       "copilot_skill_heads",
       "copilot_skill_revisions",
+      "copilot_timers",
       "copilot_tool_artifacts",
       "copilot_tool_preferences",
       "delivery_operations",
@@ -662,6 +664,25 @@ describe("db schema", () => {
     assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_fleet_events_run'").get(), "claimed events are found by run id");
     db.prepare("DELETE FROM fleets WHERE id='fleet-1'").run();
     for (const tableName of ["fleet_tasks", "fleet_events"])
+      assert.equal((db.prepare(`SELECT count(*) AS count FROM ${tableName}`).get() as { count: number }).count, 0, `${tableName} cascades`);
+  });
+
+  it("scopes the conversation inbox and follow-up timers to the tenant and cascades with the conversation", () => {
+    db.pragma("foreign_keys = ON");
+    const insertUser = db.prepare("INSERT INTO users (id, username, email, password_hash, role, status) VALUES (?, ?, ?, ?, 'user', 'active')");
+    insertUser.run("inbox-a", "inbox-a", "inbox-a@example.com", "hash");
+    insertUser.run("inbox-b", "inbox-b", "inbox-b@example.com", "hash");
+    db.prepare("INSERT INTO copilot_conversations (id, user_id, created_at, updated_at) VALUES ('inbox-conv', 'inbox-a', 1, 1)").run();
+    const insertEvent = db.prepare("INSERT INTO copilot_events (id, user_id, conversation_id, kind, dedupe_key, created_at) VALUES (?, ?, 'inbox-conv', 'timer_due', ?, 1)");
+    insertEvent.run("ce1", "inbox-a", "k");
+    assert.throws(() => insertEvent.run("ce2", "inbox-a", "k"), /UNIQUE constraint failed/);
+    assert.throws(() => insertEvent.run("ce3", "inbox-b", "k2"), /FOREIGN KEY constraint failed/, "another tenant cannot write into this conversation");
+    assert.throws(() => db.prepare("UPDATE copilot_events SET status='lost' WHERE id='ce1'").run(), /CHECK constraint failed/);
+    const insertTimer = db.prepare("INSERT INTO copilot_timers (id, user_id, conversation_id, due_at, note, created_at) VALUES (?, ?, 'inbox-conv', 1, 'n', 1)");
+    insertTimer.run("ct1", "inbox-a");
+    assert.throws(() => insertTimer.run("ct2", "inbox-b"), /FOREIGN KEY constraint failed/);
+    db.prepare("DELETE FROM copilot_conversations WHERE id='inbox-conv'").run();
+    for (const tableName of ["copilot_events", "copilot_timers"])
       assert.equal((db.prepare(`SELECT count(*) AS count FROM ${tableName}`).get() as { count: number }).count, 0, `${tableName} cascades`);
   });
 });

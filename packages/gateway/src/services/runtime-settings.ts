@@ -18,7 +18,8 @@ export type RuntimeSettingKey =
   | "session_prefix"
   | "pm_auto_dispatch"
   | "goal_check_sandbox"
-  | "copilot_team";
+  | "copilot_team"
+  | "copilot_dispatch_review";
 
 export const RUNTIME_SETTING_KEYS: readonly RuntimeSettingKey[] = [
   "registration",
@@ -26,7 +27,8 @@ export const RUNTIME_SETTING_KEYS: readonly RuntimeSettingKey[] = [
   "session_prefix",
   "pm_auto_dispatch",
   "goal_check_sandbox",
-  "copilot_team"
+  "copilot_team",
+  "copilot_dispatch_review"
 ];
 
 /** Per-key metadata surfaced to the settings page. */
@@ -38,7 +40,8 @@ export const RUNTIME_SETTING_META: Readonly<Record<RuntimeSettingKey, { hot: boo
   session_prefix: { hot: true },
   pm_auto_dispatch: { hot: true },
   goal_check_sandbox: { hot: true },
-  copilot_team: { hot: true }
+  copilot_team: { hot: true },
+  copilot_dispatch_review: { hot: true }
 };
 
 export interface RuntimeSettingsEffective {
@@ -53,6 +56,11 @@ export interface RuntimeSettingsEffective {
   goalCheckSandbox: boolean;
   /** Copilot team roster (CLI members the Copilot may dispatch to). Settings-page only. */
   copilotTeam: CopilotTeamRoster;
+  /**
+   * Wake the Copilot (a read-only reactive run) when a CLI task dispatched
+   * from a conversation settles. Settings-page only, default off.
+   */
+  copilotDispatchReview: boolean;
   /** true when FORGEBADGER_RUNTIME_SETTINGS_READONLY forbids API writes. */
   readonly: boolean;
 }
@@ -101,7 +109,8 @@ const patchSchema = z
     session_prefix: sessionPrefixSchema.optional(),
     pm_auto_dispatch: booleanInput.optional(),
     goal_check_sandbox: booleanInput.optional(),
-    copilot_team: copilotTeamSchema.optional()
+    copilot_team: copilotTeamSchema.optional(),
+    copilot_dispatch_review: booleanInput.optional()
   })
   .strict();
 
@@ -113,6 +122,7 @@ export function envToEffective(env: GatewayEnv): RuntimeSettingsEffective {
     pmAutoDispatch: env.FORGEBADGER_PROJECT_MANAGER_AUTO_DISPATCH_ENABLED,
     goalCheckSandbox: false,
     copilotTeam: defaultCopilotTeam(),
+    copilotDispatchReview: false,
     readonly: env.FORGEBADGER_RUNTIME_SETTINGS_READONLY
   };
 }
@@ -176,6 +186,10 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
       const value = copilotTeamSchema.safeParse(overrides.get("copilot_team"));
       if (value.success) merged.copilotTeam = value.data as CopilotTeamRoster;
     }
+    if (overrides.has("copilot_dispatch_review")) {
+      const value = z.boolean().safeParse(overrides.get("copilot_dispatch_review"));
+      if (value.success) merged.copilotDispatchReview = value.data;
+    }
     return merged;
   }
 
@@ -193,6 +207,8 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
         return current.goalCheckSandbox;
       case "copilot_team":
         return current.copilotTeam;
+      case "copilot_dispatch_review":
+        return current.copilotDispatchReview;
     }
   }
 
@@ -205,7 +221,8 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
       session_prefix: current.sessionPrefix,
       pm_auto_dispatch: current.pmAutoDispatch,
       goal_check_sandbox: current.goalCheckSandbox,
-      copilot_team: current.copilotTeam
+      copilot_team: current.copilotTeam,
+      copilot_dispatch_review: current.copilotDispatchReview
     };
     return RUNTIME_SETTING_KEYS.map((key) => ({
       key,
@@ -240,7 +257,8 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
       session_prefix: data.session_prefix,
       pm_auto_dispatch: data.pm_auto_dispatch === undefined ? undefined : toBoolean(data.pm_auto_dispatch),
       goal_check_sandbox: data.goal_check_sandbox === undefined ? undefined : toBoolean(data.goal_check_sandbox),
-      copilot_team: data.copilot_team
+      copilot_team: data.copilot_team,
+      copilot_dispatch_review: data.copilot_dispatch_review === undefined ? undefined : toBoolean(data.copilot_dispatch_review)
     };
 
     const now = Date.now();

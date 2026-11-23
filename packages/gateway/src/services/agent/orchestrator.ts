@@ -34,6 +34,7 @@ import type { AgentLlmClient, AgentToolCall } from "./orchestrator-types.js";
 import { CopilotConversationLog } from "./conversation-log.js";
 import { buildCompressedContext } from "./context.js";
 import { AgentMemoryRepository, standingInstructionsMessage } from "./memory.js";
+import { pendingFollowupsMessage } from "./conversation-timers.js";
 import { listEnabledCopilotPlaybookSummaries } from "./skills/skill-queries.js";
 import { containsSensitiveAgentValue, redactAgentValue, redactAgentText, redactAgentErrorMessage } from "./redaction.js";
 import { createSecurityPolicy, logSecurityDecision } from "./security-policy.js";
@@ -349,6 +350,9 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                     const goalMessage = scopeContextMessage(deps.db, input.userId, input.goalId);
                     if (goalMessage) suffixMessages.push({ role: 'user', content: goalMessage });
                 }
+                // Pending self-set follow-ups change between calls: volatile suffix, never the cached prefix.
+                const followups = availableToolNames.includes('set_followup') ? pendingFollowupsMessage(deps.db, input.userId, input.conversationId) : undefined;
+                if (followups) suffixMessages.push({ role: 'user', content: followups });
                 if (input.mode === 'plan') {
                     suffixMessages.push({ role: 'user', content:
                         'Active mode: PLAN MODE (read-only exploration and planning). '

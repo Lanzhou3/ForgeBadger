@@ -33,12 +33,13 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
-function state({ autoDispatch = false, sandbox = false, available = true, readonly = false } = {}) {
+function state({ autoDispatch = false, sandbox = false, dispatchReview = false, available = true, readonly = false } = {}) {
   return {
     readonly,
     settings: [
       { key: "pm_auto_dispatch", value: autoDispatch, source: autoDispatch ? "settings" : "env", hot: true },
       { key: "goal_check_sandbox", value: sandbox, source: sandbox ? "settings" : "env", hot: true },
+      { key: "copilot_dispatch_review", value: dispatchReview, source: dispatchReview ? "settings" : "env", hot: true },
     ],
     capabilities: {
       goalCheckSandbox: available
@@ -68,6 +69,7 @@ describe("CopilotExecutionPolicyPanel", () => {
       state({
         autoDispatch: patch.pm_auto_dispatch ?? false,
         sandbox: patch.goal_check_sandbox ?? false,
+        dispatchReview: patch.copilot_dispatch_review ?? false,
       }),
     );
   });
@@ -86,6 +88,15 @@ describe("CopilotExecutionPolicyPanel", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "隔离运行目标检查" }));
     await waitFor(() => expect(updateRuntimeSettingsMock).toHaveBeenCalledWith({ goal_check_sandbox: true }));
+  });
+
+  it("saves CLI task review instantly and shows it off by default", async () => {
+    renderPanel();
+    const reviewSwitch = await screen.findByRole("switch", { name: "CLI 任务完成后自动复核" });
+    expect(reviewSwitch.getAttribute("data-state")).toBe("unchecked");
+    fireEvent.click(reviewSwitch);
+    await waitFor(() => expect(updateRuntimeSettingsMock).toHaveBeenCalledWith({ copilot_dispatch_review: true }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "CLI 任务完成后自动复核" }).getAttribute("data-state")).toBe("checked"));
   });
 
   it("cannot turn sandbox on when unavailable, but can still turn it off", async () => {
@@ -108,6 +119,7 @@ describe("CopilotExecutionPolicyPanel", () => {
     expect(await screen.findByText(/FORGEBADGER_RUNTIME_SETTINGS_READONLY/)).toBeTruthy();
     expect((screen.getByRole("switch", { name: "项目任务自动推进" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("switch", { name: "隔离运行目标检查" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("switch", { name: "CLI 任务完成后自动复核" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("is hidden for non-admin users", async () => {

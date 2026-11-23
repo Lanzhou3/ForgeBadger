@@ -27,6 +27,7 @@ import {
   type RuntimeSettingsStore
 } from "./services/runtime-settings.js";
 import { setCopilotTeamRoster } from "./services/agent/team-roster.js";
+import { setDispatchReviewEnabled } from "./services/agent/conversation-inbox.js";
 import { goalCheckSandboxStartupWarning, setGoalCheckSandboxMode } from "./services/agent/command-sandbox.js";
 import type { GatewayEnv } from "./config/env.js";
 
@@ -171,6 +172,7 @@ export function createGatewayApp(options: GatewayAppOptions): GatewayApp {
           options.sessionManager.setSessionPrefix(effective.sessionPrefix);
           setGoalCheckSandboxMode(effective.goalCheckSandbox ? "on" : "off");
           setCopilotTeamRoster(effective.copilotTeam);
+          setDispatchReviewEnabled(effective.copilotDispatchReview);
           const sandboxWarning = goalCheckSandboxStartupWarning();
           if (sandboxWarning) console.warn(`[gateway] ${sandboxWarning}`);
           // The supervisor only advances already-dispatched work items from
