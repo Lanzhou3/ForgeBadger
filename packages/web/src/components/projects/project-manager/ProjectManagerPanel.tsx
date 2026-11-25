@@ -10,6 +10,7 @@ import {
   ChevronRight,
   ClipboardList,
   ExternalLink,
+  Package,
   Play,
   Plus,
   RefreshCw,
@@ -52,6 +53,7 @@ import { ProjectGoalEditor } from "./ProjectGoalEditor";
 import { EmptyState } from "./shared";
 import { StageManagerDialog, useSeedStageTemplate } from "./StageManagerDialog";
 import { StageStrip } from "./StageStrip";
+import { StarterPackDialog } from "./StarterPackDialog";
 import {
   BACKLOG_STAGE_FILTER,
   LEDGER_PAGE_SIZE,
@@ -124,6 +126,7 @@ function ProjectManagerPanelContent({
   const [hasConflict, setHasConflict] = useState(false);
   const [stageFilter, setStageFilter] = useState<string | null>(null);
   const [stageManagerOpen, setStageManagerOpen] = useState(false);
+  const [starterPacksOpen, setStarterPacksOpen] = useState(false);
   const appliedRequestedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -760,6 +763,19 @@ function ProjectManagerPanelContent({
                   <Plus className="size-4" />
                   {t("projects.tasksQuickAddAction")}
                 </Button>
+                {legacySessions && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t("projects.projectManagerStarterPacks")}
+                    title={t("projects.projectManagerStarterPacks")}
+                    onClick={() => setStarterPacksOpen(true)}
+                  >
+                    <Package className="size-4" />
+                    <span className="hidden sm:inline">{t("projects.projectManagerStarterPacks")}</span>
+                  </Button>
+                )}
               </form>
             )}
 
@@ -942,6 +958,17 @@ function ProjectManagerPanelContent({
           onOpenChange={setStageManagerOpen}
           projectId={projectId}
           stages={stages}
+          t={t}
+        />
+      )}
+
+      {legacySessions && canEdit && (
+        <StarterPackDialog
+          open={starterPacksOpen}
+          onOpenChange={setStarterPacksOpen}
+          projectId={projectId}
+          actorId={actorId}
+          onCreated={(workItemId) => setSelectedWorkItemId(workItemId)}
           t={t}
         />
       )}

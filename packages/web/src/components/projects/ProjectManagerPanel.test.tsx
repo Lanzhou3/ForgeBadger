@@ -32,6 +32,8 @@ const {
   addProjectManagerWorkItemDependencyMock,
   removeProjectManagerWorkItemDependencyMock,
   attachProjectManagerWorkItemEvidenceMock,
+  listProjectManagerStarterPacksMock,
+  createProjectManagerStarterPackTaskPacketMock,
 } = vi.hoisted(() => ({
   getProjectManagerGoalMock: vi.fn(),
   updateProjectManagerGoalMock: vi.fn(),
@@ -58,6 +60,8 @@ const {
   addProjectManagerWorkItemDependencyMock: vi.fn(),
   removeProjectManagerWorkItemDependencyMock: vi.fn(),
   attachProjectManagerWorkItemEvidenceMock: vi.fn(),
+  listProjectManagerStarterPacksMock: vi.fn(),
+  createProjectManagerStarterPackTaskPacketMock: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -87,6 +91,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
     addProjectManagerWorkItemDependency: addProjectManagerWorkItemDependencyMock,
     removeProjectManagerWorkItemDependency: removeProjectManagerWorkItemDependencyMock,
     attachProjectManagerWorkItemEvidence: attachProjectManagerWorkItemEvidenceMock,
+    listProjectManagerStarterPacks: listProjectManagerStarterPacksMock,
+    createProjectManagerStarterPackTaskPacket: createProjectManagerStarterPackTaskPacketMock,
   };
 });
 
@@ -498,6 +504,8 @@ describe("ProjectManagerPanel Copilot-first supervision view", () => {
     );
 
     const row = await screen.findByTestId("project-manager-item-item-1");
+    // Starter packs are personal-project only: the Gateway refuses them on shared projects.
+    expect(screen.queryByRole("button", { name: "预设任务" })).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: "实现登录" }));
 
     const sheet = await screen.findByRole("dialog");
@@ -775,4 +783,33 @@ describe("ProjectManagerPanel manual fallback controls", () => {
     expect(within(sheet).queryByRole("button", { name: "附加证据" })).toBeNull();
   });
 
+  it("creates a task from a starter pack and opens it", async () => {
+    const pack = {
+      id: "code-review",
+      name: "Code Review",
+      description: "Review the current diff.",
+      recommendedAdapter: "claude" as const,
+      promptFrame: "Review",
+      acceptanceChecklist: ["Findings are listed"],
+      verificationGuidance: [],
+      evidenceFields: [],
+    };
+    const created = { ...workItems[1]!, id: "item-5", title: "Code Review" };
+    listProjectManagerStarterPacksMock.mockResolvedValue({ starterPacks: [pack] });
+    createProjectManagerStarterPackTaskPacketMock.mockImplementation(async () => {
+      listProjectManagerWorkItemsMock.mockResolvedValue({ workItems: [...workItems, extraItem, created] });
+      return { pack, workItem: created, taskPacket: taskPackets[1] };
+    });
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+
+    fireEvent.click(await screen.findByRole("button", { name: "预设任务" }));
+    const dialog = await screen.findByTestId("project-manager-starter-packs");
+    fireEvent.click(await within(dialog).findByRole("button", { name: "创建任务: Code Review" }));
+
+    await waitFor(() =>
+      expect(createProjectManagerStarterPackTaskPacketMock).toHaveBeenCalledWith("project-1", "code-review"),
+    );
+    expect(await screen.findByRole("dialog", { name: "Code Review" })).toBeTruthy();
+    expect(screen.queryByTestId("project-manager-starter-packs")).toBeNull();
+  });
 });
