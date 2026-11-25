@@ -18,7 +18,7 @@ import { FleetStore } from './fleet-store.js';
  */
 
 export const FLEET_EVENT_KINDS = ['task_added', 'owner_message', 'hold_answered', 'task_cancelled', 'member_turn_ended',
-  'member_session_ended', 'review_settled', 'timer_due', 'fleet_resumed', 'merge_done'] as const;
+  'member_session_ended', 'review_settled', 'timer_due', 'fleet_resumed', 'merge_done', 'approval_decided'] as const;
 export type FleetEventKind = (typeof FLEET_EVENT_KINDS)[number];
 export type FleetEventStatus = 'pending' | 'claimed' | 'done' | 'failed';
 
@@ -32,7 +32,7 @@ const MAX_DEDUPE_KEY = 300;
  */
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 /** Owner-originated kinds: the owner gave the flagship something new to act on (resets the no-progress guard). */
-export const OWNER_EVENT_KINDS: ReadonlySet<FleetEventKind> = new Set(['task_added', 'owner_message', 'hold_answered', 'fleet_resumed']);
+export const OWNER_EVENT_KINDS: ReadonlySet<FleetEventKind> = new Set(['task_added', 'owner_message', 'hold_answered', 'fleet_resumed', 'approval_decided']);
 const RETAIN_PROCESSED_MS = 14 * 24 * 60 * 60_000;
 const PRUNE_BATCH = 500;
 

@@ -10,6 +10,7 @@ import {
 } from '../agent/goal-store.js';
 import { assertGoalProjectWritable } from '../agent/goal-workspace.js';
 import { AgentError } from '../agent/types.js';
+import { expireOpenFleetApprovals } from './fleet-approvals.js';
 import type { WorkStore } from '../agent/work-store.js';
 
 /**
@@ -196,6 +197,8 @@ export class FleetStore implements WorkStore {
     const reason = status === 'paused' && pausedReason ? boundedText(pausedReason, MAX_PAUSED_REASON, 'pausedReason') : null;
     this.db.prepare('UPDATE fleets SET status=?, paused_reason=?, updated_at=? WHERE user_id=? AND id=?')
       .run(status, reason, Date.now(), this.userId, id);
+    // Any pause (owner, run_rate_limit, no_progress) drops deferred calls: nothing approved runs after the fleet stopped.
+    if (status !== 'active') expireOpenFleetApprovals(this.db, this.userId, id);
     return this.getFleet(id)!;
   }
 

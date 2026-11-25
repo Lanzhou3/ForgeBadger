@@ -273,10 +273,14 @@ export class CopilotRunLedger {
             .run(id, this.userId, runId, ordinal, input.kind, input.toolCallId ?? null, input.toolName ?? null, input.inputJson ?? null, input.inputJson ? inputDigest(input.inputJson) : null, input.effect ?? "read");
         return this.steps(runId).find(s => s.id === id)!;
     }
-    startStep(c: Claim, step: RunStep): boolean {
-        return this.commit(c, () => {
+    /** `consume` runs in the same commit; when it returns false the step stays pending and this returns false. */
+    startStep(c: Claim, step: RunStep, consume?: () => boolean): boolean {
+        let usable = true;
+        const owned = this.commit(c, () => {
+            if (consume && !(usable = consume())) return;
             this.db.prepare("UPDATE copilot_run_steps SET status='running',attempt=attempt+1,fence=?,started_at=? WHERE user_id=? AND id=? AND status='pending'").run(c.fence, Date.now(), this.userId, step.id);
         });
+        return owned && usable;
     }
     /** Any crash retry consumes this allowance too. Occupy before summarization
      * or inference; an interrupted recovery is stopped, not replayed on restart. */

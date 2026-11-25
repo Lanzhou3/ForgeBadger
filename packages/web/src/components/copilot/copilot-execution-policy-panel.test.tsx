@@ -33,13 +33,14 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
-function state({ autoDispatch = false, sandbox = false, dispatchReview = false, available = true, readonly = false } = {}) {
+function state({ autoDispatch = false, sandbox = false, dispatchReview = false, deferredApprovals = false, available = true, readonly = false } = {}) {
   return {
     readonly,
     settings: [
       { key: "pm_auto_dispatch", value: autoDispatch, source: autoDispatch ? "settings" : "env", hot: true },
       { key: "goal_check_sandbox", value: sandbox, source: sandbox ? "settings" : "env", hot: true },
       { key: "copilot_dispatch_review", value: dispatchReview, source: dispatchReview ? "settings" : "env", hot: true },
+      { key: "fleet_deferred_approvals", value: deferredApprovals, source: deferredApprovals ? "settings" : "env", hot: true },
     ],
     capabilities: {
       goalCheckSandbox: available
@@ -70,6 +71,7 @@ describe("CopilotExecutionPolicyPanel", () => {
         autoDispatch: patch.pm_auto_dispatch ?? false,
         sandbox: patch.goal_check_sandbox ?? false,
         dispatchReview: patch.copilot_dispatch_review ?? false,
+        deferredApprovals: patch.fleet_deferred_approvals ?? false,
       }),
     );
   });
@@ -97,6 +99,15 @@ describe("CopilotExecutionPolicyPanel", () => {
     fireEvent.click(reviewSwitch);
     await waitFor(() => expect(updateRuntimeSettingsMock).toHaveBeenCalledWith({ copilot_dispatch_review: true }));
     await waitFor(() => expect(screen.getByRole("switch", { name: "CLI 任务完成后自动复核" }).getAttribute("data-state")).toBe("checked"));
+  });
+
+  it("saves non-blocking fleet approvals instantly and shows it off by default", async () => {
+    renderPanel();
+    const deferredSwitch = await screen.findByRole("switch", { name: "舰队审批不阻塞" });
+    expect(deferredSwitch.getAttribute("data-state")).toBe("unchecked");
+    fireEvent.click(deferredSwitch);
+    await waitFor(() => expect(updateRuntimeSettingsMock).toHaveBeenCalledWith({ fleet_deferred_approvals: true }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "舰队审批不阻塞" }).getAttribute("data-state")).toBe("checked"));
   });
 
   it("cannot turn sandbox on when unavailable, but can still turn it off", async () => {

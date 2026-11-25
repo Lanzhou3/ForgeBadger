@@ -6,6 +6,9 @@ import { hasNoProgress } from './no-progress.js';
 import { renderRunEnding } from './run-ending.js';
 import { repeatStallDecision, gentleRepeatReminder, detailedRepeatReminder } from './repeat-tool-guard.js';
 import { scopeContextMessage } from '../fleet/fleet-context.js';
+import { DEFERRABLE_TOOLS, deferFleetAction, deferredResult, deferredTaskGuard, fleetDeferredApprovalsEnabled, seededActionId, seededApprovalUsable } from '../fleet/fleet-approvals.js';
+import { notifyFleetApprovalDeferred } from '../fleet/fleet-notify.js';
+import { FleetStore } from '../fleet/fleet-store.js';
 import { scopeKind, workStore } from './work-store.js';
 import { CopilotGoalStore } from './goal-store.js';
 import { evaluateGoalContinuation } from './goal-driver.js';
@@ -511,11 +514,22 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             availableToolNames: availableToolSchemas.map(tool => tool.name), availableToolSchemas,
             ...(input.projectId ? { projectId: input.projectId } : {}), ...(input.delegateTaskId ? { delegateTaskId: input.delegateTaskId } : {}), ...(deps.sessionManager ? { sessionManager: deps.sessionManager } : {}), ...(deps.adapterCommandRunner ? { adapterCommandRunner: deps.adapterCommandRunner } : {}), ...(deps.eventBus ? { eventBus: deps.eventBus } : {}) };
         let policyReason: string | null = null;
+        // Deferred fleet approval (fleet_deferred_approvals): the call waits for the owner as a fleet action, the run goes on.
+        let deferred: { actionId: string; created: boolean } | undefined;
+        // A step the fleet pump seeded from an approved deferred call: it runs only while that approval is still usable.
+        const seeded = action?.status === "approved" && !!input.goalId && !!seededActionId(step.tool_call_id);
+        if (seeded && !rejection && !seededApprovalUsable(deps.db, input.userId, input.goalId!, step, false))
+            rejection = "This approved call can no longer run: it expired, already ran, or the fleet is not active";
         if (!rejection && tool) {
             try { checkAgentScope(context, tool.name, raw); } catch (error) { rejection = error instanceof Error ? error.message : "Tool scope rejected"; }
             const decision = policy.evaluate({ userId: input.userId, toolName: tool.name, toolRisk: tool.risk, requiresApproval: tool.requiresApproval, input: raw });
             policyReason = decision.reason;
             const isFleetRun = input.fleetScope === true || (!!input.goalId && scopeKind(deps.db, input.userId, input.goalId) === 'fleet');
+            // A task with a call waiting for the owner takes no second dispatch/review/check from the model meanwhile.
+            if (!rejection && isFleetRun && !action && input.goalId) {
+                const blocked = deferredTaskGuard(deps.db, input.userId, input.goalId, tool.name, raw);
+                if (blocked) rejection = blocked;
+            }
             const autoApproved = (input.source ?? "user") === "user" && !isFleetRun && decision.action === "auto_approve";
             // Goal authorization package (M3): an owner-created grant covering
             // this tool's category auto-approves operate calls inside the
@@ -552,6 +566,16 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                     if (intent.status === "rejected") rejection = "Action rejected";
                 } catch (error) { rejection = error instanceof Error ? error.message : "Platform action rejected"; }
             } else if (!rejection && tool.risk === "operate" && action?.status !== "approved" && !goalGrant) {
+                // A recovered step keeps its deferred row (status 'deferred'): deferFleetAction reuses it.
+                if (isFleetRun && input.goalId && !input.executionMode && fleetDeferredApprovalsEnabled() && DEFERRABLE_TOOLS.has(tool.name)
+                    && (!action || action.status === 'deferred')) {
+                    let outcome: ReturnType<typeof deferFleetAction> | undefined;
+                    if (!ledger.commit(c, () => { outcome = deferFleetAction(deps.db, input.userId, input.goalId!, c.runId, step); })) return;
+                    if (outcome && 'refused' in outcome) rejection = outcome.refused;
+                    else deferred = outcome;
+                }
+            }
+            if (!rejection && !deferred && tool.risk === "operate" && !TOOL_COMMANDS[tool.name] && action?.status !== "approved" && !goalGrant) {
                 ledger.waitApproval(c, step);
                 traceRunEvent(deps.db, input.userId, c.runId, c.fence, 'tool_gate', { toolName: tool.name, decision: 'approval_required', reason: policyReason }, step.id);
                 const pending = ledger.log.listPendingActions(c.runId).find(a => a.stepId === step.id);
@@ -567,13 +591,22 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
         }
         ledger.commit(c, () => new RunGovernance(deps.db, input.userId, c.runId).phase('tool'));
         emit(ledger, c.runId, { toolName: step.tool_name! });
-        if (!ledger.startStep(c, step)) return;
+        // A seeded step consumes its deferred approval in the same commit that starts it: it runs at most once.
+        if (!ledger.startStep(c, step, seeded && !rejection ? () => seededApprovalUsable(deps.db, input.userId, input.goalId!, step, true) : undefined)) return;
         traceRunEvent(deps.db, input.userId, c.runId, c.fence, 'step_started', { kind: 'tool', toolName: step.tool_name! }, step.id);
         traceRunEvent(deps.db, input.userId, c.runId, c.fence, 'tool_gate',
             rejection
                 ? { toolName: step.tool_name!, decision: 'rejected', reason: rejectionLayer ?? rejection }
-                : { toolName: step.tool_name!, decision: 'allowed', reason: policyReason }, step.id);
+                : deferred ? { toolName: step.tool_name!, decision: 'approval_required', reason: 'deferred' }
+                : { toolName: step.tool_name!, decision: 'allowed', reason: seeded ? 'deferred_approved' : policyReason }, step.id);
         if (rejection) { ledger.receipt(c, step, rejection.startsWith("Denied by security policy:") ? rejection : `Denied by security policy: ${rejection}`); return; }
+        if (deferred) {
+            ledger.receipt(c, step, deferredResult(deferred.actionId));
+            const fleet = deferred.created ? new FleetStore(deps.db, input.userId).getFleet(input.goalId!) : undefined;
+            if (fleet) notifyFleetApprovalDeferred(deps.db, input.userId, fleet, { actionId: deferred.actionId, toolName: step.tool_name! });
+            emit(ledger, c.runId);
+            return;
+        }
         const result = await executeAgentTool(tool!, raw, context);
         const platformActions=typeof context.platformIntentId==="string"?agentActions(context):undefined;
         const platformReceipt=platformActions?.intents.receipt(context.platformIntentId as string);

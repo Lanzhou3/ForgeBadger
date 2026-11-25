@@ -92,6 +92,18 @@ export interface FleetDetail {
   leadApproval?: FleetPendingApproval | null;
 }
 
+/** A flagship call deferred for the owner (runtime setting fleet_deferred_approvals). */
+export interface FleetApproval {
+  id: string;
+  runId: string;
+  tool: string;
+  input: unknown;
+  taskId: string | null;
+  status: "pending" | "approved" | "rejected" | "executed" | "expired";
+  createdAt: number;
+  decidedAt: number | null;
+}
+
 /** Same shape as the Goal team view. */
 export type FleetTeam = CopilotGoalTeam;
 
@@ -135,6 +147,7 @@ export const fleetKeys = {
   detail: (id: string) => ["fleet", "detail", id] as const,
   team: (id: string) => ["fleet", "team", id] as const,
   diff: (id: string) => ["fleet", "diff", id] as const,
+  approvals: (id: string) => ["fleet", "approvals", id] as const,
 };
 
 export function listFleets() {
@@ -183,6 +196,14 @@ export function messageFleet(id: string, text: string) {
 
 export function getFleetDiff(id: string) {
   return fetchJson<FleetDiff>(fleetPath(id, "/diff"));
+}
+
+export function listFleetApprovals(id: string) {
+  return fetchJson<{ approvals: FleetApproval[] }>(fleetPath(id, "/approvals"));
+}
+
+export function decideFleetApproval(id: string, actionId: string, status: "approved" | "rejected") {
+  return fetchJson<{ approval: FleetApproval }>(fleetPath(id, `/approvals/${encodeURIComponent(actionId)}`), { method: "PATCH", body: JSON.stringify({ status }) });
 }
 
 export function mergeFleet(id: string) {

@@ -21,6 +21,7 @@ import { ensureGoalWorkspace } from "../src/services/agent/goal-workspace.js";
 import { ensureTaskWorkspace, integrateTaskWorkspace } from "../src/services/agent/goal-task-workspace.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { FleetTimers } from "../src/services/fleet/fleet-timers.js";
+import { inputDigest } from "../src/services/agent/run-ledger.js";
 
 const jwtSecret = "0123456789abcdef0123456789abcdef";
 const masterKey = "abcdef0123456789abcdef0123456789";
@@ -346,5 +347,36 @@ describe("fleets routes", () => {
     const repeat = await call(token, "POST", `/${fleetId}/merge`);
     assert.equal(repeat.status, 200);
     assert.equal(eventsOf(fleetId, "merge_done").length, 1, "an unchanged branch merged again is not a new wake-up");
+  });
+
+  it("lists and decides deferred approvals: owner only, strict body, decided once", async () => {
+    const owner = await register();
+    const stranger = await register();
+    const fleet = await createFleet(owner.token, project(owner.userId).id);
+    const conversationId = (db.prepare("SELECT conversation_id FROM fleets WHERE id=?").get(fleet.id) as { conversation_id: string }).conversation_id;
+    const runId = randomUUID(); const actionId = randomUUID();
+    const inputJson = JSON.stringify({ taskId: "t-1", memberId: "claude-a", instructions: "go" });
+    db.prepare("INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at) VALUES(?,?,?,'completed',?,1,'{}',?,?)")
+      .run(runId, owner.userId, conversationId, fleet.id, Date.now(), Date.now());
+    db.prepare(`INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,'goal_dispatch_task',?,?,'deferred',?,?)`)
+      .run(actionId, runId, owner.userId, inputJson, inputDigest(inputJson), Date.now(), Date.now());
+
+    const listed = await call<{ approvals: Json[] }>(owner.token, "GET", `/${fleet.id}/approvals`);
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.body.data!.approvals.map(item => [item.id, item.status, item.tool, item.taskId]), [[actionId, "pending", "goal_dispatch_task", "t-1"]]);
+    assert.deepEqual(keys(listed.body.data!.approvals[0]), ["createdAt", "decidedAt", "id", "input", "runId", "status", "taskId", "tool"]);
+
+    assert.equal((await call(stranger.token, "GET", `/${fleet.id}/approvals`)).status, 404);
+    assert.equal((await call(stranger.token, "PATCH", `/${fleet.id}/approvals/${actionId}`, { status: "approved" })).status, 404);
+    assert.equal((await call(owner.token, "PATCH", `/${fleet.id}/approvals/${actionId}`, { status: "approved", extra: 1 })).status, 400);
+    assert.equal((await call(owner.token, "PATCH", `/${fleet.id}/approvals/${actionId}`, { approved: true })).status, 400);
+    assert.equal((await call(owner.token, "PATCH", `/${fleet.id}/approvals/${randomUUID()}`, { status: "approved" })).status, 404);
+
+    const decided = await call<{ approval: Json }>(owner.token, "PATCH", `/${fleet.id}/approvals/${actionId}`, { status: "approved" });
+    assert.equal(decided.status, 200, JSON.stringify(decided.body));
+    assert.equal(decided.body.data!.approval.status, "approved");
+    assert.equal(eventsOf(String(fleet.id), "approval_decided").length, 1);
+    const again = await call(owner.token, "PATCH", `/${fleet.id}/approvals/${actionId}`, { status: "rejected" });
+    assert.deepEqual([again.status, again.body.details?.code], [409, "FLEET_APPROVAL_STATE"]);
   });
 });

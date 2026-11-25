@@ -62,6 +62,12 @@ export function notifyFleetApprovalRequired(db: Database, userId: string, fleet:
     `Fleet "${clip(fleet.title, 120)}" flagship waits for your approval${toolPart}; pending events are paused until you decide.`);
 }
 
+/** Once per deferred call (fleet_deferred_approvals): the fleet keeps working while it waits. */
+export function notifyFleetApprovalDeferred(db: Database, userId: string, fleet: FleetRow, approval: { actionId: string; toolName: string }): boolean {
+  return notifyOnce(db, userId, fleet, 'approval_required', `deferred:${approval.actionId}`,
+    `Fleet "${clip(fleet.title, 120)}" asks for your approval (${clip(approval.toolName, 64)}); the fleet keeps working on other events meanwhile.`);
+}
+
 /** Once per given-up batch (keyed by the lead run, or the enqueue attempt that failed). */
 export function notifyFleetEventsFailed(db: Database, userId: string, fleet: FleetRow, batchKey: string, count: number): boolean {
   return notifyOnce(db, userId, fleet, 'events_failed', `events_failed:${batchKey}`,

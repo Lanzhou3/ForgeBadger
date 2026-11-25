@@ -21,6 +21,7 @@ import { goalTeamView } from "../services/agent/goal-team-view.js";
 import { diffGoalWorkspace, existingGoalWorkspace, mergeGoalWorkspace } from "../services/agent/goal-workspace.js";
 import { AgentError } from "../services/agent/types.js";
 import { acquireFleetMergeLock, enqueueFleetEvent, FleetInbox, wakeFleet } from "../services/fleet/fleet-inbox.js";
+import { decideFleetApproval, listFleetApprovals } from "../services/fleet/fleet-approvals.js";
 import { liveSessionsInTree } from "../services/fleet/fleet-dispatch.js";
 import { FleetNotes } from "../services/fleet/fleet-notes.js";
 import { FleetStore, parseFileScope, type FleetJournalRow, type FleetListRow, type FleetRow, type FleetTaskRow } from "../services/fleet/fleet-store.js";
@@ -31,7 +32,7 @@ import { domainError, idSchema, notFound, ok, parseId, userId, withBody } from "
 
 const TASK_NOTE_CHARS = 600;
 const JOURNAL_LIMIT = 30;
-const FLEET_CONFLICT_CODES = new Set(["FLEET_EXISTS", "FLEET_GIT_REQUIRED", "FLEET_TASK_NOT_HELD"]);
+const FLEET_CONFLICT_CODES = new Set(["FLEET_EXISTS", "FLEET_GIT_REQUIRED", "FLEET_TASK_NOT_HELD", "FLEET_APPROVAL_STATE"]);
 /** The lead only needs the gist of its own question next to the owner's full answer. */
 const HOLD_QUESTION_IN_EVENT = 1000;
 
@@ -56,6 +57,7 @@ const taskSchema = z.object({
 }).strict();
 const answerSchema = z.object({ answer: z.string().trim().min(1).max(4000) }).strict();
 const messageSchema = z.object({ text: z.string().trim().min(1).max(8000) }).strict();
+const approvalDecisionSchema = z.object({ status: z.enum(["approved", "rejected"]) }).strict();
 
 function fleetDto(row: FleetRow, projectName: string) {
   return {
@@ -290,6 +292,22 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
       if (!inserted) return void res.json(ok({ accepted: true, duplicate: true }));
       wakeFleet(deps.db, owner, fleet.id);
       res.json(ok({ accepted: true }));
+    });
+  });
+
+  // Deferred approvals (runtime setting fleet_deferred_approvals): calls the flagship left for the owner.
+  router.get("/:id/approvals", (req, res) => handle(res, () => {
+    const scope = ownFleet(req, res); if (!scope) return;
+    res.json(ok({ approvals: listFleetApprovals(deps.db, scope.owner, scope.fleet.id) }));
+  }));
+
+  router.patch("/:id/approvals/:actionId", (req, res) => {
+    const scope = ownFleet(req, res); if (!scope) return;
+    const actionId = parseId(req.params.actionId, res); if (!actionId) return;
+    withFleetBody(req.body, approvalDecisionSchema, res, (value) => {
+      const approval = decideFleetApproval(deps.db, scope.owner, scope.fleet.id, actionId, value.status === "approved");
+      wakeFleet(deps.db, scope.owner, scope.fleet.id);
+      res.json(ok({ approval }));
     });
   });
 

@@ -5,6 +5,7 @@ import { reviewSummaryForModel } from '../agent/goal-review.js';
 import { taskWorktreeExists } from '../agent/goal-task-workspace.js';
 import { copilotTeamRoster, rosterForModel } from '../agent/team-roster.js';
 import { scopeKind } from '../agent/work-store.js';
+import { openFleetApprovals } from './fleet-approvals.js';
 import { FleetNotes } from './fleet-notes.js';
 import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseFileScope, type FleetTaskRow } from './fleet-store.js';
 import { FleetTimers } from './fleet-timers.js';
@@ -137,6 +138,11 @@ export function fleetContextMessage(db: Database, userId: string, fleetId: strin
     recentJournal: store.recentJournal(fleetId, JOURNAL_ENTRIES).map(entry => ({
       at: iso(entry.created_at), ...(entry.task_id ? { taskId: entry.task_id } : {}), trust: journalTrust(entry.note), note: clip(entry.note, JOURNAL_NOTE_CHARS)
     })),
+    // Deferred calls (fleet_deferred_approvals): never repeat one; the decision arrives as an approval_decided event.
+    ...(() => {
+      const open = openFleetApprovals(db, userId, fleetId);
+      return open.length ? { awaitingOwnerApproval: open.map(item => ({ actionId: item.id, tool: item.tool, ...(item.taskId ? { taskId: item.taskId } : {}), status: item.status })) } : {};
+    })(),
     grants: grants.length
       ? `Pre-authorized (no per-call approval): ${grants.join(', ')} → ${grants.flatMap(grant => GOAL_GRANT_TOOLS[grant]).join(', ')}`
       : 'No grants: operate-class tools need per-call owner approval',

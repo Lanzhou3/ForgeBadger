@@ -3324,6 +3324,8 @@ Times are epoch ms.
 | `POST /fleets/:id/messages` | `{text}` | `{accepted: true}`; enqueues `owner_message`. A copy of a message that is still pending is not queued again: `{accepted: true, duplicate: true}` |
 | `GET /fleets/:id/diff` | - | `{files, truncated, unintegratedTasks: [{taskId, description}]}` |
 | `POST /fleets/:id/merge` | - | goal merge result plus `cleanedTaskWorktrees`; enqueues `merge_done` |
+| `GET /fleets/:id/approvals` | - | `{approvals: [{id, runId, tool, input, taskId, status, createdAt, decidedAt}]}` (open first, at most 20); `status` ∈ `pending` · `approved` (waiting for the next lead run) · `rejected` · `executed` · `expired` |
+| `PATCH /fleets/:id/approvals/:actionId` | `{status: "approved"\|"rejected"}` | `{approval}`; enqueues `approval_decided`. 409 `FLEET_APPROVAL_STATE` when already decided, expired (24 h, changed input) or the fleet is not active; 404 for an unknown action |
 
 `fleet` = `{id, projectId, projectName, title, instructions, status
 ("active"|"paused"), pausedReason ("owner" | "run_rate_limit" | "no_progress" | null), grants,
@@ -3352,7 +3354,8 @@ Inbox (`fleet_events`): every wake-up is a row, deduplicated per fleet by
 `dispatch:<taskId>:<sessionId>:<dispatchedAt>`: one wake-up per dispatched
 turn), `review_settled` (`review:<taskId>:<attempt>`), `timer_due`
 (`timer:<timerId>`), `fleet_resumed` (`resume:<fleet updatedAt at pause>`),
-`merge_done` (`merge:<fleet branch base after merge>`). The worker runs one lead
+`merge_done` (`merge:<fleet branch base after merge>`), `approval_decided`
+(`approval:<actionId>`). The worker runs one lead
 run per fleet at a time, claiming up to 20 pending events with the run id in
 the admission transaction; completed → `done`; failed/stopped → back to
 `pending` with one more attempt (retry after 15 s × attempts), `failed` after 3
@@ -3361,13 +3364,31 @@ not count. A paused fleet accumulates events. More than 30 lead runs within an
 hour (or since the last resume) pause the fleet with `run_rate_limit`; 6
 completed lead runs in a row that changed no task (status, dispatch, verify
 record, hold) and handled no owner event (`task_added`, `owner_message`,
-`hold_answered`, `fleet_resumed`, which reset the count) pause it with
+`hold_answered`, `fleet_resumed`, `approval_decided`, which reset the count) pause it with
 `no_progress` (counter `fleets.idle_lead_runs`). A run whose fleet was deleted
 mid-way stops (`fleet_missing`). Processed events are pruned after 14 days. A
 5-second pass fires due timers, ends member dispatches whose session died or
 stayed silent for 60 minutes, settles reviews, recovers claims whose run
 vanished or ended unseen, and pumps; the table alone drives recovery after a
 restart.
+
+Deferred approvals (runtime setting `fleet_deferred_approvals`, default off,
+Copilot settings → Execution & safety policy): an uncovered
+`goal_dispatch_task` / `goal_review_task` / `goal_run_checks` call of a lead
+run does not park the run. The step returns `{deferred: true, actionId}`, the
+run continues, and the owner is notified once (`copilot_fleet`). An identical
+open call is reused; at most 3 undecided calls per fleet (further ones are
+refused with a tool result), and while a task has an open call the lead's
+other dispatch/review/check calls on it are refused. The owner decides with
+`PATCH /fleets/:id/approvals/:actionId`; the worker reads the decision from
+the row (never from the event): the next lead run executes an approved call
+as its first step, before any model call, through the normal tool gate, and
+consumes it in the same commit that starts the step (at most once). A
+rejected or expired call becomes an event line only. Approved calls expire
+when not started within 15 minutes, undecided ones after 24 hours, and every
+open call when the fleet leaves `active` (owner pause, `run_rate_limit`,
+`no_progress`). Platform-command tools and the setting off keep the classic
+`awaiting_approval` park.
 
 Lead tools (fleet lead runs only, read risk, no approval; each refuses any
 other run): `fleet_hold_task {taskId, question}` (holds one task, notifies the

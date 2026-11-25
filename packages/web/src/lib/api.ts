@@ -3824,7 +3824,8 @@ export type RuntimeSettingKey =
   | "pm_auto_dispatch"
   | "goal_check_sandbox"
   | "copilot_team"
-  | "copilot_dispatch_review";
+  | "copilot_dispatch_review"
+  | "fleet_deferred_approvals";
 
 export type CopilotTeamAdapter = "claude" | "opencode" | "codex" | "kimi" | "pi" | "mcode" | "grok" | "agy";
 export type CopilotTeamRole = "writer" | "reviewer";

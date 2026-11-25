@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Eye, Lock, ShieldCheck } from "lucide-react";
+import { Bot, Eye, Hourglass, Lock, ShieldCheck } from "lucide-react";
 
 import { runtimeSettingsQueryKey } from "@/components/settings/InstanceRuntimeSettings";
 import { SettingsCardHeader, SettingRow } from "@/components/settings/ui";
@@ -20,7 +20,7 @@ import { useSettingsCopy } from "./settings-copy";
 
 /**
  * Unified Execution & Safety Policy card (Copilot settings -> general):
- * merges `pm_auto_dispatch`, `goal_check_sandbox` and `copilot_dispatch_review` into one cohesive
+ * merges `pm_auto_dispatch`, `goal_check_sandbox`, `copilot_dispatch_review` and `fleet_deferred_approvals` into one cohesive
  * instant-save card. Admin-only (the API enforces the same boundary).
  */
 export function CopilotExecutionPolicyPanel() {
@@ -62,6 +62,15 @@ export function CopilotExecutionPolicyPanel() {
     onError: () => toast.error(copy.autonomySaveError),
   });
 
+  const saveDeferredApprovals = useMutation({
+    mutationFn: (enabled: boolean) => updateRuntimeSettings({ fleet_deferred_approvals: enabled }),
+    onSuccess: (state: RuntimeSettingsState, enabled) => {
+      queryClient.setQueryData(runtimeSettingsQueryKey, state);
+      toast.success(enabled ? copy.deferredApprovalsEnabled : copy.deferredApprovalsDisabled);
+    },
+    onError: () => toast.error(copy.autonomySaveError),
+  });
+
   if (user?.role !== "admin") return null;
 
   const readonly = settings.data?.readonly ?? false;
@@ -73,6 +82,9 @@ export function CopilotExecutionPolicyPanel() {
     : false;
   const dispatchReview = settings.data
     ? runtimeSettingsValue<boolean>(settings.data, "copilot_dispatch_review") ?? false
+    : false;
+  const deferredApprovals = settings.data
+    ? runtimeSettingsValue<boolean>(settings.data, "fleet_deferred_approvals") ?? false
     : false;
   const support = settings.data?.capabilities?.goalCheckSandbox;
   const unavailable = support !== undefined && !support.available;
@@ -129,6 +141,14 @@ export function CopilotExecutionPolicyPanel() {
               checked={dispatchReview}
               disabled={readonly || saveDispatchReview.isPending}
               onCheckedChange={(value) => saveDispatchReview.mutate(value)}
+            />
+            <SettingRow
+              icon={<Hourglass className="size-4 text-muted-foreground" />}
+              title={copy.deferredApprovalsToggle}
+              description={copy.deferredApprovalsDescription}
+              checked={deferredApprovals}
+              disabled={readonly || saveDeferredApprovals.isPending}
+              onCheckedChange={(value) => saveDeferredApprovals.mutate(value)}
             />
             <SettingRow
               icon={<ShieldCheck className="size-4 text-muted-foreground" />}

@@ -15,6 +15,7 @@ import { GoalTaskFlow } from "../copilot/goal-task-flow";
 import { GoalTeamStrip } from "../copilot/goal-team-strip";
 import { useGoalsCopy } from "../copilot/goals-copy";
 import { FleetActivity } from "./fleet-activity";
+import { FleetApprovals } from "./fleet-approvals";
 import { FleetBoard } from "./fleet-board";
 import { deriveBoard, deriveCard } from "./fleet-board-model";
 import { taskSentence, useFleetCopy } from "./fleet-copy";
@@ -197,6 +198,7 @@ function FleetBody({ fleetId, data, team, teamFailed }: {
           </Button>
         </div>
       ) : null}
+      <FleetApprovals fleetId={fleet.id} tasks={tasks} pollMs={fleet.status === "active" ? POLL_MS : false} />
       {actionError ? <p role="alert" className="text-sm text-destructive">{actionError instanceof Error ? actionError.message : copy.actionFailed}</p> : null}
       {teamFailed ? <p role="status" className="text-xs text-muted-foreground">{copy.teamLoadFailed}</p> : null}
 

@@ -19,7 +19,8 @@ export type RuntimeSettingKey =
   | "pm_auto_dispatch"
   | "goal_check_sandbox"
   | "copilot_team"
-  | "copilot_dispatch_review";
+  | "copilot_dispatch_review"
+  | "fleet_deferred_approvals";
 
 export const RUNTIME_SETTING_KEYS: readonly RuntimeSettingKey[] = [
   "registration",
@@ -28,7 +29,8 @@ export const RUNTIME_SETTING_KEYS: readonly RuntimeSettingKey[] = [
   "pm_auto_dispatch",
   "goal_check_sandbox",
   "copilot_team",
-  "copilot_dispatch_review"
+  "copilot_dispatch_review",
+  "fleet_deferred_approvals"
 ];
 
 /** Per-key metadata surfaced to the settings page. */
@@ -41,7 +43,8 @@ export const RUNTIME_SETTING_META: Readonly<Record<RuntimeSettingKey, { hot: boo
   pm_auto_dispatch: { hot: true },
   goal_check_sandbox: { hot: true },
   copilot_team: { hot: true },
-  copilot_dispatch_review: { hot: true }
+  copilot_dispatch_review: { hot: true },
+  fleet_deferred_approvals: { hot: true }
 };
 
 export interface RuntimeSettingsEffective {
@@ -61,6 +64,8 @@ export interface RuntimeSettingsEffective {
    * from a conversation settles. Settings-page only, default off.
    */
   copilotDispatchReview: boolean;
+  /** Fleet lead runs defer uncovered approvals instead of parking the fleet (default off). */
+  fleetDeferredApprovals: boolean;
   /** true when FORGEBADGER_RUNTIME_SETTINGS_READONLY forbids API writes. */
   readonly: boolean;
 }
@@ -110,7 +115,8 @@ const patchSchema = z
     pm_auto_dispatch: booleanInput.optional(),
     goal_check_sandbox: booleanInput.optional(),
     copilot_team: copilotTeamSchema.optional(),
-    copilot_dispatch_review: booleanInput.optional()
+    copilot_dispatch_review: booleanInput.optional(),
+    fleet_deferred_approvals: booleanInput.optional()
   })
   .strict();
 
@@ -123,6 +129,7 @@ export function envToEffective(env: GatewayEnv): RuntimeSettingsEffective {
     goalCheckSandbox: false,
     copilotTeam: defaultCopilotTeam(),
     copilotDispatchReview: false,
+    fleetDeferredApprovals: false,
     readonly: env.FORGEBADGER_RUNTIME_SETTINGS_READONLY
   };
 }
@@ -190,6 +197,10 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
       const value = z.boolean().safeParse(overrides.get("copilot_dispatch_review"));
       if (value.success) merged.copilotDispatchReview = value.data;
     }
+    if (overrides.has("fleet_deferred_approvals")) {
+      const value = z.boolean().safeParse(overrides.get("fleet_deferred_approvals"));
+      if (value.success) merged.fleetDeferredApprovals = value.data;
+    }
     return merged;
   }
 
@@ -209,6 +220,8 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
         return current.copilotTeam;
       case "copilot_dispatch_review":
         return current.copilotDispatchReview;
+      case "fleet_deferred_approvals":
+        return current.fleetDeferredApprovals;
     }
   }
 
@@ -222,7 +235,8 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
       pm_auto_dispatch: current.pmAutoDispatch,
       goal_check_sandbox: current.goalCheckSandbox,
       copilot_team: current.copilotTeam,
-      copilot_dispatch_review: current.copilotDispatchReview
+      copilot_dispatch_review: current.copilotDispatchReview,
+      fleet_deferred_approvals: current.fleetDeferredApprovals
     };
     return RUNTIME_SETTING_KEYS.map((key) => ({
       key,
@@ -258,7 +272,8 @@ export function createRuntimeSettingsStore(db: Database, options: RuntimeSetting
       pm_auto_dispatch: data.pm_auto_dispatch === undefined ? undefined : toBoolean(data.pm_auto_dispatch),
       goal_check_sandbox: data.goal_check_sandbox === undefined ? undefined : toBoolean(data.goal_check_sandbox),
       copilot_team: data.copilot_team,
-      copilot_dispatch_review: data.copilot_dispatch_review === undefined ? undefined : toBoolean(data.copilot_dispatch_review)
+      copilot_dispatch_review: data.copilot_dispatch_review === undefined ? undefined : toBoolean(data.copilot_dispatch_review),
+      fleet_deferred_approvals: data.fleet_deferred_approvals === undefined ? undefined : toBoolean(data.fleet_deferred_approvals)
     };
 
     const now = Date.now();

@@ -100,7 +100,9 @@ export interface AgentPendingAction {
   toolCallId?: string;
   inputJson: string;
   inputDigest: string;
-  status: "pending" | "approved" | "rejected" | "expired";
+  /** `deferred*`: fleet deferred approvals (services/fleet/fleet-approvals.ts); classic readers only act on `pending`. */
+  status: "pending" | "approved" | "rejected" | "expired"
+    | "deferred" | "deferred_approved" | "deferred_rejected" | "deferred_consumed" | "deferred_expired";
   createdAt: Date;
   decidedAt?: Date;
   updatedAt: Date;
