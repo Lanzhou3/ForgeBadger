@@ -20,6 +20,7 @@ import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js
 import type { AgentLlmClient } from "../src/services/agent/orchestrator-types.js";
 import { publishCompletion } from "../src/services/agent/llm-response.js";
 import { CopilotFollowups } from "../src/services/agent/followups.js";
+import { attachRunSources } from "../src/services/agent/conversation-log.js";
 import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
 import { computeToolSurface } from "../src/services/agent/tool-surface.js";
 import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";
@@ -279,5 +280,25 @@ describe("reactive tool surface", () => {
     for (const input of [{ source: "scheduled" as const }, { source: "user" as const, mode: "plan" as const }, { source: "user" as const, goalId: "g" },
       { source: "user" as const, executionMode: "research" as const }, { source: "user" as const, goalId: "f", fleet: true }])
       assert.equal(visible(input).has("set_followup"), false, JSON.stringify(input));
+  });
+});
+
+describe("message run sources", () => {
+  it("marks the wake-up turn of a reactive run, never the owner's own messages", async () => {
+    const f = fixture();
+    try {
+      const owner = f.stack.orchestrator.enqueue({ userId: f.user.id, conversationId: f.conversationId, userText: "owner words" });
+      await f.stack.orchestrator.executeRun(f.user.id, owner);
+      due(f, "look again");
+      await f.cycle();
+
+      const messages = attachRunSources(f.db, f.user.id, f.conversationId, f.stack.log.listMessages(f.conversationId));
+      const users = messages.filter(message => message.role === "user");
+      assert.deepEqual(users.map(message => [message.content === "owner words", message.runSource ?? null]),
+        [[true, null], [false, "reactive"]]);
+      assert.ok(messages.filter(message => message.role === "assistant").every(message => message.runSource === undefined));
+      const stranger = new UserRepository(f.db).create("stranger-sources@test.dev", "hash");
+      assert.ok(attachRunSources(f.db, stranger.id, f.conversationId, f.stack.log.listMessages(f.conversationId)).every(message => !message.runSource));
+    } finally { f.db.close(); }
   });
 });

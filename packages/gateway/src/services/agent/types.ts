@@ -44,6 +44,11 @@ export interface AgentMessage {
   /** Durable execution identity, when this row belongs to a runtime step. */
   runId?: string;
   stepId?: string;
+  /**
+   * Set (API projection only, never stored) on a user-role row written by a
+   * non-owner run: the system wake-up of a reactive run or an automation prompt.
+   */
+  runSource?: "reactive" | "scheduled";
   sequence: number;
   createdAt: Date;
 }

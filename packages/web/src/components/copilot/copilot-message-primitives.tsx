@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, Bot, Brain, Check, ChevronDown, ChevronRight, Copy, Pencil } from "lucide-react";
+import { AlertTriangle, BellRing, Bot, Brain, CalendarClock, Check, ChevronDown, ChevronRight, Copy, Pencil } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -83,6 +83,8 @@ export function MessageRow({
     );
   }
 
+  if (isUser && message.runSource) return <SystemEventRow message={message} />;
+
   if (isUser && isEditing) {
     return (
       <div className="flex flex-col items-end gap-1">
@@ -149,6 +151,40 @@ export function MessageRow({
   }
 
   return <AssistantBody content={message.content} createdAt={message.createdAt} showAvatar={showAvatar} />;
+}
+
+/**
+ * The user-role turn of a non-owner run (a reactive wake-up or a scheduled
+ * automation prompt): a muted, collapsed system strip instead of an owner
+ * bubble, with no edit affordance.
+ */
+function SystemEventRow({ message }: { message: CopilotMessage }) {
+  const { t, language } = useLanguage();
+  const [open, setOpen] = useState(false);
+  const Icon = message.runSource === "scheduled" ? CalendarClock : BellRing;
+  const label = message.runSource === "scheduled" ? t("copilot.systemEventScheduled") : t("copilot.systemEventReactive");
+  const time = formatMessageTime(message.createdAt, language);
+  return (
+    <div className="forgebadger-animate-in" data-testid="copilot-system-event">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`${label} · ${t("copilot.systemEventDetails")}`}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/40"
+      >
+        <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {time ? <time dateTime={message.createdAt} className="text-[10px] text-muted-foreground/70">{time}</time> : null}
+        {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />}
+      </button>
+      {open && (
+        <div className="mt-1 whitespace-pre-wrap rounded-md border border-border/70 bg-muted/10 px-2.5 py-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {message.content}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Small brand-tinted bot marker that opens an assistant turn. */

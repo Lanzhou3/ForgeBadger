@@ -393,3 +393,19 @@ function toPendingAction(row: PendingActionRow): AgentPendingAction {
     updatedAt: new Date(row.updated_at)
   };
 }
+
+/**
+ * Mark user-role rows that a non-owner run wrote (reactive wake-ups,
+ * scheduled automation prompts), so clients do not show them as the owner's
+ * own words. One tenant-scoped query per conversation.
+ */
+export function attachRunSources(db: Database, userId: string, conversationId: string, messages: AgentMessage[]): AgentMessage[] {
+  if (!messages.some(message => message.role === "user" && message.runId)) return messages;
+  const sources = new Map((db.prepare("SELECT id, source FROM copilot_runs WHERE user_id=? AND conversation_id=? AND source IN ('reactive','scheduled')")
+    .all(userId, conversationId) as Array<{ id: string; source: "reactive" | "scheduled" }>).map(row => [row.id, row.source]));
+  if (!sources.size) return messages;
+  return messages.map(message => {
+    const source = message.role === "user" && message.runId ? sources.get(message.runId) : undefined;
+    return source ? { ...message, runSource: source } : message;
+  });
+}

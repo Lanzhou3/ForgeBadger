@@ -28,6 +28,7 @@ import { authenticate } from "../auth/middleware.js";
 import { buildAgentStack, type AgentStackDeps } from "../services/agent/agent-stack.js";
 import { createPlatformTools } from "../services/agent/tools/index.js";
 import { CopilotRunLedger } from "../services/agent/run-ledger.js";
+import { attachRunSources } from "../services/agent/conversation-log.js";
 import { MAX_STANDING_INSTRUCTION_CHARS, MAX_STANDING_INSTRUCTIONS } from "../services/agent/memory.js";
 import { listRunTrace } from "../services/agent/run-trace.js";
 import { AgentError } from "../services/agent/types.js";
@@ -167,7 +168,8 @@ export function createCopilotRoutes(deps: CopilotRouteDeps): Router {
     const { log } = buildAgentStack(deps, userId(req));
     const conversation = log.getConversation(id);
     if (!conversation) return notFound(res);
-    res.json(ok({ messages: attachModeProposals(deps.db, userId(req), id, attachPlanProposals(deps.db, userId(req), id, log.listMessages(id))) }));
+    res.json(ok({ messages: attachRunSources(deps.db, userId(req), id,
+      attachModeProposals(deps.db, userId(req), id, attachPlanProposals(deps.db, userId(req), id, log.listMessages(id)))) }));
   });
 
   router.post("/conversations/:id/plans/:stepId/confirm", (req, res) => {

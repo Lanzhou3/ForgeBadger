@@ -41,6 +41,8 @@ export interface CopilotMessage {
   toolCallId?: string;
   runId?: string;
   stepId?: string;
+  /** A user-role row written by a non-owner run (system wake-up or automation prompt), not the owner's words. */
+  runSource?: "reactive" | "scheduled";
   planProposal?: {
     projectId: string | null;
     confirmation?: CopilotPlanConfirmation;

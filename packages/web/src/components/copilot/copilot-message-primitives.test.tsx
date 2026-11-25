@@ -100,3 +100,26 @@ describe("thinking strip", () => {
     expect(screen.queryByText("推理内容")).toBeNull();
   });
 });
+
+describe("system wake-up turns", () => {
+  it("renders a reactive wake-up as a collapsed system strip without an edit control", () => {
+    const wake: CopilotMessage = { ...userText, id: "wake", content: "[System wake-up — not a new instruction from the owner]\n- Follow-up due", runSource: "reactive" };
+    render(<LanguageProvider><MessageRow message={wake} pairedResult={null} suppressRender={false} canEdit onBeginEdit={() => undefined} /></LanguageProvider>);
+    const toggle = screen.getByRole("button", { name: "后台事件唤醒了 Copilot · 唤醒内容" });
+    expect(screen.queryByText(/Follow-up due/)).toBeNull();
+    expect(screen.queryByLabelText("编辑消息（删除该消息及之后所有内容并重新运行）")).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText(/Follow-up due/)).toBeTruthy();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("labels a scheduled automation prompt and keeps owner messages as bubbles", () => {
+    render(<LanguageProvider>
+      <MessageRow message={{ ...userText, id: "auto", content: "检查 CI", runSource: "scheduled" }} pairedResult={null} suppressRender={false} />
+      <MessageRow message={userText} pairedResult={null} suppressRender={false} />
+    </LanguageProvider>);
+    expect(screen.getByRole("button", { name: "定时自动化触发 · 唤醒内容" })).toBeTruthy();
+    expect(screen.getAllByTestId("copilot-system-event")).toHaveLength(1);
+    expect(screen.getByText("你好")).toBeTruthy();
+  });
+});
