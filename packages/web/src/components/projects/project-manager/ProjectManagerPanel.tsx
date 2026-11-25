@@ -50,7 +50,10 @@ import { ProjectManagerWorkItemDetailSheet } from "./WorkItemDetailSheet";
 import { QuickStartSessionDialog } from "./QuickStartSessionDialog";
 import { ProjectGoalEditor } from "./ProjectGoalEditor";
 import { EmptyState } from "./shared";
+import { StageManagerDialog, useSeedStageTemplate } from "./StageManagerDialog";
+import { StageStrip } from "./StageStrip";
 import {
+  BACKLOG_STAGE_FILTER,
   LEDGER_PAGE_SIZE,
   PROJECT_MANAGER_STATUS_TRANSITIONS,
   WORK_ITEM_LIMIT,
@@ -77,6 +80,11 @@ interface ProjectManagerPanelProps {
   embedded?: boolean;
   onNavigateToSession?: (href: string) => void;
   onOpenFile?: (path: string) => void;
+}
+
+function matchesStageFilter(item: ProjectManagerWorkItem, stageFilter: string | null) {
+  if (stageFilter === null) return true;
+  return stageFilter === BACKLOG_STAGE_FILTER ? !item.stageId : item.stageId === stageFilter;
 }
 
 export function ProjectManagerPanel(props: ProjectManagerPanelProps) {
@@ -114,6 +122,8 @@ function ProjectManagerPanelContent({
   const [taskPacketStartError, setTaskPacketStartError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [hasConflict, setHasConflict] = useState(false);
+  const [stageFilter, setStageFilter] = useState<string | null>(null);
+  const [stageManagerOpen, setStageManagerOpen] = useState(false);
   const appliedRequestedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -204,6 +214,12 @@ function ProjectManagerPanelContent({
     }
   }, [requestedWorkItemId, workItems]);
 
+  // A deleted stage silently drops back to "all" instead of showing an empty list.
+  const activeStageFilter =
+    stageFilter === BACKLOG_STAGE_FILTER || stages.some((stage) => stage.id === stageFilter)
+      ? stageFilter
+      : null;
+
   const stageNameById = useMemo(
     () => new Map(stages.map((stage) => [stage.id, stage.name])),
     [stages],
@@ -258,6 +274,8 @@ function ProjectManagerPanelContent({
         : []),
     ]);
   }
+
+  const seedStagesMutation = useSeedStageTemplate(projectId, t);
 
   const createMutation = useMutation({
     mutationFn: (title: string) => createProjectManagerWorkItem(projectId, { title }),
@@ -392,6 +410,7 @@ function ProjectManagerPanelContent({
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredItems = useMemo(() => {
     return workItems.filter((item) => {
+      if (!matchesStageFilter(item, activeStageFilter)) return false;
       if (statusFilter === "active" && (item.status === "done" || item.status === "cancelled")) {
         return false;
       }
@@ -405,19 +424,20 @@ function ProjectManagerPanelContent({
       }
       return true;
     });
-  }, [normalizedQuery, statusFilter, workItems]);
+  }, [activeStageFilter, normalizedQuery, statusFilter, workItems]);
 
   const completedItems = useMemo(
     () =>
       workItems.filter((item) => {
         if (item.status !== "done" && item.status !== "cancelled") return false;
+        if (!matchesStageFilter(item, activeStageFilter)) return false;
         if (!normalizedQuery) return true;
         return (
           item.title.toLowerCase().includes(normalizedQuery) ||
           (item.description?.toLowerCase().includes(normalizedQuery) ?? false)
         );
       }),
-    [normalizedQuery, workItems],
+    [activeStageFilter, normalizedQuery, workItems],
   );
 
   const grouped = useMemo(() => {
@@ -783,6 +803,18 @@ function ProjectManagerPanelContent({
             </div>
           </div>
 
+          <StageStrip
+            stages={stages}
+            workItems={workItems}
+            stageFilter={activeStageFilter}
+            onStageFilterChange={setStageFilter}
+            canManage={canManage === true}
+            onManage={() => setStageManagerOpen(true)}
+            onSeed={() => seedStagesMutation.mutate()}
+            seedPending={seedStagesMutation.isPending}
+            t={t}
+          />
+
           {/* Status-Grouped Supervision List */}
           {workItems.length === 0 ? (
             <Card>
@@ -903,6 +935,16 @@ function ProjectManagerPanelContent({
           quickStartItem ? (taskPacketByWorkItemId.get(quickStartItem.id) ?? null) : null
         }
       />
+
+      {canManage === true && (
+        <StageManagerDialog
+          open={stageManagerOpen}
+          onOpenChange={setStageManagerOpen}
+          projectId={projectId}
+          stages={stages}
+          t={t}
+        />
+      )}
 
       <ConfirmDialog
         open={deletingItem !== null}

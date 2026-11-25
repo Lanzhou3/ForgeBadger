@@ -24,6 +24,11 @@ const {
   updateProjectManagerWorkItemStatusMock,
   listGoalsMock,
   getGoalMock,
+  createProjectManagerStageMock,
+  updateProjectManagerStageMock,
+  reorderProjectManagerStagesMock,
+  deleteProjectManagerStageMock,
+  seedProjectManagerStageTemplateMock,
 } = vi.hoisted(() => ({
   getProjectManagerGoalMock: vi.fn(),
   updateProjectManagerGoalMock: vi.fn(),
@@ -42,6 +47,11 @@ const {
   updateProjectManagerWorkItemStatusMock: vi.fn(),
   listGoalsMock: vi.fn(),
   getGoalMock: vi.fn(),
+  createProjectManagerStageMock: vi.fn(),
+  updateProjectManagerStageMock: vi.fn(),
+  reorderProjectManagerStagesMock: vi.fn(),
+  deleteProjectManagerStageMock: vi.fn(),
+  seedProjectManagerStageTemplateMock: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -63,6 +73,11 @@ vi.mock("@/lib/api", async (importOriginal) => {
     createProjectManagerWorkItem: createProjectManagerWorkItemMock,
     updateProjectManagerWorkItem: updateProjectManagerWorkItemMock,
     updateProjectManagerWorkItemStatus: updateProjectManagerWorkItemStatusMock,
+    createProjectManagerStage: createProjectManagerStageMock,
+    updateProjectManagerStage: updateProjectManagerStageMock,
+    reorderProjectManagerStages: reorderProjectManagerStagesMock,
+    deleteProjectManagerStage: deleteProjectManagerStageMock,
+    seedProjectManagerStageTemplate: seedProjectManagerStageTemplateMock,
   };
 });
 
@@ -530,4 +545,147 @@ describe("ProjectManagerPanel Copilot-first supervision view", () => {
       ),
     ).toBeTruthy();
   });
+});
+
+describe("ProjectManagerPanel manual fallback controls", () => {
+  const twoStages = [
+    stages[0]!,
+    { ...stages[0]!, id: "stage-2", name: "测试验证", position: 1 },
+  ];
+  const extraItem = {
+    ...workItems[1]!,
+    id: "item-4",
+    revision: 5,
+    title: "补充接口文档",
+  };
+
+  function renderWith(authority: { canEdit: boolean; canManage: boolean; legacySessions: boolean }) {
+    return render(
+      <LanguageProvider>
+        <QueryClientProvider client={createQueryClient()}>
+          <ProjectManagerPanel projectId="project-1" enabled authority={authority} />
+        </QueryClientProvider>
+      </LanguageProvider>,
+    );
+  }
+
+  async function openItem(title: string, testId: string) {
+    const row = await screen.findByTestId(testId);
+    fireEvent.click(within(row).getByRole("button", { name: title }));
+    return screen.findByRole("dialog", { name: title });
+  }
+
+  beforeEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    vi.clearAllMocks();
+    getProjectManagerGoalMock.mockResolvedValue({ goal: null });
+    discoverAdaptersMock.mockResolvedValue({ adapters });
+    listProjectManagerWorkItemsMock.mockResolvedValue({ workItems: [...workItems, extraItem] });
+    listProjectManagerTaskPacketsMock.mockResolvedValue({ taskPackets });
+    listProjectManagerStagesMock.mockResolvedValue({ stages: twoStages });
+    listProjectManagerWorkItemLinksMock.mockResolvedValue({ links });
+    listProjectManagerLedgerMock.mockResolvedValue({ events: [] });
+    getProjectManagerTaskPacketMock.mockResolvedValue({ taskPacket: taskPackets[1] });
+    listSessionsMock.mockResolvedValue({ sessions: [] });
+    listGoalsMock.mockResolvedValue({ goals: [] });
+    getGoalMock.mockResolvedValue({ goal: null, tasks: [] });
+    createProjectManagerStageMock.mockResolvedValue({ stage: { ...stages[0]!, id: "stage-3", name: "QA" } });
+    updateProjectManagerStageMock.mockResolvedValue({ stage: stages[0] });
+    reorderProjectManagerStagesMock.mockResolvedValue({ stages: twoStages });
+    deleteProjectManagerStageMock.mockResolvedValue({ stage: stages[0] });
+    seedProjectManagerStageTemplateMock.mockResolvedValue({ stages: twoStages });
+    updateProjectManagerWorkItemMock.mockResolvedValue({ workItem: { ...workItems[1]!, revision: 2 } });
+  });
+
+  it("filters the task list by stage and by backlog", async () => {
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    const strip = await screen.findByTestId("project-manager-stage-strip");
+    await screen.findByTestId("project-manager-item-item-2");
+
+    fireEvent.click(within(strip).getByRole("button", { name: /编码实现/ }));
+    expect(screen.getByTestId("project-manager-item-item-1")).toBeTruthy();
+    expect(screen.queryByTestId("project-manager-item-item-2")).toBeNull();
+
+    fireEvent.click(within(strip).getByRole("button", { name: /待办池/ }));
+    expect(screen.queryByTestId("project-manager-item-item-1")).toBeNull();
+    expect(screen.getByTestId("project-manager-item-item-2")).toBeTruthy();
+  });
+
+  it("creates, renames, archives, reorders and deletes stages, deleting only after confirmation", async () => {
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    fireEvent.click(await screen.findByRole("button", { name: "管理阶段" }));
+    const dialog = await screen.findByTestId("project-manager-stage-manager");
+    const first = within(dialog).getByTestId("project-manager-stage-stage-1");
+    const second = within(dialog).getByTestId("project-manager-stage-stage-2");
+
+    expect((within(first).getByRole("button", { name: "上移" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(second).getByRole("button", { name: "下移" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(first).getByRole("button", { name: "下移" }));
+    await waitFor(() =>
+      expect(reorderProjectManagerStagesMock).toHaveBeenCalledWith("project-1", ["stage-2", "stage-1"]),
+    );
+
+    const secondName = within(second).getByRole("textbox", { name: "阶段名称" });
+    fireEvent.change(secondName, { target: { value: "   " } });
+    fireEvent.blur(secondName);
+    expect(await within(dialog).findByRole("alert")).toHaveProperty("textContent", "阶段名称不能为空");
+    expect(updateProjectManagerStageMock).not.toHaveBeenCalled();
+
+    fireEvent.change(secondName, { target: { value: " 测试与验证 " } });
+    fireEvent.blur(secondName);
+    await waitFor(() =>
+      expect(updateProjectManagerStageMock).toHaveBeenCalledWith("project-1", "stage-2", { name: "测试与验证" }),
+    );
+
+    fireEvent.change(within(first).getByRole("combobox", { name: "阶段状态" }), {
+      target: { value: "archived" },
+    });
+    await waitFor(() =>
+      expect(updateProjectManagerStageMock).toHaveBeenCalledWith("project-1", "stage-1", { status: "archived" }),
+    );
+
+    fireEvent.change(within(dialog).getByPlaceholderText("阶段名称"), { target: { value: "QA" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "新建阶段" }));
+    await waitFor(() => expect(createProjectManagerStageMock).toHaveBeenCalledWith("project-1", { name: "QA" }));
+
+    fireEvent.click(within(first).getByRole("button", { name: "删除阶段: 编码实现" }));
+    const confirmation = await screen.findByRole("dialog", { name: "删除阶段" });
+    expect(deleteProjectManagerStageMock).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(deleteProjectManagerStageMock).toHaveBeenCalledWith("project-1", "stage-1"));
+  });
+
+  it("seeds the SDLC template on an empty project and hides stage writes without the manage capability", async () => {
+    listProjectManagerStagesMock.mockResolvedValue({ stages: [] });
+    const { unmount } = renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    fireEvent.click(await screen.findByRole("button", { name: "使用 SDLC 模板" }));
+    await waitFor(() => expect(seedProjectManagerStageTemplateMock).toHaveBeenCalledWith("project-1"));
+    unmount();
+
+    renderWith({ canEdit: true, canManage: false, legacySessions: true });
+    await screen.findByTestId("project-manager-item-item-2");
+    expect(screen.queryByTestId("project-manager-stage-strip")).toBeNull();
+
+    listProjectManagerStagesMock.mockResolvedValue({ stages: twoStages });
+    cleanup();
+    renderWith({ canEdit: true, canManage: false, legacySessions: true });
+    await screen.findByTestId("project-manager-stage-strip");
+    expect(screen.queryByRole("button", { name: "管理阶段" })).toBeNull();
+  });
+
+  it("moves a task to another stage from the detail sheet with its revision", async () => {
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    const sheet = await openItem("整理需求", "project-manager-item-item-2");
+    fireEvent.change(within(sheet).getByRole("combobox", { name: "所属阶段" }), {
+      target: { value: "stage-2" },
+    });
+    await waitFor(() =>
+      expect(updateProjectManagerWorkItemMock).toHaveBeenCalledWith("project-1", "item-2", {
+        stageId: "stage-2",
+        expectedRevision: 1,
+      }),
+    );
+  });
+
 });

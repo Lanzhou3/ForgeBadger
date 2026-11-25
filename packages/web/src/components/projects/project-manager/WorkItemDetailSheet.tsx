@@ -51,7 +51,7 @@ import {
   statusLabel,
   workItemTraceMarkers,
 } from "./utils";
-import { LedgerDatum } from "./shared";
+import { LedgerDatum, NativeSelect } from "./shared";
 
 interface ProjectManagerWorkItemDetailSheetProps {
   goalLink?: { goalId: string; goalTitle: string; taskStatus: string } | null;
@@ -114,6 +114,7 @@ export function ProjectManagerWorkItemDetailSheet({
   const { canEdit, legacySessions, collaboration, actorId } = useTaskAuthority();
   const queryClient = useQueryClient();
 
+  const [stageError, setStageError] = useState<string | null>(null);
   const [doneConfirmOpen, setDoneConfirmOpen] = useState(false);
   const [doneReason, setDoneReason] = useState("");
   const [assigneeDraft, setAssigneeDraft] = useState<{
@@ -127,6 +128,7 @@ export function ProjectManagerWorkItemDetailSheet({
     setDoneConfirmOpen(false);
     setDoneReason("");
     setAssignmentError(null);
+    setStageError(null);
     if (item) {
       setAssigneeDraft({
         assigneeId: item.assigneeId ?? null,
@@ -165,6 +167,29 @@ export function ProjectManagerWorkItemDetailSheet({
     onError: (error) => {
       setAssignmentError(
         projectManagerMutationMessage(error, t("projects.projectManagerUpdateWorkItemError"), t),
+      );
+    },
+  });
+
+  const stageMutation = useMutation({
+    mutationFn: (stageId: string | null) => {
+      if (!item) throw new Error("Missing work item");
+      return updateProjectManagerWorkItem(projectId, item.id, {
+        stageId,
+        ...(typeof item.revision === "number" ? { expectedRevision: item.revision } : {}),
+      });
+    },
+    onSuccess: async (res) => {
+      setStageError(null);
+      // The stage move bumps the task revision; keep pending assignment drafts current.
+      if (typeof res.workItem.revision === "number") {
+        setAssigneeDraft((prev) => ({ ...prev, capturedRevision: res.workItem.revision }));
+      }
+      await queryClient.invalidateQueries({ queryKey: ["project-manager", projectId] });
+    },
+    onError: (error) => {
+      setStageError(
+        projectManagerMutationMessage(error, t("projects.projectManagerStageMutationError"), t),
       );
     },
   });
@@ -348,6 +373,26 @@ export function ProjectManagerWorkItemDetailSheet({
                 </form>
               )}
             </div>
+
+            {canEdit && stages.length > 0 && (
+              <DetailSection label={t("projects.projectManagerStageAssign")}>
+                <NativeSelect
+                  aria-label={t("projects.projectManagerStageAssign")}
+                  className="w-full sm:w-64"
+                  value={item.stageId ?? ""}
+                  disabled={stageMutation.isPending}
+                  onChange={(event) => stageMutation.mutate(event.target.value || null)}
+                >
+                  <option value="">{t("projects.projectManagerStageBacklog")}</option>
+                  {stages.map((stage) => (
+                    <option key={stage.id} value={stage.id}>
+                      {stage.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+                {stageError && <p className="text-xs text-destructive">{stageError}</p>}
+              </DetailSection>
+            )}
 
             {/* Description & Acceptance Criteria (read-only) */}
             {item.description && (

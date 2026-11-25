@@ -159,6 +159,22 @@ const KNOWN_PM_ERROR_TRANSLATIONS: Array<{ match: (msg: string) => boolean; key:
     match: (msg) => msg.includes("Runtime CLI selection is required"),
     key: "projects.projectManagerTaskPacketNoCliAvailable",
   },
+  {
+    match: (msg) => msg.startsWith("Stage template already seeded"),
+    key: "projects.pmErrorStageAlreadySeeded",
+  },
+  {
+    match: (msg) => msg === "Stage order must list exactly the project's stages",
+    key: "projects.pmErrorStageOrderStale",
+  },
+  {
+    match: (msg) => msg === "DELIVERY_OPERATION_IN_PROGRESS",
+    key: "projects.pmErrorDeliveryInProgress",
+  },
+  {
+    match: (msg) => msg === "PROJECT_CAPABILITY_DENIED",
+    key: "projects.pmErrorCapabilityDenied",
+  },
 ];
 
 export function projectManagerMutationMessage(

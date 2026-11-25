@@ -1,4 +1,28 @@
-import type { LucideIcon } from "lucide-react";
+import type { SelectHTMLAttributes } from "react";
+import { ChevronDown, type LucideIcon } from "lucide-react";
+
+import { cn } from "@/lib/utils";
+
+/**
+ * Compact native select with the same control tokens and chevron as the
+ * session launch dialog's shell picker. `className` sizes the wrapper.
+ */
+export function NativeSelect({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <div className={cn("relative min-w-0", className)}>
+      <select
+        {...props}
+        className="h-8 w-full appearance-none truncate rounded-md border border-input bg-control pl-2.5 pr-7 text-xs text-foreground shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-control dark:hover:bg-control-hover"
+      >
+        {children}
+      </select>
+      <ChevronDown
+        className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground opacity-70"
+        aria-hidden="true"
+      />
+    </div>
+  );
+}
 
 export function LedgerDatum({ label, value }: { label: string; value: number | string }) {
   return (

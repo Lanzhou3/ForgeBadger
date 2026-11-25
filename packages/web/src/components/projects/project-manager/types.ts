@@ -33,3 +33,6 @@ export interface TraceMarker {
   labelKey: TranslationKey;
   value: string | number;
 }
+
+/** Stage filter value for items without a stage. */
+export const BACKLOG_STAGE_FILTER = "__backlog__";
