@@ -51,6 +51,7 @@ import {
   statusLabel,
   workItemTraceMarkers,
 } from "./utils";
+import { DependencyEditor } from "./DependencyEditor";
 import { LedgerDatum, NativeSelect } from "./shared";
 
 interface ProjectManagerWorkItemDetailSheetProps {
@@ -111,7 +112,7 @@ export function ProjectManagerWorkItemDetailSheet({
   taskPacketStartError,
   workItems,
 }: ProjectManagerWorkItemDetailSheetProps) {
-  const { canEdit, legacySessions, collaboration, actorId } = useTaskAuthority();
+  const { canEdit, canManage, legacySessions, collaboration, actorId } = useTaskAuthority();
   const queryClient = useQueryClient();
 
   const [stageError, setStageError] = useState<string | null>(null);
@@ -415,51 +416,16 @@ export function ProjectManagerWorkItemDetailSheet({
               </DetailSection>
             )}
 
-            {/* Read-only Dependencies (maintained by Copilot) */}
-            {(blockers.length > 0 || blocking.length > 0) && (
+            {(canManage === true || blockers.length > 0 || blocking.length > 0) && (
               <DetailSection label={t("projects.projectManagerDependencies")}>
-                <div className="space-y-2 text-xs">
-                  {blockers.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-muted-foreground">
-                        {t("projects.projectManagerDependencyBlockedBy")}:
-                      </span>
-                      {blockers.map((blocker) => (
-                        <button
-                          key={blocker.id}
-                          type="button"
-                          onClick={() => onSelectWorkItem?.(blocker.id)}
-                          className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 hover:border-primary/40"
-                        >
-                          <span className="max-w-[200px] truncate">{blocker.title}</span>
-                          <span className="text-[10px] text-muted-foreground">
-                            ({statusLabel(blocker.status, t)})
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {blocking.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-muted-foreground">
-                        {t("projects.projectManagerDependencyBlocking")}:
-                      </span>
-                      {blocking.map((target) => (
-                        <button
-                          key={target.id}
-                          type="button"
-                          onClick={() => onSelectWorkItem?.(target.id)}
-                          className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 hover:border-primary/40"
-                        >
-                          <span className="max-w-[200px] truncate">{target.title}</span>
-                          <span className="text-[10px] text-muted-foreground">
-                            ({statusLabel(target.status, t)})
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <DependencyEditor
+                  item={item}
+                  links={links}
+                  workItems={workItems}
+                  projectId={projectId}
+                  onSelectWorkItem={onSelectWorkItem}
+                  t={t}
+                />
               </DetailSection>
             )}
 

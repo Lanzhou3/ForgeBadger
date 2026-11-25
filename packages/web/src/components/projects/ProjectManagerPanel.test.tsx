@@ -29,6 +29,8 @@ const {
   reorderProjectManagerStagesMock,
   deleteProjectManagerStageMock,
   seedProjectManagerStageTemplateMock,
+  addProjectManagerWorkItemDependencyMock,
+  removeProjectManagerWorkItemDependencyMock,
 } = vi.hoisted(() => ({
   getProjectManagerGoalMock: vi.fn(),
   updateProjectManagerGoalMock: vi.fn(),
@@ -52,6 +54,8 @@ const {
   reorderProjectManagerStagesMock: vi.fn(),
   deleteProjectManagerStageMock: vi.fn(),
   seedProjectManagerStageTemplateMock: vi.fn(),
+  addProjectManagerWorkItemDependencyMock: vi.fn(),
+  removeProjectManagerWorkItemDependencyMock: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -78,6 +82,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
     reorderProjectManagerStages: reorderProjectManagerStagesMock,
     deleteProjectManagerStage: deleteProjectManagerStageMock,
     seedProjectManagerStageTemplate: seedProjectManagerStageTemplateMock,
+    addProjectManagerWorkItemDependency: addProjectManagerWorkItemDependencyMock,
+    removeProjectManagerWorkItemDependency: removeProjectManagerWorkItemDependencyMock,
   };
 });
 
@@ -595,6 +601,8 @@ describe("ProjectManagerPanel manual fallback controls", () => {
     reorderProjectManagerStagesMock.mockResolvedValue({ stages: twoStages });
     deleteProjectManagerStageMock.mockResolvedValue({ stage: stages[0] });
     seedProjectManagerStageTemplateMock.mockResolvedValue({ stages: twoStages });
+    addProjectManagerWorkItemDependencyMock.mockResolvedValue({ link: links[0] });
+    removeProjectManagerWorkItemDependencyMock.mockResolvedValue({});
     updateProjectManagerWorkItemMock.mockResolvedValue({ workItem: { ...workItems[1]!, revision: 2 } });
   });
 
@@ -686,6 +694,44 @@ describe("ProjectManagerPanel manual fallback controls", () => {
         expectedRevision: 1,
       }),
     );
+  });
+
+  it("adds and removes blockers with the item revision and only offers cycle-free candidates", async () => {
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    const sheet = await openItem("实现登录", "project-manager-item-item-1");
+
+    // item-2 already blocks item-1, item-3 is done: only item-4 is offered.
+    const picker = within(sheet).getByRole("combobox", { name: "添加前置阻塞" });
+    const options = within(picker).getAllByRole("option").map((option) => option.getAttribute("value"));
+    expect(options).toEqual(["", "item-4"]);
+    fireEvent.change(picker, { target: { value: "item-4" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "添加前置阻塞" }));
+    await waitFor(() =>
+      expect(addProjectManagerWorkItemDependencyMock).toHaveBeenCalledWith("project-1", "item-1", "item-4", 3),
+    );
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "移除阻塞：整理需求" }));
+    await waitFor(() =>
+      expect(removeProjectManagerWorkItemDependencyMock).toHaveBeenCalledWith("project-1", "item-1", "item-2", 3),
+    );
+  });
+
+  it("never offers a blocker that would close a cycle and keeps dependencies read-only without manage", async () => {
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    // item-2 blocks item-1, so item-1 must not become a blocker of item-2.
+    const sheet = await openItem("整理需求", "project-manager-item-item-2");
+    const picker = within(sheet).getByRole("combobox", { name: "添加前置阻塞" });
+    expect(within(picker).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([
+      "",
+      "item-4",
+    ]);
+    cleanup();
+
+    renderWith({ canEdit: true, canManage: false, legacySessions: true });
+    const readOnlySheet = await openItem("实现登录", "project-manager-item-item-1");
+    expect(within(readOnlySheet).getByTestId("project-manager-dependencies").textContent).toContain("整理需求");
+    expect(within(readOnlySheet).queryByRole("combobox", { name: "添加前置阻塞" })).toBeNull();
+    expect(within(readOnlySheet).queryByRole("button", { name: "移除阻塞：整理需求" })).toBeNull();
   });
 
 });

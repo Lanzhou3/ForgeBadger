@@ -4,6 +4,7 @@ import {
   type ProjectManagerLedgerEvent,
   type ProjectManagerLedgerTrace,
   type ProjectManagerWorkItem,
+  type ProjectManagerWorkItemLink,
   type ProjectManagerWorkItemStatus,
 } from "@/lib/api";
 import type { TranslationKey } from "@/lib/i18n";
@@ -160,6 +161,18 @@ const KNOWN_PM_ERROR_TRANSLATIONS: Array<{ match: (msg: string) => boolean; key:
     key: "projects.projectManagerTaskPacketNoCliAvailable",
   },
   {
+    match: (msg) => msg === "Dependency would create a cycle",
+    key: "projects.pmErrorDependencyCycle",
+  },
+  {
+    match: (msg) => msg === "Dependency already exists",
+    key: "projects.pmErrorDependencyExists",
+  },
+  {
+    match: (msg) => msg === "A work item cannot depend on itself",
+    key: "projects.pmErrorDependencySelf",
+  },
+  {
     match: (msg) => msg.startsWith("Stage template already seeded"),
     key: "projects.pmErrorStageAlreadySeeded",
   },
@@ -279,4 +292,35 @@ export function formatTimestamp(value: number) {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
+}
+
+/**
+ * Work items that may become a blocker of `workItemId` without creating a
+ * self-link, a duplicate or a cycle. Finished items are left out because they
+ * no longer gate anything. The Gateway remains the authority on cycles.
+ */
+export function dependencyCandidates(
+  workItemId: string,
+  workItems: ProjectManagerWorkItem[],
+  links: ProjectManagerWorkItemLink[],
+): ProjectManagerWorkItem[] {
+  const excluded = new Set<string>([workItemId]);
+  for (const link of links) {
+    if (link.blockedWorkItemId === workItemId) excluded.add(link.blockerWorkItemId);
+  }
+  // Everything `workItemId` blocks, directly or transitively, would close a cycle.
+  const queue = [workItemId];
+  const seen = new Set<string>(queue);
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const link of links) {
+      if (link.blockerWorkItemId !== current || seen.has(link.blockedWorkItemId)) continue;
+      seen.add(link.blockedWorkItemId);
+      excluded.add(link.blockedWorkItemId);
+      queue.push(link.blockedWorkItemId);
+    }
+  }
+  return workItems.filter(
+    (item) => !excluded.has(item.id) && item.status !== "done" && item.status !== "cancelled",
+  );
 }
