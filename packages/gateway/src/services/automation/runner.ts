@@ -7,6 +7,10 @@
  * difference is the tool surface: operate tools are stripped, so an unattended
  * turn can never park on an approval that no one will answer.
  *
+ * A transient failure is retried with a backoff on the same slot row (up to
+ * MAX_AUTOMATION_ATTEMPTS); the scheduler's recovery pass settles attempts
+ * whose runner was lost, from rows alone.
+ *
  * Each automation owns one Copilot conversation (found through its latest
  * linked run), so two automations of one user never compete for the same
  * conversation. The model sees the previous delivered report instead of the
@@ -25,6 +29,7 @@ import { AutomationRepository } from "./automation-repository.js";
 import { classifyAutomationFailure } from "./failure-classifier.js";
 import { deliverAutomationResult, parseDeliveryPlan } from "./delivery.js";
 import { NO_UPDATE_MARKER, shouldNotifyReport } from "../agent/quiet-outcome.js";
+import { AgentError } from "../agent/types.js";
 
 export const AUTOMATION_CONVERSATION_TITLE = "Copilot 自动化";
 /** The reply marker for "nothing worth telling the owner this time". */
@@ -39,35 +44,65 @@ export function createReadOnlyRegistry() {
 
 interface PreviousReport { content: string; completedAt: Date | null }
 
-export async function runAutomationTurn(deps: AgentStackDeps, automation: Automation, run: AutomationRun): Promise<void> {
-  const repo = new AutomationRepository(deps.db, automation.userId, deps.masterKey);
-  repo.markRunRunning(run.id);
+/** Attempts per slot (the first run plus retries) before a transient failure is final. */
+export const MAX_AUTOMATION_ATTEMPTS = 3;
+/** Backoff before attempt n+1, indexed by the failed attempt (1-based). */
+const RETRY_DELAYS_MS = [60_000, 5 * 60_000];
+export const DEFAULT_AUTOMATION_LEASE_MS = 10 * 60_000;
+/** Configuration problems a retry cannot fix; everything else (provider/network/busy) is retried. */
+const PERMANENT_CATEGORIES = new Set(["no_model", "inactive", "blocked"]);
+const ACTIVE_COPILOT_STATES = new Set(["pending", "running", "awaiting_approval"]);
 
+/** One Copilot request key per attempt, so a retry never reuses a failed turn (the first keeps the original key). */
+export function attemptRequestKey(run: Pick<AutomationRun, "id" | "attemptCount">): string {
+  return run.attemptCount <= 1 ? `automation:${run.id}` : `automation:${run.id}:${run.attemptCount}`;
+}
+
+/** The Copilot run of this attempt, wherever its conversation is. */
+export function attemptCopilotRun(db: Database, userId: string, run: Pick<AutomationRun, "id" | "attemptCount">): { id: string; status: string; stop_reason: string | null; error: string | null } | undefined {
+  return db.prepare("SELECT id, status, stop_reason, error FROM copilot_runs WHERE user_id=? AND client_request_id=? ORDER BY created_at DESC LIMIT 1")
+    .get(userId, attemptRequestKey(run)) as { id: string; status: string; stop_reason: string | null; error: string | null } | undefined;
+}
+
+export function isActiveCopilotRun(status: string): boolean {
+  return ACTIVE_COPILOT_STATES.has(status);
+}
+
+export async function runAutomationTurn(deps: AgentStackDeps, automation: Automation, run: AutomationRun, leaseMs = DEFAULT_AUTOMATION_LEASE_MS): Promise<void> {
+  const repo = new AutomationRepository(deps.db, automation.userId, deps.masterKey);
+  repo.markRunRunning(run.id, leaseMs);
+  let failure: unknown;
   try {
     const stack = buildAgentStack(deps, automation.userId, { toolRegistry: createReadOnlyRegistry() });
     const conversationId = resolveAutomationConversation(stack.log, repo, automation);
+    await stack.orchestrator.runTurn({
+      userId: automation.userId,
+      conversationId,
+      userText: buildAutomationPrompt(automation, repo.previousReport(automation.id, run.id)),
+      source: "scheduled",
+      clientRequestId: attemptRequestKey(run)
+    });
+  } catch (error) {
+    failure = error;
+  }
+  settleAutomationAttempt(deps, automation, run, failure);
+}
+
+/**
+ * Settle one attempt from rows: deliver when its Copilot turn completed,
+ * otherwise retry a transient failure (pending + backoff) or fail. Shared by
+ * the live runner and the scheduler's recovery pass; the guarded repository
+ * updates make a second settle of the same attempt a no-op.
+ */
+export function settleAutomationAttempt(deps: AgentStackDeps, automation: Automation, run: AutomationRun, failure?: unknown, now = new Date()): void {
+  const repo = new AutomationRepository(deps.db, automation.userId, deps.masterKey);
+  const copilot = attemptCopilotRun(deps.db, automation.userId, run);
+  // Link even a failed turn, so the next run finds this automation's conversation.
+  if (copilot) repo.linkExecution(run.id, copilot.id);
+  if (copilot?.status === "completed") {
+    const content = lastAssistantText(new CopilotConversationLog(deps.db, automation.userId), copilot.id) ?? "";
     const previous = repo.previousReport(automation.id, run.id);
-    const clientRequestId = `automation:${run.id}`;
-
-    try {
-      await stack.orchestrator.runTurn({
-        userId: automation.userId,
-        conversationId,
-        userText: buildAutomationPrompt(automation, previous),
-        source: "scheduled",
-        clientRequestId
-      });
-    } finally {
-      // Link even a failed turn, so the next run finds this automation's conversation.
-      const copilotRunId = findCopilotRun(deps.db, automation.userId, conversationId, clientRequestId);
-      if (copilotRunId) repo.linkExecution(run.id, copilotRunId);
-    }
-
-    const copilotRunId = findCopilotRun(deps.db, automation.userId, conversationId, clientRequestId);
-    if (!copilotRunId || stack.log.getRun(copilotRunId)?.status !== "completed") throw new Error("COPILOT_AUTOMATION_NOT_COMPLETED");
-    const content = lastAssistantText(stack.log, copilotRunId) ?? "";
-    repo.completeRun(run.id, content);
-
+    if (!repo.completeRun(run.id, content, run.attemptCount)) return;
     const delivery = parseDeliveryPlan(automation.deliveryPlan);
     deliverAutomationResult(deps.db, automation.userId, {
       automationId: automation.id,
@@ -75,25 +110,21 @@ export async function runAutomationTurn(deps: AgentStackDeps, automation: Automa
       content,
       notify: delivery.notify && shouldNotifyReport(content, previous)
     });
-  } catch (error) {
-    const failure = classifyAutomationFailure(error);
-    repo.failRun(run.id, failure.code, failure.message);
+    return;
   }
+  const classified = classifyAutomationFailure(failure
+    ?? new AgentError(copilot?.stop_reason ?? "COPILOT_AUTOMATION_NOT_COMPLETED", copilot?.error ?? "Automation turn did not complete"));
+  const delay = RETRY_DELAYS_MS[run.attemptCount - 1];
+  if (!PERMANENT_CATEGORIES.has(classified.category) && run.attemptCount < MAX_AUTOMATION_ATTEMPTS && delay !== undefined
+      && repo.scheduleRetry(run.id, run.attemptCount, classified.code, classified.message, new Date(now.getTime() + delay))) return;
+  repo.failRun(run.id, classified.code, classified.message, run.attemptCount);
 }
-
 
 function resolveAutomationConversation(log: CopilotConversationLog, repo: AutomationRepository, automation: Automation): string {
   const existing = repo.latestConversationId(automation.id);
   if (existing && log.getConversation(existing)) return existing;
   const name = Array.from(automation.name.trim()).slice(0, TITLE_NAME_MAX_CHARS).join("");
   return log.createConversation(name ? `${AUTOMATION_CONVERSATION_TITLE} · ${name}` : AUTOMATION_CONVERSATION_TITLE).id;
-}
-
-/** The Copilot run admitted for this automation run (client request keys are unique per conversation). */
-function findCopilotRun(db: Database, userId: string, conversationId: string, clientRequestId: string): string | undefined {
-  const row = db.prepare("SELECT id FROM copilot_runs WHERE user_id=? AND conversation_id=? AND client_request_id=?")
-    .get(userId, conversationId, clientRequestId) as { id: string } | undefined;
-  return row?.id;
 }
 
 function buildAutomationPrompt(automation: Automation, previous: PreviousReport | undefined): string {

@@ -258,43 +258,85 @@ export class AutomationRepository {
     return rows.map(toRun);
   }
 
-  markRunRunning(id: string): void {
-    this.db.prepare(`UPDATE copilot_automation_runs SET status = 'running', updated_at = ? WHERE id = ? AND user_id = ?`)
-      .run(Date.now(), id, this.userId);
+  /** Start the claimed attempt; a lease renews the claim for the whole turn. */
+  markRunRunning(id: string, leaseMs?: number): void {
+    const now = Date.now();
+    this.db.prepare(`UPDATE copilot_automation_runs SET status = 'running',
+        claim_expires_at = CASE WHEN ? IS NULL THEN claim_expires_at ELSE ? END, updated_at = ?
+      WHERE id = ? AND user_id = ?`)
+      .run(leaseMs ?? null, now + (leaseMs ?? 0), now, id, this.userId);
   }
 
-  /** Record a completed run with its (encrypted) generated content. */
-  completeRun(id: string, content: string): void {
+  /**
+   * Record a completed run with its (encrypted) generated content. Only an
+   * unsettled attempt (claimed/running, and the given attempt when passed)
+   * settles, so a runner and the recovery pass never both deliver.
+   */
+  completeRun(id: string, content: string, attempt?: number): boolean {
     const encrypted = JSON.stringify(encryptSecret(content, { key: this.masterKey }));
-    this.db.prepare(`
+    return this.db.prepare(`
       UPDATE copilot_automation_runs SET status = 'completed', generated_content_encrypted = ?,
         claim_token = NULL, claim_expires_at = NULL, completed_at = ?, updated_at = ?
-      WHERE id = ? AND user_id = ?
-    `).run(encrypted, Date.now(), Date.now(), id, this.userId);
+      WHERE id = ? AND user_id = ? AND status IN ('claimed', 'running') AND (? IS NULL OR attempt_count = ?)
+    `).run(encrypted, Date.now(), Date.now(), id, this.userId, attempt ?? null, attempt ?? null).changes > 0;
   }
 
-  failRun(id: string, code: string, message: string): void {
-    this.db.prepare(`
+  failRun(id: string, code: string, message: string, attempt?: number): boolean {
+    return this.db.prepare(`
       UPDATE copilot_automation_runs SET status = 'failed', last_error_code = ?,
         last_error_message = ?, claim_token = NULL, claim_expires_at = NULL,
         completed_at = ?, updated_at = ?
-      WHERE id = ? AND user_id = ?
-    `).run(code, message, Date.now(), Date.now(), id, this.userId);
+      WHERE id = ? AND user_id = ? AND status IN ('claimed', 'running') AND (? IS NULL OR attempt_count = ?)
+    `).run(code, message, Date.now(), Date.now(), id, this.userId, attempt ?? null, attempt ?? null).changes > 0;
   }
 
-  /** True while another run of this automation holds an unexpired claim (claimed or running). */
+  /** A failed attempt that will run again: back to pending until `notBefore`, keeping the error for display. */
+  scheduleRetry(id: string, attempt: number, code: string, message: string, notBefore: Date): boolean {
+    return this.db.prepare(`
+      UPDATE copilot_automation_runs SET status = 'pending', last_error_code = ?, last_error_message = ?,
+        not_before = ?, claim_token = NULL, claim_expires_at = NULL, updated_at = ?
+      WHERE id = ? AND user_id = ? AND status IN ('claimed', 'running') AND attempt_count = ?
+    `).run(code, message, notBefore.getTime(), Date.now(), id, this.userId, attempt).changes > 0;
+  }
+
+  /** Claim a due retry as the next attempt. Undefined when another tick took it or it is not due. */
+  claimRetry(id: string, now: Date, leaseMs: number): AutomationRun | undefined {
+    const changed = this.db.prepare(`
+      UPDATE copilot_automation_runs SET status = 'claimed', attempt_count = attempt_count + 1,
+        claim_token = ?, claim_expires_at = ?, updated_at = ?
+      WHERE id = ? AND user_id = ? AND status = 'pending' AND not_before <= ?
+    `).run(randomUUID(), now.getTime() + leaseMs, now.getTime(), id, this.userId, now.getTime()).changes;
+    return changed ? this.getRun(id) : undefined;
+  }
+
+  /** A pending retry that should no longer run (automation paused or gone). */
+  cancelRun(id: string, code: string, message: string): boolean {
+    return this.db.prepare(`
+      UPDATE copilot_automation_runs SET status = 'cancelled', last_error_code = ?, last_error_message = ?,
+        claim_token = NULL, claim_expires_at = NULL, completed_at = ?, updated_at = ?
+      WHERE id = ? AND user_id = ? AND status IN ('pending', 'claimed')
+    `).run(code, message, Date.now(), Date.now(), id, this.userId).changes > 0;
+  }
+
+  /** Keep the claim of an attempt whose Copilot turn is still active. */
+  extendClaim(id: string, until: Date): void {
+    this.db.prepare(`UPDATE copilot_automation_runs SET claim_expires_at = ?, updated_at = ?
+      WHERE id = ? AND user_id = ? AND status IN ('claimed', 'running')`).run(until.getTime(), Date.now(), id, this.userId);
+  }
+
+  /** True while a run of this automation is unsettled: a pending retry, or an unexpired claim (claimed or running). */
   hasActiveRun(automationId: string, now: Date): boolean {
     return !!this.db.prepare(`
       SELECT 1 FROM copilot_automation_runs
-      WHERE user_id = ? AND automation_id = ? AND status IN ('claimed', 'running')
-        AND (claim_expires_at IS NULL OR claim_expires_at > ?)
+      WHERE user_id = ? AND automation_id = ? AND (status = 'pending'
+        OR (status IN ('claimed', 'running') AND (claim_expires_at IS NULL OR claim_expires_at > ?)))
       LIMIT 1
     `).get(this.userId, automationId, now.getTime());
   }
 
-  /** Link an automation run to the Copilot run that executed it. */
+  /** Link an automation run to the Copilot run of its latest attempt. */
   linkExecution(id: string, copilotRunId: string): void {
-    this.db.prepare(`UPDATE copilot_automation_runs SET execution_id = ?, updated_at = ? WHERE id = ? AND user_id = ? AND execution_id IS NULL`)
+    this.db.prepare(`UPDATE copilot_automation_runs SET execution_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
       .run(copilotRunId, Date.now(), id, this.userId);
   }
 
@@ -319,15 +361,6 @@ export class AutomationRepository {
     `).get(this.userId, automationId, excludeRunId) as { id: string; completed_at: number | null } | undefined;
     if (!row) return undefined;
     return { content: this.decryptContent(row.id), completedAt: row.completed_at !== null ? new Date(row.completed_at) : null };
-  }
-
-  /** Release a claimed run whose lease expired so a later tick may retry it. */
-  releaseExpiredClaims(now: Date): void {
-    this.db.prepare(`
-      UPDATE copilot_automation_runs SET status = 'failed', last_error_code = 'AUTOMATION_LEASE_EXPIRED',
-        last_error_message = 'Run lease expired before completion', completed_at = ?, updated_at = ?
-      WHERE user_id = ? AND status = 'claimed' AND claim_expires_at <= ?
-    `).run(now.getTime(), Date.now(), this.userId, now.getTime());
   }
 
   decryptContent(id: string): string {
