@@ -45,14 +45,16 @@ describe("SessionLaunchDialog CLI discovery", () => {
   });
   afterEach(cleanup);
 
-  it("offers installed CLIs only and creates a session with the selected CLI", async () => {
+  it("hides missing CLIs, keeps failed probes disabled, and creates a session with the selected CLI", async () => {
     renderDialog();
     const select = await screen.findByRole("combobox", { name: "common.aiTool" });
     await waitFor(() => expect(select.hasAttribute("disabled")).toBe(false));
     fireEvent.keyDown(select, { key: "Enter" });
     expect(await screen.findByRole("option", { name: "claude" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /codex/i })).toBeNull();
-    expect(screen.queryByRole("option", { name: /kimi/i })).toBeNull();
+    expect(
+      screen.getByRole("option", { name: "kimi (projects.runtimeCheckFailed)" }).getAttribute("aria-disabled"),
+    ).toBe("true");
     fireEvent.click(screen.getByRole("option", { name: "claude" }));
     fireEvent.click(screen.getByRole("button", { name: "projects.newSession" }));
     await waitFor(() => expect(createSessionMock).toHaveBeenCalledWith({ projectId: "p1", aiTool: "claude" }));

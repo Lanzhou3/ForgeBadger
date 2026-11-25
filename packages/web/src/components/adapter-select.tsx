@@ -29,7 +29,11 @@ interface AdapterSelectProps {
    * CLIs). Adapters outside the subset stay visible but disabled.
    */
   supported?: readonly RuntimeAdapterId[];
-  /** Show undetected CLIs as disabled options (default: true). */
+  /**
+   * Show CLIs whose command was not found as disabled options (default: true).
+   * CLIs whose version probe failed stay visible and disabled either way: the
+   * binary exists, so hiding it would make an installed CLI silently vanish.
+   */
   showMissing?: boolean;
   disabled?: boolean;
   size?: "sm" | "default";
@@ -103,7 +107,7 @@ export function AdapterSelect({
   });
   const adapters = data?.adapters ?? [];
   const orderedAdapters = useOrderedAdapters(adapters);
-  const visibleAdapters = orderedAdapters.filter((adapter) => showMissing || adapter.available);
+  const visibleAdapters = orderedAdapters.filter((adapter) => showMissing || adapter.status !== "missing");
 
   return (
     <Select
