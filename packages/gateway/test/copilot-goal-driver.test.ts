@@ -249,15 +249,23 @@ describe("Goal run context layout", () => {
     const eventBus = new ForgeBadgerEventBus();
     const store = new CopilotGoalStore(db, user.id);
     const requests: Array<Array<{ role: string; content: string; cacheBreakpoint?: true }>> = [];
+    let goalId = "";
     const orchestrator = createCopilotOrchestrator({
       db, masterKey, eventBus, maxSteps: 4, toolRegistry: createAgentToolRegistry([]),
       llm: {
-        async stream(request) { requests.push(request.messages.map(m => ({ ...m }))); return { message: "run output" }; },
+        async stream(request) {
+          requests.push(request.messages.map(m => ({ ...m })));
+          // Stop automatic continuation at the first one, synchronously: a third settled
+          // run without task progress would block the goal (no_task_progress) before the
+          // owner-authored run below, and the driver re-checks faster than a test poll.
+          if (requests.length === 2) store.setStatus(goalId, "cancelled");
+          return { message: "run output" };
+        },
         async summarize() { return ""; },
         async generateTitle() { return ""; }
       }
     });
-    const goalId = store.createGoal({ conversationId: conversation.id, title: "Translate README", spec: "Translate the README" }).id;
+    goalId = store.createGoal({ conversationId: conversation.id, title: "Translate README", spec: "Translate the README" }).id;
     store.addTasks(goalId, ["Task A"]);
     const driver = attachGoalDriver({ db, masterKey, eventBus }, { minIntervalMs: 10, enqueue: (_userId, input) => orchestrator.enqueue(input) });
     try {
@@ -265,7 +273,6 @@ describe("Goal run context layout", () => {
         userText: "owner kickoff instructions", source: "user", clientRequestId: randomUUID() });
       await orchestrator.executeRun(user.id, first);
       await waitFor(() => requests.length >= 2, "the continuation run to call the model");
-      store.setStatus(goalId, "cancelled");
 
       const [initial, continuation] = requests as [typeof requests[number], typeof requests[number]];
       assert.equal(initial[0]!.content, "owner kickoff instructions");
