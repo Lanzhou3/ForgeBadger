@@ -36,3 +36,33 @@ export interface TraceMarker {
 
 /** Stage filter value for items without a stage. */
 export const BACKLOG_STAGE_FILTER = "__backlog__";
+
+export type EvidenceReferenceType = "custom" | "file_path" | "terminal_snapshot" | "session";
+
+export interface EvidenceDraft {
+  referenceType: EvidenceReferenceType;
+  kind: string;
+  label: string;
+  ref: string;
+  path: string;
+  sessionId: string;
+}
+
+export const EVIDENCE_REFERENCE_TYPE_OPTIONS: Array<{
+  labelKey: TranslationKey;
+  value: EvidenceReferenceType;
+}> = [
+  { value: "file_path", labelKey: "projects.projectManagerEvidenceTypeFilePath" },
+  { value: "session", labelKey: "projects.projectManagerEvidenceTypeSession" },
+  { value: "terminal_snapshot", labelKey: "projects.projectManagerEvidenceTypeTerminalSnapshot" },
+  { value: "custom", labelKey: "projects.projectManagerEvidenceTypeCustom" },
+];
+
+/** Server-side field limits from the evidence ref schema (routes/project-manager.ts). */
+export const EVIDENCE_FIELD_MAX_LENGTH = {
+  kind: 64,
+  label: 256,
+  ref: 512,
+  path: 512,
+  sessionId: 128,
+} as const;

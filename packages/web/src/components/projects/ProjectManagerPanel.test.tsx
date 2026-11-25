@@ -31,6 +31,7 @@ const {
   seedProjectManagerStageTemplateMock,
   addProjectManagerWorkItemDependencyMock,
   removeProjectManagerWorkItemDependencyMock,
+  attachProjectManagerWorkItemEvidenceMock,
 } = vi.hoisted(() => ({
   getProjectManagerGoalMock: vi.fn(),
   updateProjectManagerGoalMock: vi.fn(),
@@ -56,6 +57,7 @@ const {
   seedProjectManagerStageTemplateMock: vi.fn(),
   addProjectManagerWorkItemDependencyMock: vi.fn(),
   removeProjectManagerWorkItemDependencyMock: vi.fn(),
+  attachProjectManagerWorkItemEvidenceMock: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -84,6 +86,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     seedProjectManagerStageTemplate: seedProjectManagerStageTemplateMock,
     addProjectManagerWorkItemDependency: addProjectManagerWorkItemDependencyMock,
     removeProjectManagerWorkItemDependency: removeProjectManagerWorkItemDependencyMock,
+    attachProjectManagerWorkItemEvidence: attachProjectManagerWorkItemEvidenceMock,
   };
 });
 
@@ -603,6 +606,7 @@ describe("ProjectManagerPanel manual fallback controls", () => {
     seedProjectManagerStageTemplateMock.mockResolvedValue({ stages: twoStages });
     addProjectManagerWorkItemDependencyMock.mockResolvedValue({ link: links[0] });
     removeProjectManagerWorkItemDependencyMock.mockResolvedValue({});
+    attachProjectManagerWorkItemEvidenceMock.mockResolvedValue({ workItem: workItems[1] });
     updateProjectManagerWorkItemMock.mockResolvedValue({ workItem: { ...workItems[1]!, revision: 2 } });
   });
 
@@ -732,6 +736,43 @@ describe("ProjectManagerPanel manual fallback controls", () => {
     expect(within(readOnlySheet).getByTestId("project-manager-dependencies").textContent).toContain("整理需求");
     expect(within(readOnlySheet).queryByRole("combobox", { name: "添加前置阻塞" })).toBeNull();
     expect(within(readOnlySheet).queryByRole("button", { name: "移除阻塞：整理需求" })).toBeNull();
+  });
+
+  it("attaches a manual evidence pointer and refuses unsafe values before sending", async () => {
+    renderWith({ canEdit: true, canManage: true, legacySessions: true });
+    const sheet = await openItem("整理需求", "project-manager-item-item-2");
+    fireEvent.click(within(sheet).getByRole("button", { name: "附加证据" }));
+    const form = within(sheet).getByTestId("project-manager-evidence-form");
+
+    fireEvent.click(within(form).getByRole("button", { name: "附加证据" }));
+    expect(await within(form).findByRole("alert")).toHaveProperty("textContent", "请填写文件路径。");
+
+    fireEvent.change(within(form).getByRole("combobox", { name: "引用类型" }), { target: { value: "custom" } });
+    fireEvent.change(within(form).getByRole("textbox", { name: "类型" }), { target: { value: "note" } });
+    fireEvent.change(within(form).getByRole("textbox", { name: "引用" }), { target: { value: "Bearer abc.def" } });
+    fireEvent.click(within(form).getByRole("button", { name: "附加证据" }));
+    expect(await within(form).findByRole("alert")).toHaveProperty(
+      "textContent",
+      "请使用短引用或路径，不要粘贴原始输出或密钥。",
+    );
+    expect(attachProjectManagerWorkItemEvidenceMock).not.toHaveBeenCalled();
+
+    fireEvent.change(within(form).getByRole("combobox", { name: "引用类型" }), { target: { value: "file_path" } });
+    fireEvent.change(within(form).getByRole("textbox", { name: "路径" }), { target: { value: "src/login.ts" } });
+    fireEvent.click(within(form).getByRole("button", { name: "附加证据" }));
+    await waitFor(() =>
+      expect(attachProjectManagerWorkItemEvidenceMock).toHaveBeenCalledWith("project-1", "item-2", {
+        evidenceRefs: [{ kind: "file_path", path: "src/login.ts" }],
+        expectedRevision: 1,
+      }),
+    );
+    await waitFor(() => expect(within(sheet).queryByTestId("project-manager-evidence-form")).toBeNull());
+  });
+
+  it("hides manual evidence attach from read-only members", async () => {
+    renderWith({ canEdit: false, canManage: false, legacySessions: false });
+    const sheet = await openItem("整理需求", "project-manager-item-item-2");
+    expect(within(sheet).queryByRole("button", { name: "附加证据" })).toBeNull();
   });
 
 });

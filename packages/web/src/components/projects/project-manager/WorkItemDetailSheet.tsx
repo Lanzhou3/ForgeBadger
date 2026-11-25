@@ -52,6 +52,7 @@ import {
   workItemTraceMarkers,
 } from "./utils";
 import { DependencyEditor } from "./DependencyEditor";
+import { EvidenceAttachForm } from "./EvidenceAttachForm";
 import { LedgerDatum, NativeSelect } from "./shared";
 
 interface ProjectManagerWorkItemDetailSheetProps {
@@ -489,7 +490,7 @@ export function ProjectManagerWorkItemDetailSheet({
               />
             )}
 
-            {/* Read-only Evidence & Copilot Trace */}
+            {/* Evidence & Copilot Trace (manual attach is a fallback) */}
             <DetailSection label={t("projects.projectManagerEvidenceRefs")}>
               {item.evidenceRefs.length > 0 ? (
                 <ul className="space-y-1.5">
@@ -534,6 +535,7 @@ export function ProjectManagerWorkItemDetailSheet({
                   {t("projects.tasksEvidenceReadonlyEmpty")}
                 </p>
               )}
+              <EvidenceAttachForm key={item.id} item={item} projectId={projectId} t={t} />
             </DetailSection>
 
             {traceMarkers.length > 0 && (

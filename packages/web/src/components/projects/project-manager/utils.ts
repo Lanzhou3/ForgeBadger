@@ -10,6 +10,8 @@ import {
 import type { TranslationKey } from "@/lib/i18n";
 import {
   WORK_ITEM_STATUSES,
+  type EvidenceDraft,
+  type EvidenceReferenceType,
   type TraceMarker,
   type Translate,
   type WorkItemStatusFilter,
@@ -181,6 +183,10 @@ const KNOWN_PM_ERROR_TRANSLATIONS: Array<{ match: (msg: string) => boolean; key:
     key: "projects.pmErrorStageOrderStale",
   },
   {
+    match: (msg) => msg === "RESERVED_DELIVERY_EVIDENCE",
+    key: "projects.pmErrorReservedEvidence",
+  },
+  {
     match: (msg) => msg === "DELIVERY_OPERATION_IN_PROGRESS",
     key: "projects.pmErrorDeliveryInProgress",
   },
@@ -292,6 +298,72 @@ export function formatTimestamp(value: number) {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
+}
+
+export function createEvidenceDraft(referenceType: EvidenceReferenceType = "file_path"): EvidenceDraft {
+  return { referenceType, kind: "", label: "", ref: "", path: "", sessionId: "" };
+}
+
+/** Kinds reserved for the governed delivery flow; the Gateway rejects them. */
+const RESERVED_EVIDENCE_KIND = /^(delivery|verified|verification|integrated)$/i;
+
+export const UNSAFE_EVIDENCE_REFERENCE_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{6,}\b/u,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]+/iu,
+  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/u,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/iu,
+  /private key/iu,
+  /\bFORGEBADGER_ATTACH_TOKEN=/u,
+  /\b(api[_-]?key|token|password|secret|private[_-]?key|credential|event[_-]?encrypt[_-]?key)\b\s*[:=]/iu,
+  /[\r\n\x00-\x08\x0B\x0C\x0E-\x1F]/u,
+  /\b(raw terminal|terminal transcript|stdout|stderr|command output)\b/iu,
+  /^\s*[$>#]\s+\S+/u,
+  /"?(messages|choices|provider|authorization|api_key|request|response)"?\s*:/iu,
+];
+
+export type EvidenceDraftResult =
+  | { ok: true; ref: ProjectManagerEvidenceRef }
+  | { ok: false; errorKey: TranslationKey };
+
+/**
+ * Turns the manual evidence form into a single pointer-style evidence ref.
+ * Evidence refs are pointers, never raw output: secrets, transcripts and
+ * multi-line payloads are refused before any request is sent.
+ */
+export function buildEvidenceRef(draft: EvidenceDraft): EvidenceDraftResult {
+  const kind = draft.referenceType === "custom" ? draft.kind.trim() : draft.referenceType;
+  const label = draft.label.trim();
+  const sessionId = draft.sessionId.trim();
+  const path = draft.path.trim();
+  let ref = draft.ref.trim();
+
+  if (!kind) return { ok: false, errorKey: "projects.projectManagerEvidenceKindRequired" };
+  if (RESERVED_EVIDENCE_KIND.test(kind)) return { ok: false, errorKey: "projects.pmErrorReservedEvidence" };
+
+  const result: ProjectManagerEvidenceRef = { kind };
+  if (draft.referenceType === "file_path") {
+    if (!path) return { ok: false, errorKey: "projects.projectManagerEvidencePathRequired" };
+    result.path = path;
+  } else if (draft.referenceType === "custom") {
+    if (!ref && !path) return { ok: false, errorKey: "projects.projectManagerEvidenceReferenceRequired" };
+    if (ref) result.ref = ref;
+    if (path) result.path = path;
+  } else {
+    if (!sessionId) return { ok: false, errorKey: "projects.projectManagerEvidenceSessionRequired" };
+    ref = draft.referenceType === "terminal_snapshot"
+      ? `terminal-snapshot:${sessionId}:latest`
+      : `session:${sessionId}`;
+    result.ref = ref;
+    result.sessionId = sessionId;
+  }
+  if (label) result.label = label;
+
+  const values = [result.kind, result.label, result.ref, result.path, result.sessionId];
+  const unsafe = values.some(
+    (value) => value && UNSAFE_EVIDENCE_REFERENCE_PATTERNS.some((pattern) => pattern.test(value)),
+  );
+  if (unsafe) return { ok: false, errorKey: "projects.projectManagerEvidenceUnsafeValue" };
+  return { ok: true, ref: result };
 }
 
 /**
