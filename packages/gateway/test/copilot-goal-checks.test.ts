@@ -4,20 +4,18 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
-import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
-import { ensureGoalSandbox, goalSandboxDir, runSandboxCommand } from "../src/services/agent/goal-sandbox.js";
+import { runSandboxCommand } from "../src/services/agent/goal-sandbox.js";
+import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
 import { createGoalSandboxTools } from "../src/services/agent/tools/goal-sandbox.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { AgentError } from "../src/services/agent/types.js";
+import type { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { addGitProject, createTestFleet, insertScopedRun, migratedDb } from "./helpers/fleet-fixture.js";
 
-const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-checks-state-"));
+const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-checks-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
 
 interface ChecksFixture {
@@ -26,46 +24,36 @@ interface ChecksFixture {
   goalId: string;
   runId: string;
   sandboxDir: string;
-  store: CopilotGoalStore;
+  store: FleetStore;
   runChecks(input: unknown): Promise<Record<string, unknown>>;
   context: AgentToolContext;
 }
 
-function createFixture(): ChecksFixture {
-  const db = new Database(":memory:");
-  const migrationsFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/db/migrations");
-  migrate(drizzle(db), { migrationsFolder });
-  const user = new UserRepository(db).create("goal-checks@example.com", "hash");
-  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-checks-project-"));
-  fs.writeFileSync(path.join(projectDir, "calc.txt"), "1+1\n");
-  const projectId = randomUUID();
-  db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-    .run(projectId, user.id, "checks", projectDir, "claude", "active");
-  const conversation = new CopilotConversationLog(db, user.id).createConversation();
-  const store = new CopilotGoalStore(db, user.id);
-  const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Checks goal", spec: "verify" }).id;
-  const runId = randomUUID();
-  db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
-    VALUES(?,?,?,'running',?,1,'{}',?,?)`).run(runId, user.id, conversation.id, goalId, Date.now(), Date.now());
-  const sandboxDir = goalSandboxDir(db, goalId);
-  ensureGoalSandbox(projectDir, sandboxDir);
+async function createFixture(): Promise<ChecksFixture> {
+  const db = migratedDb();
+  const user = new UserRepository(db).create(`goal-checks-${randomUUID()}@example.com`, "hash");
+  const { projectId, projectDir } = addGitProject(db, user.id, { "calc.txt": "1+1\n" }, "checks");
+  const { store, fleet } = createTestFleet(db, user.id, projectId);
+  const goalId = fleet.id;
+  const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
+  await ensureGoalWorkspace(db, user.id, store.getGoal(goalId)!, { id: projectId, path: projectDir });
   const tool = createGoalSandboxTools().find(entry => entry.name === "goal_run_checks")!;
   const context = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return {
-    db, userId: user.id, goalId, runId, sandboxDir, store,
+    db, userId: user.id, goalId, runId, sandboxDir: path.join(goalWorktreeBase(db), goalId), store,
     runChecks: input => tool.execute(input, context) as Promise<Record<string, unknown>>,
     context
   };
 }
 
-describe("goal_run_checks execution", () => {
+describe("goal_run_checks execution on a fleet", () => {
   const dbs: Database.Database[] = [];
-  function tracked(): ChecksFixture { const fixture = createFixture(); dbs.push(fixture.db); return fixture; }
+  async function tracked(): Promise<ChecksFixture> { const fixture = await createFixture(); dbs.push(fixture.db); return fixture; }
 
   after(() => { for (const db of dbs) if (db.open) db.close(); });
 
   it("captures exit code, stdout and stderr inside the sandbox cwd", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const result = await runSandboxCommand(fixture.sandboxDir, "pwd && cat calc.txt");
     assert.equal(result.exitCode, 0);
     assert.match(result.stdout, new RegExp(fixture.sandboxDir.replace(/[/.]/g, "\\$&")));
@@ -76,7 +64,7 @@ describe("goal_run_checks execution", () => {
   });
 
   it("times out long-running commands and reports timedOut", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const result = await runSandboxCommand(fixture.sandboxDir, "sleep 30", 300);
     assert.equal(result.timedOut, true);
     assert.equal(result.exitCode, null);
@@ -84,7 +72,7 @@ describe("goal_run_checks execution", () => {
   });
 
   it("refreshes the task verify record only on exit 0 with a matching taskId", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const [task] = fixture.store.addTasks(fixture.goalId, [{ description: "Verify calc", verifyCommand: "grep 1+1 calc.txt" }]);
     const failing = await fixture.runChecks({ command: "exit 1", taskId: task.id });
     assert.equal(failing.exitCode, 1);
@@ -99,7 +87,7 @@ describe("goal_run_checks execution", () => {
   });
 
   it("refuses to record verification when the command does not match verify_command", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const [task] = fixture.store.addTasks(fixture.goalId, [{ description: "Guarded", verifyCommand: "grep 1+1 calc.txt" }]);
     await assert.rejects(fixture.runChecks({ command: "echo shortcut", taskId: task.id }),
       (error: unknown) => error instanceof Error && /does not match the task verify_command/.test(error.message));
@@ -110,27 +98,27 @@ describe("goal_run_checks execution", () => {
   });
 
   it("refuses a taskId on a task without verify_command", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const [plain] = fixture.store.addTasks(fixture.goalId, ["Plain task"]);
     await assert.rejects(fixture.runChecks({ command: "true", taskId: plain.id }),
       (error: unknown) => error instanceof Error && /has no verify_command/.test(error.message));
   });
 
-  it("rejects a taskId that does not belong to the goal", async () => {
-    const fixture = tracked();
+  it("rejects a taskId that does not belong to the fleet", async () => {
+    const fixture = await tracked();
     await assert.rejects(fixture.runChecks({ command: "true", taskId: "not-a-task" }),
       (error: unknown) => error instanceof AgentError && error.code === "COPILOT_NOT_FOUND");
   });
 });
 
-describe("verify_command gating on task passes", () => {
+describe("verify_command gating on task passes (fleet)", () => {
   const dbs: Database.Database[] = [];
-  function tracked(): ChecksFixture { const fixture = createFixture(); dbs.push(fixture.db); return fixture; }
+  async function tracked(): Promise<ChecksFixture> { const fixture = await createFixture(); dbs.push(fixture.db); return fixture; }
 
   after(() => { for (const db of dbs) if (db.open) db.close(); });
 
   it("blocks passes until the verify command exits 0, then allows it", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const [task] = fixture.store.addTasks(fixture.goalId, [{ description: "Verified task", verifyCommand: "grep 1+1 calc.txt" }]);
     assert.throws(() => fixture.store.updateTask(fixture.goalId, task.id, "passes"),
       (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_VERIFY_REQUIRED");
@@ -142,7 +130,7 @@ describe("verify_command gating on task passes", () => {
   });
 
   it("keeps plain tasks on the M1 evidence rule", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const [plain] = fixture.store.addTasks(fixture.goalId, ["Plain task"]);
     assert.throws(() => fixture.store.updateTask(fixture.goalId, plain.id, "passes"),
       (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_EVIDENCE_REQUIRED");
@@ -152,7 +140,7 @@ describe("verify_command gating on task passes", () => {
   });
 
   it("markTaskVerified appends to existing evidence instead of overwriting", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const [task] = fixture.store.addTasks(fixture.goalId, [{ description: "Append", verifyCommand: "grep 1+1 calc.txt" }]);
     fixture.store.updateTask(fixture.goalId, task.id, "in_progress", "preliminary note");
     await fixture.runChecks({ command: "grep 1+1 calc.txt", taskId: task.id });
@@ -162,7 +150,7 @@ describe("verify_command gating on task passes", () => {
   });
 
   it("goal_add_tasks accepts both plain strings and verifyCommand objects", async () => {
-    const fixture = tracked();
+    const fixture = await tracked();
     const tasks = fixture.store.addTasks(fixture.goalId, ["legacy string", { description: "with verify", verifyCommand: "make test" }]);
     assert.equal(tasks[0]!.verify_command, null);
     assert.equal(tasks[1]!.verify_command, "make test");

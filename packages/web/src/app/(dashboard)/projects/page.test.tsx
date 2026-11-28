@@ -13,7 +13,6 @@ const {
   getProjectOverviewMock,
   listSessionsMock,
   listFleetsMock,
-  listGoalsMock,
 } = vi.hoisted(() => ({
   listProjectsMock: vi.fn(),
   collaborationProjectsMock: vi.fn(),
@@ -21,7 +20,6 @@ const {
   getProjectOverviewMock: vi.fn(),
   listSessionsMock: vi.fn(),
   listFleetsMock: vi.fn(),
-  listGoalsMock: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -54,10 +52,6 @@ vi.mock("@/lib/platform-actions-api", () => ({
 
 vi.mock("@/lib/fleet-api", () => ({
   listFleets: listFleetsMock,
-}));
-
-vi.mock("@/lib/copilot-api", () => ({
-  listGoals: listGoalsMock,
 }));
 
 vi.mock("@/components/sessions/session-launch-dialog", () => ({
@@ -111,9 +105,6 @@ beforeEach(() => {
   });
   listFleetsMock.mockResolvedValue({
     fleets: [{ id: "f-1", projectId: "p-1", status: "running" }],
-  });
-  listGoalsMock.mockResolvedValue({
-    goals: [],
   });
 });
 

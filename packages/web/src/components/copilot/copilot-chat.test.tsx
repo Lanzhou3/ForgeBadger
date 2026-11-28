@@ -37,8 +37,6 @@ const {
   listRunsMock,
   getCopilotPreferencesMock,
   updateCopilotPreferencesMock,
-  listGoalsMock,
-  getGoalMock,
 } = vi.hoisted(() => ({
   queueFollowupMock: vi.fn(),
   pushMock: vi.fn(),
@@ -62,8 +60,6 @@ const {
   listRunsMock: vi.fn(),
   getCopilotPreferencesMock: vi.fn(),
   updateCopilotPreferencesMock: vi.fn(),
-  listGoalsMock: vi.fn(),
-  getGoalMock: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -98,8 +94,6 @@ vi.mock("@/lib/copilot-api", async (importOriginal) => {
     listConversationRuns: listRunsMock,
     getCopilotPreferences: getCopilotPreferencesMock,
     updateCopilotPreferences: updateCopilotPreferencesMock,
-    listGoals: listGoalsMock,
-    getGoal: getGoalMock,
   };
 });
 
@@ -484,8 +478,6 @@ describe("CopilotChat console layout", () => {
     getCopilotCapabilitiesMock.mockResolvedValue(baseCapabilities);
     listModelProvidersMock.mockResolvedValue(baseModels);
     listProjectsMock.mockResolvedValue({ projects: [{ id: "project-1", name: "Selected project" }] });
-    listGoalsMock.mockResolvedValue({ goals: [] });
-    getGoalMock.mockResolvedValue({ goal: null, tasks: [], journal: [], pendingQuestion: null });
     getRunMock.mockResolvedValue({
       run: {
         id: "run-1",
@@ -1154,52 +1146,8 @@ describe("CopilotChat console layout", () => {
       await waitFor(() => expect(screen.getByRole("combobox", { name: "项目上下文" })).toBeTruthy());
       await pickOption("项目上下文", "Selected project");
       expect(await screen.findByRole("button", { name: "总结当前项目的近期进展" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "/goal 为当前项目规划并推进下一个任务" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "为当前项目规划并推进下一个任务" })).toBeTruthy();
     });
-  });
-
-  it("renders an active goal banner with awaiting-answer indicator and goal link", async () => {
-    listGoalsMock.mockResolvedValue({
-      goals: [
-        {
-          id: "goal-1",
-          title: "实现登录重构",
-          status: "blocked",
-          projectId: null,
-          conversationId: "conv-1",
-          grants: [],
-          createdAt: Date.now(),
-          taskTotal: 4,
-          taskPasses: 2,
-        },
-      ],
-    });
-    getGoalMock.mockResolvedValue({
-      goal: {
-        id: "goal-1",
-        title: "实现登录重构",
-        status: "blocked",
-        blockedReason: "awaiting_user",
-        conversationId: "conv-1",
-        spec: "spec",
-        grants: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      },
-      tasks: [],
-      journal: [],
-      pendingQuestion: "是否保留旧路由？",
-    });
-
-    renderChat();
-    await waitForConversationLoaded();
-
-    const banner = await screen.findByTestId("copilot-active-goal-banner");
-    expect(banner.textContent).toContain("实现登录重构");
-    expect(banner.textContent).toContain("2/4");
-    await waitFor(() => expect(banner.textContent).toContain("等待你答复"));
-    const link = screen.getByRole("link", { name: "查看目标" });
-    expect(link.getAttribute("href")).toBe("/copilot/goals/goal-1");
   });
 
 });

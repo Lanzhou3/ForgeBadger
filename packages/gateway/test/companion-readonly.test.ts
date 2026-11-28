@@ -26,19 +26,12 @@ function fixture() {
     .run('readonly-project', owner.id, 'Readonly project', '/private/tmp/readonly-project', '', 'active', 0, now, now);
   db.prepare('INSERT INTO sessions(id,user_id,project_id,name,ai_tool,status,working_dir,attach_token) VALUES (?,?,?,?,?,?,?,?)')
     .run('readonly-session', owner.id, 'readonly-project', 'CLI session', 'kimi', 'running', '/private/tmp/readonly-project', 'secret-attach-token');
-  db.prepare('INSERT INTO copilot_conversations(id,user_id,created_at,updated_at) VALUES (?,?,?,?)')
-    .run('readonly-conversation', owner.id, now, now);
-  db.prepare(`INSERT INTO copilot_goals(id,user_id,conversation_id,project_id,title,spec,status,pending_question,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).run('readonly-goal', owner.id, 'readonly-conversation', 'readonly-project',
-    'Goal title', 'private goal specification', 'blocked', 'Need owner answer', now, now);
-  db.prepare('INSERT INTO copilot_goal_tasks(id,user_id,goal_id,seq,description,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
-    .run('readonly-task', owner.id, 'readonly-goal', 1, 'Task', 'passes', now, now);
   db.prepare(`INSERT INTO notifications(id,user_id,type,category,title_key,message,href,payload,is_read,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run('readonly-notification', owner.id, 'session_notification', 'attention',
     'attention', 'private terminal details', '/private/path', JSON.stringify({ project_id: 'readonly-project' }), 0, now, now);
   const issued = service.createPairing(owner.id, {
     projectIds: ['readonly-project'],
-    capabilities: ['status.read', 'goals.read']
+    capabilities: ['status.read', 'goals.read'] // legacy goals.* capability is still accepted but grants nothing
   });
   const identity = generateCompanionIdentity();
   const claimed = service.claimPairing({
@@ -56,19 +49,17 @@ function fixture() {
   return { db, admin, owner, other, service, device };
 }
 
-it('projects a scoped snapshot without credentials, terminal details, or goal specifications', () => {
+it('projects a scoped snapshot without credentials or terminal details', () => {
   const f = fixture();
   try {
     const snapshot = f.service.getDeviceSnapshot(f.device.id, 1);
     assert.equal(snapshot.projects[0]?.id, 'readonly-project');
     assert.equal(snapshot.sessions[0]?.id, 'readonly-session');
-    assert.equal(snapshot.goals[0]?.pendingQuestion, 'Need owner answer');
-    assert.equal(snapshot.goals[0]?.taskPasses, 1);
+    assert.equal('goals' in snapshot, false);
     assert.equal(snapshot.attention[0]?.id, 'readonly-notification');
     const serialized = JSON.stringify(snapshot);
     assert.equal(serialized.includes('secret-attach-token'), false);
     assert.equal(serialized.includes('private terminal details'), false);
-    assert.equal(serialized.includes('private goal specification'), false);
     assert.equal(serialized.includes('/private/path'), false);
     assert.equal(f.service.listDevices(f.other.id).length, 0);
     assert.throws(() => f.service.getDeviceSnapshot(f.device.id, 2), /COMPANION_AUTHORITY_STALE/);

@@ -94,9 +94,7 @@ function rolePreamble(member: TeamMember | undefined): string {
 function workspaceNote(workspace: GoalWorkspace, taskTree: boolean): string {
   if (taskTree)
     return `\n\n[ForgeBadger] You are in an isolated git worktree dedicated to this task, on branch ${workspace.branch}. Other team members work in parallel in their own worktrees: stay in this directory and do not touch, switch to or merge other branches; do not rebase or push. You do not need to commit; if you do, never commit ForgeBadger hook files (.claude/settings.local.json, .codex/hooks.json, .codex/hooks/, the opencode plugin) - leave them untracked. The lead verifies your work here and integrates it after the checks pass.`;
-  return workspace.kind === 'worktree'
-    ? `\n\n[ForgeBadger] You are in an isolated git worktree of the project on branch ${workspace.branch}. Keep all changes in this directory; do not switch branches, rebase or push. The owner reviews and merges the result.`
-    : '\n\n[ForgeBadger] You are in an isolated copy of the project. Keep all changes in this directory; the owner reviews and merges the result.';
+  return `\n\n[ForgeBadger] You are in an isolated git worktree of the project on branch ${workspace.branch}. Keep all changes in this directory; do not switch branches, rebase or push. The owner reviews and merges the result.`;
 }
 
 const PARALLEL_LIMIT_HINT = 'wait for a running member to finish, or ask the owner to raise the parallel writers limit in Copilot settings';
@@ -132,8 +130,6 @@ async function resolveDispatchTarget(db: Database, userId: string, goal: GoalRow
   }
   if (sharedWriter)
     throw new AgentError('COPILOT_GOAL_INPUT_INVALID', `Task '${sharedWriter.id}' is still writing in the shared goal tree; a parallel fork would capture its half-done edits - wait for it to finish`);
-  if (goalWorkspace.kind !== 'worktree')
-    throw new AgentError('COPILOT_GOAL_TASK_WORKSPACE_UNAVAILABLE', 'parallel dispatch needs a git-backed goal workspace; this goal uses a copy workspace, so dispatch one task at a time');
   if (!task.verify_command?.trim())
     throw new AgentError('COPILOT_GOAL_INPUT_INVALID', 'parallel dispatch needs a task with a verify_command: it is the only pass signal for work done in a separate worktree');
   if (task.dispatch_status === 'running')

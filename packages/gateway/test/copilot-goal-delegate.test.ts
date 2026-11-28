@@ -10,9 +10,9 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
-import { goalSandboxDir } from "../src/services/agent/goal-sandbox.js";
-import { evaluateGoalContinuation } from "../src/services/agent/goal-driver.js";
+import { goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
+import { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { addGitProject, createTestFleet } from "./helpers/fleet-fixture.js";
 import { computeToolSurface } from "../src/services/agent/tool-surface.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
@@ -29,6 +29,13 @@ function createTestDb(): Database.Database {
   const migrationsFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/db/migrations");
   migrate(drizzle(db), { migrationsFolder });
   return db;
+}
+
+/** A fleet on a fresh git project; its lead conversation is the run conversation. */
+function newFleet(db: Database.Database, userId: string, name: string): { store: FleetStore; fleetId: string; conversationId: string; projectDir: string } {
+  const { projectId, projectDir } = addGitProject(db, userId, { "app.txt": "original\n" }, name);
+  const { store, fleet } = createTestFleet(db, userId, projectId);
+  return { store, fleetId: fleet.id, conversationId: fleet.conversation_id, projectDir };
 }
 
 interface ScriptStep { tool?: { name: string; arguments: unknown }; text?: string }
@@ -83,14 +90,8 @@ function delegateFixture(steps: ScriptStep[] | ((ids: DelegateIds) => ScriptStep
   const db = createTestDb();
   const user = new UserRepository(db).create("goal-delegate@example.com", "hash");
   const log = new CopilotConversationLog(db, user.id);
-  const conversation = log.createConversation();
-  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-delegate-project-"));
-  fs.writeFileSync(path.join(projectDir, "app.txt"), "original\n");
-  const projectId = crypto.randomUUID();
-  db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-    .run(projectId, user.id, "delegate-project", projectDir, "claude", "active");
-  const store = new CopilotGoalStore(db, user.id);
-  const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Delegate goal", spec: "delegate the work", ...(grants ? { grants } : {}) }).id;
+  const { store, fleetId: goalId, conversationId, projectDir } = newFleet(db, user.id, "delegate-project");
+  if (grants) store.updateFleet(goalId, { grants });
   const [task] = store.addTasks(goalId, [{ description: "Delegated task", verifyCommand: "true" }]);
   const [other] = store.addTasks(goalId, ["Other task"]);
   const script = typeof steps === "function" ? steps({ taskId: task.id, otherTaskId: other.id }) : steps;
@@ -101,11 +102,11 @@ function delegateFixture(steps: ScriptStep[] | ((ids: DelegateIds) => ScriptStep
     eventBus: new ForgeBadgerEventBus()
   });
   return {
-    db, userId: user.id, conversationId: conversation.id, goalId, taskId: task.id, otherTaskId: other.id,
-    projectDir, sandboxDir: goalSandboxDir(db, goalId), orchestrator, log,
+    db, userId: user.id, conversationId, goalId, taskId: task.id, otherTaskId: other.id,
+    projectDir, sandboxDir: path.join(goalWorktreeBase(db), goalId), orchestrator, log,
     async driveParent() {
       return orchestrator.runTurn({
-        userId: user.id, conversationId: conversation.id, userText: "delegate it",
+        userId: user.id, conversationId, userText: "delegate it",
         source: "user", clientRequestId: crypto.randomUUID(), goalId
       });
     }
@@ -118,7 +119,7 @@ function checkStepResult(fixture: DelegateFixture, runId: string): string {
   return row?.result_json ?? "";
 }
 
-describe("goal_delegate coding sub-run", () => {
+describe("goal_delegate coding sub-run on a fleet", () => {
   const dbs: Database.Database[] = [];
   function tracked(fixture: DelegateFixture) { dbs.push(fixture.db); return fixture; }
 
@@ -170,7 +171,7 @@ describe("goal_delegate coding sub-run", () => {
     const child = run.log.getRun(childId!)!;
     assert.equal(child.status, "completed");
     assert.match(checkStepResult(run, child.id), /"exitCode":\s*0/);
-    const journal = new CopilotGoalStore(run.db, run.userId).recentJournal(run.goalId);
+    const journal = new FleetStore(run.db, run.userId).recentJournal(run.goalId);
     assert.ok(journal.some(entry => entry.note.includes("自动执行 goal_run_checks") && entry.note.includes("sandbox_checks")));
   });
 
@@ -223,7 +224,7 @@ describe("goal_delegate coding sub-run", () => {
     const visible = new Set(surface.visible.map(tool => tool.name));
     for (const allowed of ["goal_file_write", "goal_file_edit", "goal_file_read", "goal_run_checks", "goal_update_task", "goal_write_journal", "read_project_file", "list_project_files", "goal_delegate"])
       assert.ok(visible.has(allowed), `${allowed} must be visible in coding mode`);
-    for (const forbidden of ["terminal_run", "start_session", "takeover_session", "write_memory", "create_project", "pm_create_work_item", "goal_add_tasks", "goal_ask_user", "goal_dispatch_task"])
+    for (const forbidden of ["terminal_run", "start_session", "takeover_session", "write_memory", "create_project", "pm_create_work_item", "goal_add_tasks", "goal_dispatch_task"])
       assert.equal(visible.has(forbidden), false, `${forbidden} must be hidden in coding mode`);
   });
 
@@ -248,7 +249,7 @@ describe("goal_delegate coding sub-run", () => {
       { text: "parent done" }
     ]));
     await scopedRun.driveParent();
-    assert.equal(new CopilotGoalStore(scopedRun.db, scopedRun.userId).listTasks(scopedRun.goalId).find(task => task.id === scopedRun.taskId)?.status, "in_progress");
+    assert.equal(new FleetStore(scopedRun.db, scopedRun.userId).listTasks(scopedRun.goalId).find(task => task.id === scopedRun.taskId)?.status, "in_progress");
   });
 
   it("cancels the delegate child when the parent run is cancelled (P1-5)", async () => {
@@ -256,13 +257,7 @@ describe("goal_delegate coding sub-run", () => {
     dbs.push(db);
     const user = new UserRepository(db).create("goal-delegate-orphan@example.com", "hash");
     const log = new CopilotConversationLog(db, user.id);
-    const conversation = log.createConversation();
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-orphan-project-"));
-    const projectId = crypto.randomUUID();
-    db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-      .run(projectId, user.id, "orphan-project", projectDir, "claude", "active");
-    const store = new CopilotGoalStore(db, user.id);
-    const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Orphan goal", spec: "s" }).id;
+    const { store, fleetId: goalId, conversationId } = newFleet(db, user.id, "orphan-project");
     const [task] = store.addTasks(goalId, ["Orphan task"]);
     let releaseChild!: () => void;
     const childBlocked = new Promise<void>(resolve => { releaseChild = resolve; });
@@ -288,15 +283,11 @@ describe("goal_delegate coding sub-run", () => {
       eventBus: new ForgeBadgerEventBus()
     });
     const parentRunId = orchestrator.enqueue({
-      userId: user.id, conversationId: conversation.id, userText: "delegate",
+      userId: user.id, conversationId, userText: "delegate",
       source: "user", clientRequestId: crypto.randomUUID(), goalId
     });
     const childId = await waitForChild(db, user.id, parentRunId);
     assert.ok(childId);
-    // The active child (in its own conversation) makes the goal busy for the
-    // sweep/continuation path as well.
-    const busy = evaluateGoalContinuation({ db, masterKey, eventBus: new ForgeBadgerEventBus() }, user.id, goalId, () => "x");
-    assert.equal(busy.action, "busy");
     // Owner cancels the parent mid-delegate: the child must not be orphaned.
     await orchestrator.cancelRun({ userId: user.id, runId: parentRunId });
     const deadline = Date.now() + 3000;
@@ -322,7 +313,7 @@ describe("goal_delegate coding sub-run", () => {
     const nestedResult = run.log.listMessages(child.conversation_id)
       .find(message => message.kind === "tool_result" && message.toolName === "goal_delegate");
     assert.match(nestedResult?.content ?? "", /Nested or cross-project research is not allowed/);
-    // A failed delegate does not block the goal: the parent still completed.
+    // A failed delegate does not block the fleet run: the parent still completed.
     assert.equal(run.log.getRun(parentRunId)?.status, "completed");
   });
 });

@@ -8,14 +8,10 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
-import { z } from "zod";
-
-import { execFileSync } from "node:child_process";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
-import { SessionRepository } from "../src/db/repositories/session-repository.js";
-import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
+import type { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { addGitProject, createTestFleet, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
@@ -24,9 +20,8 @@ import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js"
 import { ForgeBadgerEventBus, type ForgeBadgerEvent } from "../src/services/event-bus.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
-import { DISPATCH_REPORT_TIMEOUT_MS, evaluateGoalContinuation, settleGoalDispatchFromHook } from "../src/services/agent/goal-driver.js";
+import { settleFleetDispatchFromHook } from "../src/services/fleet/fleet-worker.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
-import { goalSandboxDir } from "../src/services/agent/goal-sandbox.js";
 
 const masterKey = "abcdef0123456789abcdef0123456789";
 // Session launch materializes Claude settings; keep them out of the real ~/.claude.
@@ -34,11 +29,6 @@ const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
 process.env.CLAUDE_CONFIG_DIR = path.join(stateRoot, "claude-config");
 const adapterCommandRunner = async (command: string) => ({ exitCode: 0, stdout: `${command} 1.0.0`, stderr: "" });
-
-function git(cwd: string, ...args: string[]): void {
-  execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=Owner", "-c", "user.email=owner@example.com", ...args],
-    { cwd, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
-}
 
 /** Claude-shaped fake terminal: composer ready, staged text echoed, Enter consumes it. */
 function claudeSessionManager(): InMemorySessionManager {
@@ -68,32 +58,20 @@ interface DispatchFixture {
   projectDir: string;
   tool: { execute(input: unknown, context: AgentToolContext): Promise<unknown> };
   context: AgentToolContext;
-  store: CopilotGoalStore;
+  store: FleetStore;
   sessionManager: InMemorySessionManager;
   workspaceDir(): string;
 }
 
-function dispatchFixture(options: { git?: boolean } = {}): DispatchFixture {
+function dispatchFixture(): DispatchFixture {
   const db = createTestDb();
   const user = new UserRepository(db).create("goal-dispatch@example.com", "hash");
-  const conversation = new CopilotConversationLog(db, user.id).createConversation();
-  const projectDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-dispatch-project-")));
-  fs.writeFileSync(path.join(projectDir, "README.md"), "# Dispatch\n");
-  if (options.git) {
-    git(projectDir, "init", "-q", "-b", "main");
-    git(projectDir, "add", "-A");
-    git(projectDir, "commit", "-q", "-m", "initial");
-  }
-  const projectId = randomUUID();
-  db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-    .run(projectId, user.id, "dispatch-project", projectDir, "claude", "active");
-  const store = new CopilotGoalStore(db, user.id);
-  const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Dispatch goal", spec: "s" }).id;
+  const { projectId, projectDir } = addGitProject(db, user.id, { "README.md": "# Dispatch\n" }, "dispatch-project");
+  const { store, fleet } = createTestFleet(db, user.id, projectId);
+  const goalId = fleet.id;
   const [task] = store.addTasks(goalId, ["Dispatch task"]);
   const [verifyTask] = store.addTasks(goalId, [{ description: "Verified dispatch task", verifyCommand: "make check" }]);
-  const runId = randomUUID();
-  db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
-    VALUES(?,?,?,'running',?,1,'{}',?,?)`).run(runId, user.id, conversation.id, goalId, Date.now(), Date.now());
+  const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
   const tool = createGoalDelegateTools().find(entry => entry.name === "goal_dispatch_task")!;
   const sessionManager = claudeSessionManager();
   return {
@@ -106,7 +84,7 @@ function dispatchFixture(options: { git?: boolean } = {}): DispatchFixture {
 }
 
 
-describe("goal dispatch settle report", () => {
+describe("fleet dispatch settle report", () => {
   const dbs: Database.Database[] = [];
   function tracked(fixture: DispatchFixture) { dbs.push(fixture.db); return fixture; }
   after(() => {
@@ -115,10 +93,10 @@ describe("goal dispatch settle report", () => {
     fs.rmSync(stateRoot, { recursive: true, force: true });
   });
 
-  async function dispatched(options: { git?: boolean } = {}) {
+  async function dispatched() {
     setCopilotTeamRoster({ maxParallelWriters: 3, members: [{ id: "claude-writer", name: "Claude", title: "", description: "",
       adapter: "claude", roles: ["writer"], enabled: true }] });
-    const fixture = tracked(dispatchFixture(options));
+    const fixture = tracked(dispatchFixture());
     const { sessionId } = await fixture.tool.execute(
       { taskId: fixture.taskId, aiTool: "claude", instructions: "work" }, fixture.context) as { sessionId: string };
     return { fixture, sessionId };
@@ -133,12 +111,12 @@ describe("goal dispatch settle report", () => {
     .find(note => note.includes("reported task_completed"))!;
 
   it("includes the CLI final message and changed files in the journal note", async () => {
-    const { fixture, sessionId } = await dispatched({ git: true });
+    const { fixture, sessionId } = await dispatched();
     const wt = fixture.workspaceDir();
     fs.writeFileSync(path.join(wt, "README.md"), "# changed\n");
     fs.writeFileSync(path.join(wt, "new-file.ts"), "export {};\n");
-    const out = settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId, { cliSummary: summary("Implemented the parser.") }));
-    assert.equal(out.length, 1);
+    const out = settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId, { cliSummary: summary("Implemented the parser.") }));
+    assert.deepEqual(out, [{ userId: fixture.userId, fleetId: fixture.goalId }]);
     const note = lastNote(fixture);
     assert.ok(note.includes("not verification"));
     assert.ok(note.includes('CLI report (unverified, from the CLI): "Implemented the parser."'));
@@ -148,60 +126,54 @@ describe("goal dispatch settle report", () => {
   });
 
   it("leaves ForgeBadger-managed CLI hook files out of the changed files", async () => {
-    const { fixture, sessionId } = await dispatched({ git: true });
+    const { fixture, sessionId } = await dispatched();
     const wt = fixture.workspaceDir();
     fs.mkdirSync(path.join(wt, ".claude"), { recursive: true });
     fs.writeFileSync(path.join(wt, ".claude", "settings.local.json"), "{}\n");
     fs.writeFileSync(path.join(wt, "work.ts"), "export {};\n");
-    settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId));
+    settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId));
     const note = lastNote(fixture);
     assert.ok(note.includes("work.ts"));
     assert.ok(!note.includes("settings.local.json"));
   });
 
   it("says so when the adapter reports no final message", async () => {
-    const { fixture, sessionId } = await dispatched({ git: true });
-    settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId));
+    const { fixture, sessionId } = await dispatched();
+    settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId));
     assert.ok(lastNote(fixture).includes("no final message reported by this adapter"));
   });
 
   it("degrades without throwing when the workspace is missing or git fails", async () => {
-    const { fixture, sessionId } = await dispatched({ git: true });
+    const { fixture, sessionId } = await dispatched();
     fs.rmSync(fixture.workspaceDir(), { recursive: true, force: true });
-    const out = settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId, { cliSummary: summary("ok") }));
+    const out = settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId, { cliSummary: summary("ok") }));
     assert.equal(out.length, 1);
     assert.equal(fixture.store.listTasks(fixture.goalId).find(t => t.id === fixture.taskId)!.dispatch_status, "completed");
     assert.ok(lastNote(fixture).includes("changed files: unavailable"));
   });
 
-  it("skips the file list for copy workspaces", async () => {
-    const { fixture, sessionId } = await dispatched();
-    settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId));
-    assert.ok(lastNote(fixture).includes("changed files: not available for copy workspaces"));
-  });
-
   it("caps the file list at 30 paths and reports the remainder", async () => {
-    const { fixture, sessionId } = await dispatched({ git: true });
+    const { fixture, sessionId } = await dispatched();
     const wt = fixture.workspaceDir();
     for (let i = 0; i < 45; i += 1) fs.writeFileSync(path.join(wt, `f${String(i).padStart(2, "0")}.ts`), "x");
-    settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId));
+    settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId));
     const note = lastNote(fixture);
     assert.match(note, /changed files \(\d+\)/);
     assert.match(note, /… \d+ more/);
     assert.ok(note.length <= 1500);
   });
 
-  it("reports the task worktree's changed files for a parallel task, not the goal tree's", async () => {
+  it("reports the task worktree's changed files for a parallel task, not the fleet tree's", async () => {
     setCopilotTeamRoster({ maxParallelWriters: 3, members: [{ id: "claude-writer", name: "Claude", title: "", description: "",
       adapter: "claude", roles: ["writer"], enabled: true }] });
-    const fixture = tracked(dispatchFixture({ git: true }));
+    const fixture = tracked(dispatchFixture());
     const { sessionId } = await fixture.tool.execute(
       { taskId: fixture.verifyTaskId, aiTool: "claude", instructions: "work", parallel: true }, fixture.context) as { sessionId: string };
     const taskDir = (fixture.db.prepare("SELECT working_dir FROM sessions WHERE id=?").get(sessionId) as { working_dir: string }).working_dir;
     assert.notEqual(taskDir, fixture.workspaceDir());
     fs.writeFileSync(path.join(taskDir, "member.ts"), "export {};\n");
     fs.writeFileSync(path.join(fixture.workspaceDir(), "lead.ts"), "export {};\n");
-    settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId, { cliSummary: summary("Done in my worktree.") }));
+    settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId, { cliSummary: summary("Done in my worktree.") }));
     const note = lastNote(fixture);
     assert.ok(note.includes("member.ts"), note);
     assert.ok(!note.includes("lead.ts"), note);
@@ -209,8 +181,8 @@ describe("goal dispatch settle report", () => {
   });
 
   it("nativeSubagent events do not settle or write a report", async () => {
-    const { fixture, sessionId } = await dispatched({ git: true });
-    assert.deepEqual(settleGoalDispatchFromHook(fixture.db, hook(fixture, sessionId, { nativeSubagent: true, cliSummary: summary("sub") })), []);
+    const { fixture, sessionId } = await dispatched();
+    assert.deepEqual(settleFleetDispatchFromHook(fixture.db, hook(fixture, sessionId, { nativeSubagent: true, cliSummary: summary("sub") })), []);
     assert.equal(fixture.store.listTasks(fixture.goalId).find(t => t.id === fixture.taskId)!.dispatch_status, "running");
     assert.equal(fixture.store.recentJournal(fixture.goalId).some(e => e.note.includes("CLI report")), false);
   });

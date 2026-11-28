@@ -67,13 +67,14 @@ it('rejects unknown command methods and extra protocol fields', () => {
     deviceId: randomUUID(),
     commandId: randomUUID(),
     authorityRevision: 1,
-    type: 'goal.answer',
+    type: 'run.stop',
     createdAt: Date.now(),
     expiresAt: Date.now() + 60_000,
     payloadDigest: randomBytes(32).toString('hex')
   };
-  assert.equal(companionCommandEnvelopeSchema.parse(command).type, 'goal.answer');
+  assert.equal(companionCommandEnvelopeSchema.parse(command).type, 'run.stop');
   assert.throws(() => companionCommandEnvelopeSchema.parse({ ...command, type: 'shell.run' }));
+  assert.throws(() => companionCommandEnvelopeSchema.parse({ ...command, type: 'goal.answer' }));
   assert.throws(() => companionCommandEnvelopeSchema.parse({ ...command, arbitraryHttpPath: '/api/v1/projects' }));
 });
 

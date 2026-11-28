@@ -1589,68 +1589,6 @@ export const copilotRuns = sqliteTable("copilot_runs", {
 }, (table) => ({ requestIdentity: uniqueIndex("idx_copilot_request_identity").on(table.userId,table.conversationId,table.clientRequestId).where(sql`${table.clientRequestId} IS NOT NULL`), tenantIdentity: uniqueIndex("idx_copilot_run_tenant").on(table.userId,table.id), activeConversation: uniqueIndex("idx_copilot_active_conversation").on(table.userId,table.conversationId).where(sql`${table.runtimeVersion} = 1 AND ${table.status} IN ('pending','running','awaiting_approval')`), conversationLookup: index("idx_copilot_runs_conversation_created").on(table.conversationId, table.createdAt), userLookup: index("idx_copilot_runs_user_created").on(table.userId, table.createdAt), goalLookup: index("idx_copilot_runs_goal").on(table.goalId) }));
 
 // ---------------------------------------------------------------------------
-// Copilot Goal mode (live): goal-driven multi-run execution. The goal store
-// service owns these tables through parameterized raw SQL; the declarations
-// exist for migration generation, exactly like the historical Copilot tables.
-// ---------------------------------------------------------------------------
-
-export const copilotGoals = sqliteTable("copilot_goals", {
-  id: text("id").primaryKey().$defaultFn(() => randomUUID()),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  conversationId: text("conversation_id").notNull().references(() => copilotConversations.id, { onDelete: "cascade" }),
-  projectId: text("project_id"),
-  title: text("title").notNull(),
-  spec: text("spec").notNull(),
-  status: text("status").notNull().default("active"), // active | paused | completed | blocked | cancelled
-  blockedReason: text("blocked_reason"),
-  pendingQuestion: text("pending_question"),
-  grantsJson: text("grants_json").notNull().default("[]"),
-  workspaceKind: text("workspace_kind"), // copy | worktree
-  workspacePath: text("workspace_path"),
-  workspaceBranch: text("workspace_branch"),
-  workspaceBaseCommit: text("workspace_base_commit"),
-  workspaceTargetBranch: text("workspace_target_branch"),
-  // 0 = single-run plan execution goal: pauses after each settled run instead of auto-continuing (migration 0156).
-  autoContinue: integer("auto_continue").notNull().default(1),
-  singleRunRequestId: text("single_run_request_id"),
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
-  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()).$onUpdateFn(() => new Date()),
-  completedAt: integer("completed_at", { mode: "timestamp" })
-}, (table) => ({
-  tenant: uniqueIndex("idx_copilot_goal_tenant").on(table.userId, table.id),
-  conversationLookup: index("idx_copilot_goals_conversation").on(table.userId, table.conversationId),
-  autoContinueCheck: check("copilot_goals_auto_continue_check", sql`${table.autoContinue} IN (0, 1)`)
-}));
-
-export const copilotGoalTasks = sqliteTable("copilot_goal_tasks", {
-  id: text("id").primaryKey().$defaultFn(() => randomUUID()),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  goalId: text("goal_id").notNull(),
-  seq: integer("seq").notNull(),
-  description: text("description").notNull(),
-  status: text("status").notNull().default("pending"), // pending | in_progress | passes | failed | cancelled
-  evidence: text("evidence"),
-  verifyCommand: text("verify_command"),
-  verifiedAt: integer("verified_at"),
-  verifyExitCode: integer("verify_exit_code"),
-  dispatchedSessionId: text("dispatched_session_id"),
-  dispatchStatus: text("dispatch_status"), // running | completed | failed | ended
-  dispatchUpdatedAt: integer("dispatch_updated_at"),
-  workItemId: text("work_item_id"), // linked project board work item
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
-  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()).$onUpdateFn(() => new Date())
-}, (table) => ({ goalSeq: uniqueIndex("idx_copilot_goal_tasks_goal_seq").on(table.goalId, table.seq), workItem: uniqueIndex("idx_copilot_goal_tasks_work_item").on(table.userId, table.goalId, table.workItemId).where(sql`${table.workItemId} IS NOT NULL`), goalParent: foreignKey({ columns: [table.userId, table.goalId], foreignColumns: [copilotGoals.userId, copilotGoals.id] }).onDelete("cascade") }));
-
-export const copilotGoalJournal = sqliteTable("copilot_goal_journal", {
-  id: text("id").primaryKey().$defaultFn(() => randomUUID()),
-  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  goalId: text("goal_id").notNull(),
-  runId: text("run_id"),
-  note: text("note").notNull(),
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date())
-}, (table) => ({ goalCreated: index("idx_copilot_goal_journal_goal_created").on(table.goalId, table.createdAt), goalParent: foreignKey({ columns: [table.userId, table.goalId], foreignColumns: [copilotGoals.userId, copilotGoals.id] }).onDelete("cascade") }));
-
-// ---------------------------------------------------------------------------
 // Fleet (migration 0154): a standing per-project agent team. FleetStore owns
 // these tables through parameterized raw SQL; timestamps are epoch ms.
 // ---------------------------------------------------------------------------

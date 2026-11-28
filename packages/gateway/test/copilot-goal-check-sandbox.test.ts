@@ -24,8 +24,10 @@ import {
   prepareCheckSandbox, setGoalCheckSandboxMode, toolchainReadRoots
 } from "../src/services/agent/command-sandbox.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
-import { ensureGoalSandbox, goalSandboxDir, runSandboxCommand, sandboxCommandEnv } from "../src/services/agent/goal-sandbox.js";
+import { runSandboxCommand, sandboxCommandEnv } from "../src/services/agent/goal-sandbox.js";
+import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
+import type { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { addGitProject, createTestFleet, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry, type AgentToolContext } from "../src/services/agent/tool-registry.js";
@@ -56,7 +58,7 @@ const profileInput = {
   denyRead: ["/state", "/Users/owner/project"], allowRead: ["/Users/owner/project/.git", "/Users/owner/.nvm/versions"]
 };
 
-describe("goal check sandbox profile", () => {
+describe("fleet check sandbox profile", () => {
   it("orders rules so the write denies and read re-allows win", () => {
     const lines = buildSeatbeltProfile(profileInput).split("\n");
     const index = (prefix: string) => lines.findIndex(line => line.startsWith(prefix));
@@ -224,13 +226,15 @@ describe("unsandboxed checks in the approval gate", () => {
   after(() => { for (const db of dbs) if (db.open) db.close(); });
   afterEach(() => setMode(undefined));
 
-  /** A granted goal run whose model asks for one goal_run_checks call; the tool body is a stub, the gate is real. */
+  /** A granted fleet run whose model asks for one goal_run_checks call; the tool body is a stub, the gate is real. */
   async function gateRun(input: Record<string, unknown>, admission: { executionMode?: "coding" } = {}) {
     const db = createDb();
     dbs.push(db);
     const user = new UserRepository(db).create(`gate-${randomUUID()}@example.com`, "hash");
     const log = new CopilotConversationLog(db, user.id);
-    const conversation = log.createConversation();
+    const { projectId: fleetProjectId } = addGitProject(db, user.id, { "README.md": "# Gate\n" }, "gate-fleet");
+    const { fleet } = createTestFleet(db, user.id, fleetProjectId, ["sandbox_checks"]);
+    const conversation = { id: fleet.conversation_id };
     let executed = 0;
     const registry = createAgentToolRegistry([{
       name: "goal_run_checks", description: "gate fixture", risk: "operate", requiresApproval: true,
@@ -240,8 +244,8 @@ describe("unsandboxed checks in the approval gate", () => {
     const orchestrator = createCopilotOrchestrator({
       db, masterKey: process.env.FORGEBADGER_MASTER_KEY!, toolRegistry: registry, llm: checkCallingLlm(JSON.stringify(input)), eventBus: new ForgeBadgerEventBus()
     });
-    const goalId = new CopilotGoalStore(db, user.id).createGoal({ conversationId: conversation.id, title: "Granted", spec: "s", grants: ["sandbox_checks"] }).id;
-    // A coding sub-run is admitted under a live parent goal run of the same project (as goal_delegate does).
+    const goalId = fleet.id;
+    // A coding sub-run is admitted under a live parent fleet run of the same project (as goal_delegate does).
     let delegation = {};
     let runConversationId = conversation.id;
     if (admission.executionMode === "coding") {
@@ -251,7 +255,7 @@ describe("unsandboxed checks in the approval gate", () => {
       db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
         VALUES(?,?,?,'running',?,1,?,?,?)`).run(parentRunId, user.id, conversation.id, goalId, JSON.stringify({ userId: user.id, conversationId: conversation.id, userText: "goal", source: "user", projectId, goalId }), Date.now(), Date.now());
       delegation = { executionMode: "coding", projectId, parentRunId };
-      runConversationId = log.createConversation("Goal coding").id;
+      runConversationId = log.createConversation("Fleet coding").id;
     }
     const coding = admission.executionMode === "coding";
     const runId = await orchestrator.enqueue({ userId: user.id, conversationId: runConversationId, userText: "verify", source: "user", clientRequestId: randomUUID(), ...(coding ? {} : { goalId }), ...delegation });
@@ -304,7 +308,7 @@ describe("unsandboxed checks in the approval gate", () => {
     assert.equal(run.pending.length, 0, "a sub-run must never park on an approval");
     const results = run.toolResults().join("\n");
     assert.match(results, /unsandboxed: true needs the owner to approve that exact call/);
-    assert.match(results, /parent goal run must perform the unsandboxed step/);
+    assert.match(results, /parent fleet run must perform the unsandboxed step/);
   });
 
   it("keeps today's grant behaviour when isolation is off", async () => {
@@ -320,40 +324,33 @@ interface ToolFixture {
   goalId: string;
   projectDir: string;
   sandboxDir: string;
-  store: CopilotGoalStore;
+  store: FleetStore;
   run(input: unknown, context?: Partial<AgentToolContext>): Promise<Record<string, unknown>>;
 }
 
-function toolFixture(): ToolFixture {
+async function toolFixture(): Promise<ToolFixture> {
   const db = createDb();
   const user = new UserRepository(db).create(`tool-${randomUUID()}@example.com`, "hash");
-  const projectDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-check-sandbox-project-")));
-  fs.writeFileSync(path.join(projectDir, "calc.txt"), "1+1\n");
-  fs.writeFileSync(path.join(projectDir, ".env"), "PROJECT_SECRET=1\n");
-  const projectId = randomUUID();
-  db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)").run(projectId, user.id, "checks", projectDir, "claude", "active");
-  const conversation = new CopilotConversationLog(db, user.id).createConversation();
-  const store = new CopilotGoalStore(db, user.id);
-  const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Sandbox goal", spec: "verify" }).id;
-  const runId = randomUUID();
-  db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
-    VALUES(?,?,?,'running',?,1,'{}',?,?)`).run(runId, user.id, conversation.id, goalId, Date.now(), Date.now());
-  const sandboxDir = goalSandboxDir(db, goalId);
-  ensureGoalSandbox(projectDir, sandboxDir);
+  const { projectId, projectDir } = addGitProject(db, user.id, { "calc.txt": "1+1\n", ".env": "PROJECT_SECRET=1\n" }, "checks");
+  const { store, fleet } = createTestFleet(db, user.id, projectId);
+  const goalId = fleet.id;
+  const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
+  await ensureGoalWorkspace(db, user.id, store.getGoal(goalId)!, { id: projectId, path: projectDir });
+  const sandboxDir = path.join(goalWorktreeBase(db), goalId);
   const tool = createGoalSandboxTools().find(entry => entry.name === "goal_run_checks")!;
   const base = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return { db, goalId, projectDir, sandboxDir, store, run: (input, context) => tool.execute(input, { ...base, ...context }) as Promise<Record<string, unknown>> };
 }
 
-describe("goal_run_checks under the isolation mode", () => {
+describe("goal_run_checks under the isolation mode on a fleet", () => {
   const dbs: Database.Database[] = [];
-  function tracked(): ToolFixture { const fixture = toolFixture(); dbs.push(fixture.db); return fixture; }
+  async function tracked(): Promise<ToolFixture> { const fixture = await toolFixture(); dbs.push(fixture.db); return fixture; }
   after(() => { for (const db of dbs) if (db.open) db.close(); });
   afterEach(() => setMode(undefined));
 
   it("returns today's result shape and verify record when isolation is off", async () => {
     setMode("off");
-    const fixture = tracked();
+    const fixture = await tracked();
     const taskId = fixture.store.addTasks(fixture.goalId, [{ description: "calc", verifyCommand: "cat calc.txt" }])[0]!.id;
     const result = await fixture.run({ command: "cat calc.txt", taskId, unsandboxed: true });
     assert.equal(result.exitCode, 0);
@@ -364,7 +361,7 @@ describe("goal_run_checks under the isolation mode", () => {
 
   it("refuses an unsandboxed call that is not an owner-approved action or comes from a sub-run", async () => {
     setMode("on");
-    const fixture = tracked();
+    const fixture = await tracked();
     const marker = path.join(fixture.sandboxDir, "ran.txt");
     const refused = (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_UNSANDBOXED_APPROVAL";
     await assert.rejects(fixture.run({ command: "touch ran.txt", unsandboxed: true }), refused);
@@ -377,7 +374,7 @@ describe("goal_run_checks under the isolation mode", () => {
 
   it("refuses to run instead of falling back when the host cannot isolate", { skip: isolationAvailable ? "host can isolate" : false }, async () => {
     setMode("on");
-    const fixture = tracked();
+    const fixture = await tracked();
     await assert.rejects(fixture.run({ command: "touch ran.txt" }),
       (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_SANDBOX_UNAVAILABLE" && /unsandboxed: true/u.test(error.message));
     assert.equal(fs.existsSync(path.join(fixture.sandboxDir, "ran.txt")), false);
@@ -385,7 +382,7 @@ describe("goal_run_checks under the isolation mode", () => {
 
   it("runs the check inside the sandbox and marks the verify record", darwinOnly, async () => {
     setMode("on");
-    const fixture = tracked();
+    const fixture = await tracked();
     const taskId = fixture.store.addTasks(fixture.goalId, [{ description: "calc", verifyCommand: "cat calc.txt && echo ok > out.txt" }])[0]!.id;
     const result = await fixture.run({ command: "cat calc.txt && echo ok > out.txt", taskId });
     assert.equal(result.exitCode, 0, String(result.stderr));
@@ -416,7 +413,7 @@ describe("seatbelt enforcement on a linked worktree", darwinOnly, () => {
     fs.writeFileSync(path.join(project, ".env"), "PROJECT_SECRET=1\n");
     git(project, "add", "a.txt", ".gitignore");
     git(project, "commit", "-qm", "init");
-    git(project, "worktree", "add", "-q", "-b", "forgebadger/goal-g1", workspace);
+    git(project, "worktree", "add", "-q", "-b", "forgebadger/fleet-g1", workspace);
     fs.writeFileSync(path.join(root, "state", "forgebadger.db"), "db\n");
   }
   after(() => fs.rmSync(root, { recursive: true, force: true }));

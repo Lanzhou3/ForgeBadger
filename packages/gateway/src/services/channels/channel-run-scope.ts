@@ -58,10 +58,10 @@ function currentScope(db: Database, userId: string, conversationId: string): Cha
     }) };
 }
 
-/** Project of a run scope id (goal or fleet), tenant scoped. */
+/** Project of a run scope id (a fleet), tenant scoped. */
 function scopeProject(db: Database, userId: string, scopeId: string): { project_id: string | null } | undefined {
-  return db.prepare('SELECT project_id FROM copilot_goals WHERE user_id=? AND id=? UNION ALL SELECT project_id FROM fleets WHERE user_id=? AND id=? LIMIT 1')
-    .get(userId, scopeId, userId, scopeId) as { project_id: string | null } | undefined;
+  return db.prepare('SELECT project_id FROM fleets WHERE user_id=? AND id=?')
+    .get(userId, scopeId) as { project_id: string | null } | undefined;
 }
 
 function prepareConversationProject(db: Database, userId: string, input: TurnInput): TurnInput {

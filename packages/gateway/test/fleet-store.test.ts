@@ -13,7 +13,6 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { isFleetStore, scopeKind, workStore } from "../src/services/agent/work-store.js";
 import { FleetStore, normalizeFileScope, parseFileScope } from "../src/services/fleet/fleet-store.js";
@@ -111,7 +110,7 @@ describe("FleetStore", () => {
     assert.deepEqual(f.other.listTasks(fleet.id), []);
     assert.deepEqual(f.other.recentJournal(fleet.id), []);
     assert.equal(scopeKind(f.db, f.otherId, fleet.id), undefined);
-    assert.equal(isFleetStore(workStore(f.db, f.otherId, fleet.id)), false);
+    assert.equal(workStore(f.db, f.otherId, fleet.id).getGoal(fleet.id), undefined, "the shared work store resolves nothing across tenants");
     assert.throws(() => f.other.updateFleet(fleet.id, { title: "stolen" }), rejectsWith("COPILOT_NOT_FOUND"));
     assert.throws(() => f.other.setStatus(fleet.id, "paused"), rejectsWith("COPILOT_NOT_FOUND"));
     assert.throws(() => f.other.addTask(fleet.id, { description: "x", createdBy: "owner" }), rejectsWith("COPILOT_NOT_FOUND"));
@@ -141,8 +140,6 @@ describe("FleetStore", () => {
       [fleet.id, "standing orders", "active", null, null, null, f.projectId, fleet.conversation_id]);
     const [task] = f.store.addTasks(fleet.id, [{ description: "Lead task", verifyCommand: "make check" }]);
     assert.deepEqual([task!.goal_id, task!.fleet_id, task!.seq, task!.created_by, task!.verify_command], [fleet.id, fleet.id, 1, "lead", "make check"]);
-    const goalStore = new CopilotGoalStore(f.db, f.userId);
-    assert.equal(goalStore.getGoal(fleet.id), undefined, "a fleet id never resolves as a goal");
   });
 
   it("keeps the goal execution gates on tasks", () => {

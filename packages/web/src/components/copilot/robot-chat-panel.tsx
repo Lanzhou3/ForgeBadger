@@ -675,7 +675,7 @@ export function RobotChatPanel({
                 modelId,
                 busy: isBusy || controller.sending || controller.editSubmitting || projectSaving || savingPreferences || modeSaving,
                 onConfirmation: (receipt) => {
-                  if (conversationId && controller.refreshConfirmedPlan(conversationId, projectId, receipt) && receipt && receipt.action !== "save") {
+                  if (conversationId && controller.refreshConfirmedPlan(conversationId, projectId, receipt) && receipt?.action === "execute") {
                     // The server already left Plan Mode on confirmation; mirror it without a second PATCH.
                     setLocalMode("execute");
                   }

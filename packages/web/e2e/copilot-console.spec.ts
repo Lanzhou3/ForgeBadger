@@ -120,7 +120,6 @@ async function mockCopilotApis(page: Page) {
       "/api/v1/copilot/skills": { skills: [] },
       "/api/v1/copilot/connections": { connections: [] },
       "/api/v1/copilot/machine-roots": { roots: [] },
-      "/api/v1/copilot/goals": { goals: [] },
       "/api/v1/copilot/commands": { commands: [] },
       "/api/v1/copilot/memory/entries": { entries: [] },
       "/api/v1/runtime-settings": { readonly: true, settings: [] },

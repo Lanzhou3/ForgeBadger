@@ -18,7 +18,6 @@ import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/
 import { createAgentToolRegistry, type AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { computeToolSurface, FLEET_TOOLS, GOAL_TOOLS } from "../src/services/agent/tool-surface.js";
 import { goalGrantForTool } from "../src/services/agent/goal-grants.js";
-import { evaluateGoalContinuation, settleGoalDispatchFromHook } from "../src/services/agent/goal-driver.js";
 import { REVIEW_REPORT_FILE, settleGoalReviewFromHook } from "../src/services/agent/goal-review.js";
 import { goalTeamView } from "../src/services/agent/goal-team-view.js";
 import { createGoalTools } from "../src/services/agent/tools/goals.js";
@@ -29,7 +28,8 @@ import { createGoalReviewTools } from "../src/services/agent/tools/goal-review.j
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
-import { fleetContextMessage, scopeContextMessage } from "../src/services/fleet/fleet-context.js";
+import { settleFleetDispatchFromHook } from "../src/services/fleet/fleet-worker.js";
+import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
 import { ForgeBadgerEventBus, type ForgeBadgerEvent } from "../src/services/event-bus.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
 
@@ -147,7 +147,6 @@ describe("goal execution machinery on a fleet scope", () => {
     assert.equal(tasks.length, 2);
     assert.deepEqual(tasks.map(task => [task.goal_id, task.created_by]), [[f.fleetId, "lead"], [f.fleetId, "lead"]]);
     assert.equal((f.db.prepare("SELECT count(*) AS count FROM project_manager_work_items WHERE user_id=?").get(f.userId) as { count: number }).count, 0);
-    assert.equal((f.db.prepare("SELECT count(*) AS count FROM copilot_goal_tasks").get() as { count: number }).count, 0);
     const [taskA, shared] = tasks.map(task => task.id) as [string, string];
 
     // Shared-tree dispatch: the fleet worktree on forgebadger/fleet-<id>, member recorded.
@@ -159,10 +158,9 @@ describe("goal execution machinery on a fleet scope", () => {
     assert.deepEqual([fleetRow.workspace_kind, fleetRow.workspace_branch, fleetRow.workspace_target_branch], ["worktree", `forgebadger/fleet-${f.fleetId}`, "main"]);
     assert.equal(f.store.getTask(f.fleetId, shared)!.member_id, "claude-a");
     assert.equal(f.store.getTask(f.fleetId, shared)!.dispatch_status, "running");
-    // The goal driver's hook path does not settle fleet tasks (the fleet inbox will).
-    assert.deepEqual(settleGoalDispatchFromHook(f.db, hookEvent(f, first.sessionId)), []);
-    assert.equal(f.store.getTask(f.fleetId, shared)!.dispatch_status, "running");
-    f.store.settleDispatch(shared, "completed");
+    // The fleet worker's turn-end hook settles the dispatch and enqueues member_turn_ended.
+    assert.deepEqual(settleFleetDispatchFromHook(f.db, hookEvent(f, first.sessionId)), [{ userId: f.userId, fleetId: f.fleetId }]);
+    assert.equal(f.store.getTask(f.fleetId, shared)!.dispatch_status, "completed");
 
     // Parallel dispatch into a task worktree.
     const second = await run<{ sessionId: string; workspace: string }>(f, "goal_dispatch_task", { taskId: taskA, memberId: "claude-b", instructions: "build A", parallel: true });
@@ -208,34 +206,23 @@ describe("goal execution machinery on a fleet scope", () => {
 
     // The fleet context reflects the board.
     const message = fleetContextMessage(f.db, f.userId, f.fleetId)!;
-    assert.equal(scopeContextMessage(f.db, f.userId, f.fleetId), message);
     assert.match(message, /^Fleet lead run/);
     for (const part of [`"id":"${taskA}"`, '"status":"passes"', '"memberId":"claude-b"', '"isolatedWorktree":true', '"verdict":"approve"', "do not wait"])
       assert.ok(message.includes(part), part);
-
-    // Goal continuation never runs on a fleet scope.
-    let enqueued = 0;
-    const decision = evaluateGoalContinuation({ db: f.db, masterKey, eventBus: new ForgeBadgerEventBus(), sessionManager: f.sessionManager } as never,
-      f.userId, f.fleetId, () => { enqueued += 1; return randomUUID(); });
-    assert.deepEqual([decision.action, enqueued], ["inactive", 0]);
 
     // The project repository never moved.
     assert.deepEqual(projectState(f.projectDir), before);
   });
 
-  it("hides goal_ask_user in fleet runs and keeps the goal tools", () => {
+  it("shows the goal_* execution tools and fleet tools to fleet runs only", () => {
     const registry = createAgentToolRegistry(allTools());
     const visible = (input: { goalId?: string; fleet?: boolean }) =>
       new Set(computeToolSurface({ source: "user", ...input }, { registry, hasSessionManager: true }).visible.map(entry => entry.name));
     const fleetRun = visible({ goalId: randomUUID(), fleet: true });
-    const goalRun = visible({ goalId: randomUUID() });
-    assert.equal(fleetRun.has("goal_ask_user"), false);
-    assert.equal(goalRun.has("goal_ask_user"), true);
-    for (const name of GOAL_TOOLS) if (name !== "goal_ask_user") assert.ok(fleetRun.has(name), name);
+    const plainRun = visible({});
+    assert.equal(allTools().some(entry => entry.name === "goal_ask_user"), false, "goal_ask_user no longer exists");
+    for (const name of GOAL_TOOLS) { assert.ok(fleetRun.has(name), name); assert.equal(plainRun.has(name), false, name); }
     assert.ok(FLEET_TOOLS instanceof Set);
-    // goal_ask_user refuses a fleet scope even if called directly.
-    const f = tracked(fixture());
-    return assert.rejects(run(f, "goal_ask_user", { question: "?" }), rejectsWith("COPILOT_GOAL_STATE"));
   });
 
   it("admits fleet runs only on the fleet conversation, injects the fleet context, and honours fleet grants", async () => {
@@ -256,7 +243,6 @@ describe("goal execution machinery on a fleet scope", () => {
     await orchestrator.executeRun(f.userId, runId);
     assert.equal(new CopilotConversationLog(f.db, f.userId).getRun(runId)?.status, "completed");
     assert.ok(seen[0]!.tools.includes("goal_dispatch_task"));
-    assert.equal(seen[0]!.tools.includes("goal_ask_user"), false, "the orchestrator computes the fleet flag itself");
     assert.ok(seen[0]!.messages.includes("Fleet lead run"));
     const row = f.store.getTask(f.fleetId, task.id)!;
     assert.deepEqual([row.dispatch_status, row.member_id], ["running", "claude-a"]);

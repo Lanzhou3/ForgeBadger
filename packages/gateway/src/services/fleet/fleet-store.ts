@@ -292,16 +292,6 @@ export class FleetStore implements WorkStore {
     return this.getTask(fleetId, taskId);
   }
 
-  /** Owner decision taken on the linked project board work item (same semantics as goals). */
-  settleFromBoard(fleetId: string, taskId: string, status: 'passes' | 'cancelled' | 'in_progress', note: string): FleetTaskRow | undefined {
-    const existing = this.getTask(fleetId, taskId);
-    if (!existing || existing.status === status) return undefined;
-    const evidence = existing.evidence?.trim() ? `${existing.evidence}\n${note}` : note;
-    this.db.prepare('UPDATE fleet_tasks SET status=?, evidence=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
-      .run(status, evidence, Date.now(), this.userId, fleetId, taskId);
-    return this.getTask(fleetId, taskId);
-  }
-
   markTaskVerified(fleetId: string, taskId: string, exitCode: number, evidenceSummary: string): FleetTaskRow {
     const existing = this.getTask(fleetId, taskId);
     if (!existing) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
@@ -455,10 +445,6 @@ export class FleetStore implements WorkStore {
     if (FINAL_BOARD_STATUSES.includes(item.status)) throw invalid(`Work item "${item.title}" is already ${item.status}`);
     if (this.db.prepare('SELECT 1 FROM fleet_tasks WHERE user_id=? AND fleet_id=? AND work_item_id=?').get(this.userId, fleet.id, id))
       throw invalid(`Work item "${item.title}" is already linked to a task of this fleet`);
-    // Symmetric to goal adoption: a live goal task already mirrors this item.
-    if (this.db.prepare(`SELECT 1 FROM copilot_goal_tasks t JOIN copilot_goals g ON g.id=t.goal_id AND g.user_id=t.user_id
-        WHERE t.user_id=? AND t.work_item_id=? AND t.status NOT IN ('passes','cancelled') AND g.status NOT IN ('completed','cancelled') LIMIT 1`).get(this.userId, id))
-      throw invalid(`Work item "${item.title}" is already linked to an open goal`);
     return id;
   }
 }

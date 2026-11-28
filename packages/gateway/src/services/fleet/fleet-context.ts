@@ -1,6 +1,5 @@
 import type { Database } from '../../db/types.js';
 import { GOAL_GRANT_TOOLS, parseGoalGrants } from '../agent/goal-grants.js';
-import { goalContextMessage } from '../agent/goal-context.js';
 import { reviewSummaryForModel } from '../agent/goal-review.js';
 import { taskWorktreeExists } from '../agent/goal-task-workspace.js';
 import { copilotTeamRoster, rosterForModel } from '../agent/team-roster.js';
@@ -78,11 +77,6 @@ function selectBoardTasks(tasks: FleetTaskRow[]): {
     passedTotal: closed.filter(task => task.status === 'passes').length,
     cancelledTotal: closed.filter(task => task.status === 'cancelled').length
   };
-}
-
-/** Goal scope → goal context; fleet scope → fleet context; unknown → nothing. */
-export function scopeContextMessage(db: Database, userId: string, scopeId: string): string | undefined {
-  return scopeKind(db, userId, scopeId) === 'fleet' ? fleetContextMessage(db, userId, scopeId) : goalContextMessage(db, userId, scopeId);
 }
 
 export function fleetContextMessage(db: Database, userId: string, fleetId: string): string | undefined {

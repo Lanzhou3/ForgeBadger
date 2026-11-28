@@ -12,16 +12,15 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { SessionRepository } from "../src/db/repositories/session-repository.js";
-import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
-import { syncGoalFromBoard } from "../src/services/agent/goal-board.js";
-import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore, type GoalRow } from "../src/services/agent/goal-store.js";
+import type { GoalRow } from "../src/services/agent/goal-store.js";
+import type { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
+import { addGitProject, createTestFleet, gitIn as git, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { ensureGoalWorkspace, GOAL_MANAGED_PATHS } from "../src/services/agent/goal-workspace.js";
 import {
-  boardIntegrationInFlight, cleanupIntegratedTaskWorkspaces, ensureTaskWorkspace, existingTaskWorkspace, integrateTaskWorkspace, listTaskWorkspaceChanges, listUnintegratedTasks,
+  cleanupIntegratedTaskWorkspaces, ensureTaskWorkspace, existingTaskWorkspace, integrateTaskWorkspace, listTaskWorkspaceChanges, listUnintegratedTasks,
   taskWorkspaceState, taskWorkspaceStatus
 } from "../src/services/agent/goal-task-workspace.js";
-import { goalContextMessage } from "../src/services/agent/goal-context.js";
 import { goalCheckSandboxCapability, prepareCheckSandbox, stateRootOf } from "../src/services/agent/command-sandbox.js";
 import { runSandboxCommand, sandboxCommandEnv } from "../src/services/agent/goal-sandbox.js";
 import { createGoalSandboxTools } from "../src/services/agent/tools/goal-sandbox.js";
@@ -36,14 +35,6 @@ import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-task-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
-    cwd, encoding: "utf8",
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Owner", GIT_AUTHOR_EMAIL: "owner@example.com",
-      GIT_COMMITTER_NAME: "Owner", GIT_COMMITTER_EMAIL: "owner@example.com" }
-  }).trim();
-}
-
 function createDb(): Database.Database {
   const db = new Database(":memory:");
   migrate(drizzle(db), { migrationsFolder: path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/db/migrations") });
@@ -51,32 +42,20 @@ function createDb(): Database.Database {
 }
 
 interface Fixture {
-  db: Database.Database; userId: string; projectDir: string; store: CopilotGoalStore; goalId: string;
+  db: Database.Database; userId: string; projectDir: string; store: FleetStore; goalId: string;
   taskA: string; taskB: string; context: AgentToolContext; project: { id: string; path: string };
   goal(): GoalRow;
 }
 
-function fixture(options: { git: boolean } = { git: true }): Fixture {
+function fixture(): Fixture {
   const db = createDb();
   const user = new UserRepository(db).create(`task-ws-${randomUUID()}@example.com`, "hash");
-  const projectDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-task-project-")));
-  fs.writeFileSync(path.join(projectDir, "README.md"), "line1\nline2\nline3\n");
-  fs.writeFileSync(path.join(projectDir, ".gitignore"), "node_modules\n");
-  if (options.git) {
-    git(projectDir, "init", "-q", "-b", "main");
-    git(projectDir, "add", "-A");
-    git(projectDir, "commit", "-q", "-m", "initial");
-  }
-  const projectId = randomUUID();
-  db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)").run(projectId, user.id, "p", projectDir, "claude", "active");
-  const conversation = new CopilotConversationLog(db, user.id).createConversation();
-  const store = new CopilotGoalStore(db, user.id);
-  const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Team goal", spec: "s" }).id;
+  const { projectId, projectDir } = addGitProject(db, user.id, { "README.md": "line1\nline2\nline3\n", ".gitignore": "node_modules\n" }, "p");
+  const { store, fleet } = createTestFleet(db, user.id, projectId);
+  const goalId = fleet.id;
   const [a, b] = store.addTasks(goalId, [
     { description: "Task A", verifyCommand: "test -f feat-a.txt" }, { description: "Task B", verifyCommand: "test -f feat-b.txt" }]);
-  const runId = randomUUID();
-  db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
-    VALUES(?,?,?,'running',?,1,'{}',?,?)`).run(runId, user.id, conversation.id, goalId, Date.now(), Date.now());
+  const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
   return {
     db, userId: user.id, projectDir, store, goalId, taskA: a!.id, taskB: b!.id, project: { id: projectId, path: projectDir },
     context: { db, userId: user.id, masterKey: "k", runId } as AgentToolContext, goal: () => store.getGoal(goalId)!
@@ -97,7 +76,7 @@ function treeState(dir: string, files: string[]): Record<string, string | null> 
   return out;
 }
 
-describe("goal task worktrees", () => {
+describe("fleet task worktrees", () => {
   const dbs: Database.Database[] = [];
   function tracked(f: Fixture): Fixture { dbs.push(f.db); return f; }
   beforeEach(() => setCopilotTeamRoster(defaultCopilotTeam()));
@@ -108,7 +87,7 @@ describe("goal task worktrees", () => {
     return goalWs;
   }
 
-  it("forks from the goal tip including uncommitted goal edits, excluding managed hook files", async () => {
+  it("forks from the fleet tip including uncommitted goal edits, excluding managed hook files", async () => {
     const f = tracked(fixture());
     const before = projectState(f.projectDir);
     const goalWs = await ready(f);
@@ -245,39 +224,34 @@ describe("goal task worktrees", () => {
     assert.equal((await taskWorkspaceStatus(f.db, f.goal(), f.taskA)).integrated, false);
   });
 
-  it("refuses copy-sandbox goals, foreign tasks and non-UUID task ids", async () => {
-    const copy = tracked(fixture({ git: false }));
-    await ensureGoalWorkspace(copy.db, copy.userId, copy.goal(), copy.project);
-    assert.equal(copy.goal().workspace_kind, "copy");
-    await assert.rejects(ensureTaskWorkspace(copy.db, copy.userId, copy.goal(), copy.taskA), rejectsWith("COPILOT_GOAL_TASK_WORKSPACE_UNAVAILABLE"));
-    assert.equal(existingTaskWorkspace(copy.db, copy.goal(), copy.taskA), undefined);
+  it("refuses foreign tasks and non-UUID task ids", async () => {
     const f = tracked(fixture());
     await ready(f);
     await assert.rejects(ensureTaskWorkspace(f.db, f.userId, f.goal(), randomUUID()), rejectsWith("COPILOT_NOT_FOUND"));
-    f.db.prepare("INSERT INTO copilot_goal_tasks(id,user_id,goal_id,seq,description,status,created_at,updated_at) VALUES(?,?,?,?,?,'pending',1,1)")
+    f.db.prepare("INSERT INTO fleet_tasks(id,user_id,fleet_id,seq,description,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'pending','lead',1,1)")
       .run("../evil", f.userId, f.goalId, 9, "bad id");
     await assert.rejects(ensureTaskWorkspace(f.db, f.userId, f.goal(), "../evil"), rejectsWith("COPILOT_GOAL_TASK_WORKSPACE_UNAVAILABLE"));
     assert.equal(existingTaskWorkspace(f.db, f.goal(), "../evil"), undefined);
     assert.equal(fs.existsSync(path.join(stateRoot, "goal-worktrees", `tasks-${f.goalId}`, "..", "evil")), false);
   });
 
-  it("only resolves tasks of this goal (another goal's task id never maps to a path)", async () => {
+  it("only resolves tasks of this fleet (another fleet's task id never maps to a path)", async () => {
     const f = tracked(fixture());
     await ready(f);
-    const other = f.store.createGoal({ conversationId: (f.db.prepare("SELECT conversation_id AS c FROM copilot_goals WHERE id=?").get(f.goalId) as { c: string }).c,
-      projectId: f.project.id, title: "other", spec: "s" });
-    const [foreign] = f.store.addTasks(other.id, ["foreign"]);
-    await ensureTaskWorkspace(f.db, f.userId, f.store.getGoal(f.goalId)!, f.taskA);
+    const second = addGitProject(f.db, f.userId, { "other.txt": "x\n" }, "other-project");
+    const { store: otherStore, fleet: other } = createTestFleet(f.db, f.userId, second.projectId);
+    const [foreign] = otherStore.addTasks(other.id, ["foreign"]);
+    await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     assert.equal(existingTaskWorkspace(f.db, f.goal(), foreign!.id), undefined);
     await assert.rejects(ensureTaskWorkspace(f.db, f.userId, f.goal(), foreign!.id), rejectsWith("COPILOT_NOT_FOUND"));
   });
 
-  it("goal context marks isolated worktrees and teaches the parallel flow", async () => {
+  it("fleet context marks isolated worktrees and teaches the parallel flow", async () => {
     const f = tracked(fixture());
     setCopilotTeamRoster({ maxParallelWriters: 3, members: [{ id: "ada", name: "Ada", title: "", description: "", adapter: "claude", roles: ["writer"], enabled: true }] });
     await ready(f);
     await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
-    const message = goalContextMessage(f.db, f.userId, f.goalId)!;
+    const message = fleetContextMessage(f.db, f.userId, f.goalId)!;
     const parsed = JSON.parse(message.slice(message.indexOf("{"))) as { tasks: Array<{ id: string; isolatedWorktree?: boolean }>; instructions: string };
     assert.equal(parsed.tasks.find(t => t.id === f.taskA)?.isolatedWorktree, true);
     assert.equal(parsed.tasks.find(t => t.id === f.taskB)?.isolatedWorktree, undefined);
@@ -455,49 +429,6 @@ describe("goal task worktrees", () => {
     } finally { release(); }
   });
 
-  describe("owner acceptance on the project board", () => {
-    async function boardFixture() {
-      const f = tracked(fixture());
-      const goalWs = await ready(f);
-      const tools = createGoalTools();
-      const added = await tool(tools, "goal_add_tasks").execute({ descriptions: [{ description: "Board A", verifyCommand: "true" }, { description: "Board B", verifyCommand: "true" }] }, f.context) as
-        { tasks: Array<{ id: string; work_item_id: string }> };
-      const board = new ProjectManagerRepository(f.db, f.userId);
-      const accept = (taskIndex: number) => { board.updateWorkItemStatus(f.project.id, added.tasks[taskIndex]!.work_item_id, { status: "in_progress" }); board.updateWorkItemStatus(f.project.id, added.tasks[taskIndex]!.work_item_id, { status: "done", manualCompletionReason: "Reviewed by owner" }); };
-      const settled = (): Promise<void> => new Promise((resolve) => { syncGoalFromBoard(f.db, f.userId, f.goal(), resolve); setTimeout(resolve, 8000).unref(); });
-      return { f, goalWs, added: added.tasks, accept, settled };
-    }
-
-    it("integrates the task worktree first and then passes the task", async () => {
-      const { f, goalWs, added, accept, settled } = await boardFixture();
-      const ws = await ensureTaskWorkspace(f.db, f.userId, f.goal(), added[0]!.id);
-      fs.writeFileSync(path.join(ws.path, "board-a.txt"), "a\n");
-      accept(0);
-      // synchronous part leaves the task alone while the async integration runs
-      await settled();
-      assert.equal(f.store.listTasks(f.goalId).find(t => t.id === added[0]!.id)!.status, "passes");
-      assert.equal(fs.readFileSync(path.join(goalWs.path, "board-a.txt"), "utf8"), "a\n");
-      assert.deepEqual(await listUnintegratedTasks(f.db, f.goal()), []);
-    });
-
-    it("does not pass a task whose worktree conflicts, and journals why", async () => {
-      const { f, goalWs, added, accept, settled } = await boardFixture();
-      const a = await ensureTaskWorkspace(f.db, f.userId, f.goal(), added[0]!.id);
-      const b = await ensureTaskWorkspace(f.db, f.userId, f.goal(), added[1]!.id);
-      fs.writeFileSync(path.join(a.path, "README.md"), "line1\nA\nline3\n");
-      fs.writeFileSync(path.join(b.path, "README.md"), "line1\nB\nline3\n");
-      await integrateTaskWorkspace(f.db, f.userId, f.goal(), added[0]!.id);
-      accept(1);
-      const goalHead = git(goalWs.path, "rev-parse", "HEAD");
-      syncGoalFromBoard(f.db, f.userId, f.goal());
-      for (let i = 0; i < 80 && boardIntegrationInFlight(f.goalId); i += 1) await new Promise(done => setTimeout(done, 100));
-      assert.notEqual(f.store.listTasks(f.goalId).find(t => t.id === added[1]!.id)!.status, "passes");
-      assert.equal(git(goalWs.path, "rev-parse", "HEAD"), goalHead);
-      assert.ok(f.store.recentJournal(f.goalId, 10).some(entry => entry.note.includes("could not be integrated") && entry.note.includes("README.md")));
-      assert.deepEqual((await listUnintegratedTasks(f.db, f.goal())).map(t => t.taskId), [added[1]!.id]);
-    });
-  });
-
   describe("tools", () => {
     const checks = (name: string) => tool(createGoalSandboxTools(), name);
     const integrate = tool(createGoalIntegrateTools(), "goal_integrate_task");
@@ -552,9 +483,9 @@ describe("goal task worktrees", () => {
       const notReady = rejectsWith("COPILOT_GOAL_TASK_NOT_READY");
       await assert.rejects(integrate.execute({ taskId: f.taskA }, f.context), notReady, "no verify record");
       await checks("goal_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
-      f.db.prepare("UPDATE copilot_goal_tasks SET dispatched_session_id='s', dispatch_status='running', dispatch_updated_at=? WHERE id=?").run(Date.now(), f.taskA);
+      f.db.prepare("UPDATE fleet_tasks SET dispatched_session_id='s', dispatch_status='running', dispatch_updated_at=? WHERE id=?").run(Date.now(), f.taskA);
       await assert.rejects(integrate.execute({ taskId: f.taskA }, f.context), notReady, "dispatch running");
-      f.db.prepare("UPDATE copilot_goal_tasks SET dispatch_status='completed' WHERE id=?").run(f.taskA);
+      f.db.prepare("UPDATE fleet_tasks SET dispatch_status='completed' WHERE id=?").run(f.taskA);
       await assert.rejects(update.execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context), rejectsWith("COPILOT_GOAL_TASK_NOT_INTEGRATED"));
       const result = await integrate.execute({ taskId: f.taskA }, f.context) as { integrated: boolean; commit: string; changedFiles: string[]; conflicts: unknown[] };
       assert.equal(result.integrated, true);
@@ -592,10 +523,9 @@ describe("goal task worktrees", () => {
   });
 
   describe("seatbelt state root", () => {
-    it("derives the state root for goal, task and copy workspaces", () => {
+    it("derives the state root for fleet and task workspaces", () => {
       assert.equal(stateRootOf("/state/goal-worktrees/g1"), "/state");
       assert.equal(stateRootOf("/state/goal-worktrees/tasks-g1/t1"), "/state");
-      assert.equal(stateRootOf("/state/goal-sandboxes/g1"), "/state");
     });
 
     const available = goalCheckSandboxCapability().available;

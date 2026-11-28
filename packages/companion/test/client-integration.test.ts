@@ -13,7 +13,6 @@ import { InMemoryPlatform } from './helpers/node-platform.js';
 import { UserRepository } from '../../gateway/src/db/repositories/user-repository.js';
 import { CompanionService } from '../../gateway/src/services/companion/companion-service.js';
 import { CompanionHostRuntime } from '../../gateway/src/services/companion/host-runtime.js';
-import { CopilotGoalStore } from '../../gateway/src/services/agent/goal-store.js';
 import { CopilotConversationLog } from '../../gateway/src/services/agent/conversation-log.js';
 import { CopilotRunLedger } from '../../gateway/src/services/agent/run-ledger.js';
 import { ForgeBadgerEventBus } from '../../gateway/src/services/event-bus.js';
@@ -82,13 +81,9 @@ it('restores an encrypted read-only client through pairing, scope reset, reconne
     await runtime.start();
     const issued = service.createPairing(owner.id, {
       projectIds: ['client-project'],
-      capabilities: ['status.read', 'goals.read', 'goals.answer', 'goals.control', 'approvals.decide']
+      capabilities: ['status.read', 'approvals.decide']
     });
     const conversation = new CopilotConversationLog(db, owner.id).createConversation('Client conversation');
-    const goals = new CopilotGoalStore(db, owner.id);
-    const goal = goals.createGoal({ conversationId: conversation.id, projectId: 'client-project', title: 'Client goal', spec: 'Client spec' });
-    goals.setPendingQuestion(goal.id, 'Proceed?');
-    goals.setStatus(goal.id, 'blocked', 'awaiting_user');
     const platform = new InMemoryPlatform();
     client = new CompanionClient(platform);
     const states: CompanionClientState[] = [];
@@ -104,12 +99,8 @@ it('restores an encrypted read-only client through pairing, scope reset, reconne
     assert.equal(client.getState().snapshot?.device.id, device.id);
     assert.equal(client.getState().status, 'online');
 
-    const answerReceipt = await client.executeCommand('goal.answer', { goalId: goal.id, answer: 'Proceed' });
-    assert.equal(answerReceipt.status, 'succeeded');
-    assert.equal(goals.getGoal(goal.id)?.status, 'active');
-
     const runId = new CopilotRunLedger(db, owner.id).admit({
-      userId: owner.id, conversationId: conversation.id, projectId: 'client-project', goalId: goal.id, source: 'user', userText: 'approve'
+      userId: owner.id, conversationId: conversation.id, projectId: 'client-project', source: 'user', userText: 'approve'
     }, 24);
     const run = new CopilotConversationLog(db, owner.id).getRun(runId)!;
     new CopilotConversationLog(db, owner.id).updateRun(run.id, { status: 'awaiting_approval' });

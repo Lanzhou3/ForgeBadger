@@ -5,15 +5,13 @@ import { ProjectRepository } from "../../db/repositories/project-repository.js";
 import type { Database } from "../../db/types.js";
 import { mutateAssignedTask } from "../project-manager/tasks.js";
 import { CopilotConversationLog } from "./conversation-log.js";
-import { CopilotGoalStore } from "./goal-store.js";
-import { assertGoalProjectWritable } from "./goal-workspace.js";
-import { linkGoalTasksToBoard } from "./goal-board.js";
+import { handToFleet } from "../fleet/fleet-handoff.js";
 import type { TurnInput } from "./run-ledger.js";
 import { planProposalSchema, type ProposedPlan } from "./tools/plan.js";
 import { AgentError, type AgentMessage } from "./types.js";
 
 export const confirmPlanSchema = z.object({
-  action: z.enum(["save", "execute", "goal"]),
+  action: z.enum(["save", "execute", "fleet"]),
   todoIndexes: z.array(z.number().int().min(0).max(29)).min(1).max(30),
   modelId: z.string().trim().min(1).max(128).optional(),
 }).strict().refine(value => value.action === "execute" || value.modelId === undefined);
@@ -161,41 +159,46 @@ function applyPlan(db: Database, userId: string, conversationId: string, project
   const selected = selectTodos(plan, todoIndexes);
   const confirmation: PlanConfirmation = { action, todoIndexes };
   const userText = `I confirmed the TODOs below. Execute only these TODOs in order and verify the changes.\n\n${describePlan(plan, selected)}`;
-  // With a project, "execute" is a single-run goal (same checks as "goal").
-  const asGoal = action === "goal" || (action === "execute" && !!projectId);
-  if ((asGoal && userText.length > 20_000) || (action === "execute" && userText.length > 32 * 1024))
+  if (userText.length > 32 * 1024)
     throw new AgentError("COPILOT_PLAN_TOO_LONG", "Select fewer tasks or shorten the plan");
-
-  if (action === "save" && !projectId)
+  if ((action === "save" || action === "fleet") && !projectId)
     throw new AgentError("COPILOT_PLAN_PROJECT_REQUIRED", "The plan needs a project to save tasks");
-  if (projectId && asGoal) {
-    const project = new ProjectRepository(db, userId).getById(projectId);
-    if (!project) throw new AgentError("COPILOT_NOT_FOUND", "Project not found");
-    assertGoalProjectWritable(db, userId, projectId, project.path);
-  }
+  if (action === "fleet" && !new ProjectRepository(db, userId).getById(projectId!))
+    throw new AgentError("COPILOT_NOT_FOUND", "Project not found");
 
   const workItems = projectId ? createBoardTasks(db, userId, projectId, selected) : [];
   if (action === "save") return confirmation;
 
-  if (asGoal) {
-    const store = new CopilotGoalStore(db, userId);
-    const goal = store.createGoal({ conversationId, projectId, title: plan.title, spec: userText, autoContinue: action === "goal" });
-    const tasks = selected.map((item, index) => ({
-      description: item.todo.title, verifyCommand: item.todo.verifyCommand, workItemId: workItems[index]?.id,
-    }));
-    store.addTasks(goal.id, linkGoalTasksToBoard(db, userId, goal, tasks));
-    confirmation.goalId = goal.id;
+  if (action === "fleet") {
+    // The fleet's flagship carries the plan out on the fleet's own conversation.
+    const fleet = handToFleet(db, userId, projectId!, {
+      title: plan.title,
+      message: `The owner confirmed a plan and added its TODOs to the board as owner tasks.\n\n${describePlan(plan, selected)}`,
+      tasks: selected.map((item, index) => ({
+        description: item.todo.title.slice(0, 500),
+        details: fleetTaskDetails(item),
+        verifyCommand: item.todo.verifyCommand,
+        workItemId: workItems[index]?.id,
+      })),
+    });
+    confirmation.fleetId = fleet.id;
+    return confirmation;
   }
-  // Executing a confirmed plan leaves Plan Mode for the conversation (goal runs skip admission mode persistence).
+  // Executing a confirmed plan leaves Plan Mode for the conversation.
   new CopilotConversationLog(db, userId).writeConversationMode(conversationId, "execute");
   confirmation.runId = enqueue({
     userId, conversationId, userText, mode: "execute",
     ...(projectId ? { projectId } : {}),
     ...(modelId ? { modelId } : {}),
-    ...(confirmation.goalId ? { goalId: confirmation.goalId } : {}),
-    ...(action === "execute" ? { maxSteps: planExecutionMaxSteps(selected.length) } : {}),
+    maxSteps: planExecutionMaxSteps(selected.length),
   });
   return confirmation;
+}
+
+function fleetTaskDetails(item: SelectedTodo): string | undefined {
+  // Plan file lists are hints, not the strict fileScope that gates parallel dispatch.
+  const details = [item.todo.description, ...todoMetaLines(item)].filter(Boolean).join("\n");
+  return details ? details.slice(0, 8000) : undefined;
 }
 
 function createBoardTasks(db: Database, userId: string, projectId: string, selected: SelectedTodo[]) {

@@ -13,7 +13,7 @@ import { toast } from "@/lib/toast";
 
 const proposalSchema = z.object({
   status: z.literal("mode_switch_proposed"),
-  target: z.enum(["execute", "goal"]),
+  target: z.enum(["execute", "fleet", "goal"]),
   reason: z.string().trim().min(1).max(500),
   title: z.string().trim().min(1).max(200).optional(),
   spec: z.string().trim().min(1).max(8000).optional(),
@@ -72,7 +72,7 @@ export function CopilotModeProposalCard({ proposal, stored, stepId, conversation
   const inFlight = useRef(false);
   const receipt = stored.receipt ?? lastReceipt;
   const disabled = Boolean(busy || pending);
-  const isGoal = proposal.target === "goal";
+  const isFleet = proposal.target !== "execute";
 
   async function decide(decision: CopilotModeDecision) {
     if (inFlight.current || receipt || disabled || (stored.stale && decision === "accept")) return;
@@ -102,15 +102,15 @@ export function CopilotModeProposalCard({ proposal, stored, stepId, conversation
       <div className="space-y-1.5 px-3.5 py-3">
         <div className="flex items-center gap-1.5">
           <span className="inline-flex items-center gap-1.5 rounded-md bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand">
-            {isGoal ? <Route className="size-3.5" aria-hidden="true" /> : <Compass className="size-3.5" aria-hidden="true" />}
+            {isFleet ? <Route className="size-3.5" aria-hidden="true" /> : <Compass className="size-3.5" aria-hidden="true" />}
             {t("copilot.modeProposalBadge")}
           </span>
         </div>
         <h3 id={headingId} className="text-sm font-semibold break-words">
-          {t(isGoal ? "copilot.modeProposalGoalTitle" : "copilot.modeProposalExecuteTitle")}
+          {t(isFleet ? "copilot.modeProposalFleetTitle" : "copilot.modeProposalExecuteTitle")}
         </h3>
         <p className="text-xs/relaxed break-words text-muted-foreground">{proposal.reason}</p>
-        {isGoal && (proposal.title || proposal.spec) && (
+        {isFleet && (proposal.title || proposal.spec) && (
           <div className="space-y-1 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2">
             {proposal.spec ? (
               <details>
@@ -132,10 +132,10 @@ export function CopilotModeProposalCard({ proposal, stored, stepId, conversation
                 : <X className="size-3.5" aria-hidden="true" />}
               {t(receipt.decision === "accept" ? "copilot.modeProposalAccepted" : "copilot.modeProposalDismissed")}
             </span>
-            {receipt.decision === "accept" && receipt.goalId && (
+            {receipt.decision === "accept" && receipt.fleetId && (
               <Button asChild size="sm" variant="outline">
-                <Link href={`/copilot/goals/${encodeURIComponent(receipt.goalId)}`}>
-                  {t("copilot.planOpenGoal")} <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                <Link href={`/fleet/${encodeURIComponent(receipt.fleetId)}`}>
+                  {t("copilot.planOpenFleet")} <ArrowUpRight className="size-3.5" aria-hidden="true" />
                 </Link>
               </Button>
             )}

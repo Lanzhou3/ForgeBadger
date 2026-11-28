@@ -44,7 +44,6 @@ async function mockSurfaceApis(page: Page) {
   else if(p.endsWith('/copilot/skills'))data={skills:[]};
   else if(p.endsWith('/copilot/connections'))data={connections:[]};
   else if(p.endsWith('/copilot/machine-roots'))data={roots:[]};
-  else if(p.endsWith('/copilot/goals'))data={goals:[]};
   else if(p.endsWith('/copilot/commands'))data={commands:[]};
   else if(p.endsWith('/copilot/memory/entries'))data={entries:[{id:'mem',text:long,scope:'global',kind:'preference'}]};
   else if(p.endsWith('/copilot/automations/suggestions'))data={suggestions:[]};

@@ -266,10 +266,6 @@ async function mockWorkspaceApis(page: Page) {
       return;
     }
 
-    if (url.pathname === "/api/v1/copilot/goals" && method === "GET") {
-      await route.fulfill({ json: envelope({ goals: [] }) });
-      return;
-    }
 
     if (url.pathname === "/api/v1/fleets" && method === "GET") {
       await route.fulfill({ json: envelope({ fleets: [] }) });

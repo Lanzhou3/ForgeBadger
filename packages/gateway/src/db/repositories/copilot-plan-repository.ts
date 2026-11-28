@@ -1,10 +1,10 @@
 import type { Database } from "../types.js";
 
 export interface PlanConfirmation {
-  action: "save" | "execute" | "goal";
+  action: "save" | "execute" | "fleet";
   todoIndexes: number[];
   runId?: string;
-  goalId?: string;
+  fleetId?: string;
 }
 
 export interface PlanConfirmationReceipt {

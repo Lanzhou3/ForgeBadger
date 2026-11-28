@@ -17,11 +17,9 @@ let applied: string[];
 
 const COMMANDS: api.CopilotCommandInfo[] = [
   { name: "help", usage: "/help", description: "Show help", category: "info" },
-  { name: "goal", usage: "/goal <描述>", description: "Create a goal", category: "goal" },
-  { name: "goals", usage: "/goals", description: "List goals", category: "goal" },
-  { name: "diff", usage: "/diff", description: "Show diff", category: "goal" },
-  { name: "model", usage: "/model", description: "Show model", category: "model" },
+  { name: "model", usage: "/model [名称]", description: "Show model", category: "model" },
   { name: "status", usage: "/status", description: "Show status", category: "session" },
+  { name: "stop", usage: "/stop", description: "Stop run", category: "session" },
 ];
 
 /** Minimal real wiring: a controlled textarea plus the popup above it. */
@@ -81,69 +79,67 @@ it("opens the palette on '/' and lists all commands grouped by category", async 
   mount();
   type("/");
   const palette = await screen.findByTestId("command-palette");
-  expect(palette.textContent).toContain("goal");
-  expect(palette.textContent).toContain("goals");
   expect(palette.textContent).toContain("help");
   expect(palette.textContent).toContain("status");
-  expect(palette.textContent).toContain("创建长期目标");
-  // Category headers in fixed order: 目标 before 对话/模型/信息.
-  const goalHeader = (await screen.findAllByText("目标")).find((el) => el.tagName === "P")!;
+  expect(palette.textContent).toContain("查看或切换当前模型");
+  expect(palette.textContent).not.toContain("goal");
+  // Category headers in fixed order: 对话 before 模型 before 信息.
+  const sessionHeader = (await screen.findAllByText("对话")).find((el) => el.tagName === "P")!;
   const modelHeader = (await screen.findAllByText("模型")).find((el) => el.tagName === "P")!;
-  expect(goalHeader.compareDocumentPosition(modelHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(sessionHeader.compareDocumentPosition(modelHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-it("fuzzy-filters '/gl' down to goal/goals and ranks exact/prefix hits first", async () => {
+it("fuzzy-filters '/st' down to status/stop and ranks exact/prefix hits first", async () => {
   mount();
-  type("/gl");
+  type("/st");
   const palette = await screen.findByTestId("command-palette");
-  expect(palette.textContent).toContain("goal");
-  expect(palette.textContent).toContain("goals");
+  expect(palette.textContent).toContain("status");
+  expect(palette.textContent).toContain("stop");
   expect(palette.textContent).not.toContain("help");
 
-  type("/goal");
+  type("/stop");
   const names = Array.from(palette.querySelectorAll("button")).map((button) => button.textContent);
-  expect(names[0]).toContain("/goal");
-  expect(names[1]).toContain("/goals");
+  expect(names[0]).toContain("/stop");
 });
 
-it("moves the highlight with arrows and applies '/goals ' on Enter", async () => {
+it("moves the highlight with arrows and applies '/status ' on Enter", async () => {
   mount();
-  type("/g");
+  type("/st");
   await screen.findByTestId("command-palette");
   pressKey("ArrowDown");
   const active = screen.getAllByRole("option").find((option) => option.getAttribute("aria-selected") === "true")!;
-  expect(active.textContent).toContain("/goals");
+  expect(active.textContent).toContain("/status");
   pressKey("Enter");
-  expect(applied).toEqual(["/goals "]);
+  expect(applied).toEqual(["/status "]);
   // Palette collapses into the usage-hint phase for the applied command.
-  expect((await screen.findByTestId("command-usage-hint")).textContent).toContain("/goals");
+  expect((await screen.findByTestId("command-usage-hint")).textContent).toContain("/status");
 });
 
 it("applies the highlighted command on Tab as well", async () => {
   mount();
-  type("/go");
+  type("/mo");
   await screen.findByTestId("command-palette");
   pressKey("Tab");
-  expect(applied).toEqual(["/goal "]);
+  expect(applied).toEqual(["/model "]);
 });
 
 it("closes on Escape and reopens when the input changes again", async () => {
   mount();
-  type("/g");
+  type("/m");
   await screen.findByTestId("command-palette");
   pressKey("Escape");
   expect(screen.queryByTestId("command-palette")).toBeNull();
-  type("/go");
+  type("/mo");
   expect(await screen.findByTestId("command-palette")).toBeTruthy();
 });
 
 it("hides the palette after a space and shows a one-line usage hint instead", async () => {
   mount();
-  type("/goal ");
+  type("/model ");
   expect(screen.queryByTestId("command-palette")).toBeNull();
   const hint = await screen.findByTestId("command-usage-hint");
-  expect(hint.textContent).toContain("/goal <描述>");
-  expect(hint.textContent).toContain("创建长期目标");
+  expect(hint.textContent).toContain("/model [名称]");
+  expect(hint.textContent).toContain("查看或切换当前模型");
 });
 
 it("shows the no-match empty state for unknown commands", async () => {

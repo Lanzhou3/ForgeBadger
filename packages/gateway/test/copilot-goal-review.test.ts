@@ -12,14 +12,15 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { SessionRepository } from "../src/db/repositories/session-repository.js";
-import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore, type GoalRow } from "../src/services/agent/goal-store.js";
+import type { GoalRow } from "../src/services/agent/goal-store.js";
+import type { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
+import { enqueueSettledFleetReviews } from "../src/services/fleet/fleet-inbox.js";
+import { addGitProject, createTestFleet, gitIn as git, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { ensureGoalWorkspace } from "../src/services/agent/goal-workspace.js";
 import { ensureTaskWorkspace } from "../src/services/agent/goal-task-workspace.js";
-import { goalContextMessage } from "../src/services/agent/goal-context.js";
-import { evaluateGoalContinuation } from "../src/services/agent/goal-driver.js";
 import {
-  MAX_REVIEW_ATTEMPTS, parseReviewReport, readReviewState, REVIEW_DIFF_FILE, REVIEW_REPORT_FILE, REVIEW_REPORT_TIMEOUT_MS, settleGoalReviewFromHook
+  awaitingReviews, MAX_REVIEW_ATTEMPTS, parseReviewReport, readReviewState, REVIEW_DIFF_FILE, REVIEW_REPORT_FILE, REVIEW_REPORT_TIMEOUT_MS, settleGoalReviewFromHook
 } from "../src/services/agent/goal-review.js";
 import { goalTeamView } from "../src/services/agent/goal-team-view.js";
 import { createGoalReviewTools } from "../src/services/agent/tools/goal-review.js";
@@ -39,14 +40,6 @@ process.env.FORGEBADGER_STATE_DIR = stateRoot;
 process.env.CLAUDE_CONFIG_DIR = path.join(stateRoot, "claude-config");
 const adapterCommandRunner = async (command: string) => ({ exitCode: 0, stdout: `${command} 1.0.0`, stderr: "" });
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
-    cwd, encoding: "utf8",
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Owner", GIT_AUTHOR_EMAIL: "owner@example.com",
-      GIT_COMMITTER_NAME: "Owner", GIT_COMMITTER_EMAIL: "owner@example.com" }
-  }).trim();
-}
-
 /** Claude-shaped fake terminal: composer ready, staged text echoed, Enter consumes it. */
 const stagedInputs: string[] = [];
 const killed: string[] = [];
@@ -62,27 +55,20 @@ function claudeSessionManager(): InMemorySessionManager {
 }
 
 interface Fixture {
-  db: Database.Database; userId: string; projectDir: string; store: CopilotGoalStore; goalId: string; taskA: string; taskB: string;
+  db: Database.Database; userId: string; projectDir: string; store: FleetStore; goalId: string; taskA: string; taskB: string;
   context: AgentToolContext; sessionManager: InMemorySessionManager; project: { id: string; path: string };
   goal(): GoalRow; reviewsDir(): string; deps: never;
 }
 
-function fixture(options: { git: boolean } = { git: true }): Fixture {
+function fixture(): Fixture {
   const db = new Database(":memory:");
   migrate(drizzle(db), { migrationsFolder: path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/db/migrations") });
   const user = new UserRepository(db).create(`review-${randomUUID()}@example.com`, "hash");
-  const projectDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-review-project-")));
-  fs.writeFileSync(path.join(projectDir, "README.md"), "line1\nline2\n");
-  if (options.git) { git(projectDir, "init", "-q", "-b", "main"); git(projectDir, "add", "-A"); git(projectDir, "commit", "-q", "-m", "initial"); }
-  const projectId = randomUUID();
-  db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)").run(projectId, user.id, "p", projectDir, "claude", "active");
-  const conversation = new CopilotConversationLog(db, user.id).createConversation();
-  const store = new CopilotGoalStore(db, user.id);
-  const goalId = store.createGoal({ conversationId: conversation.id, projectId, title: "Review goal", spec: "s" }).id;
+  const { projectId, projectDir } = addGitProject(db, user.id, { "README.md": "line1\nline2\n" }, "p");
+  const { store, fleet } = createTestFleet(db, user.id, projectId);
+  const goalId = fleet.id;
   const [a, b] = store.addTasks(goalId, [{ description: "Add the parser", verifyCommand: "test -f parser.txt" }, { description: "Shared task" }]);
-  const runId = randomUUID();
-  db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
-    VALUES(?,?,?,'completed',?,1,'{}',?,?)`).run(runId, user.id, conversation.id, goalId, Date.now(), Date.now());
+  const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId, "completed");
   const sessionManager = claudeSessionManager();
   return {
     db, userId: user.id, projectDir, store, goalId, taskA: a!.id, taskB: b!.id, sessionManager, project: { id: projectId, path: projectDir },
@@ -133,13 +119,13 @@ const checkoutOf = (f: Fixture, sessionId: string) => (f.db.prepare("SELECT work
 const report = (dir: string, value: unknown) => fs.writeFileSync(path.join(dir, REVIEW_REPORT_FILE), typeof value === "string" ? value : JSON.stringify(value));
 const taskRow = (f: Fixture, id = f.taskA) => f.store.listTasks(f.goalId).find(entry => entry.id === id)!;
 
-describe("goal_review_task", () => {
+describe("goal_review_task on a fleet", () => {
   const dbs: Database.Database[] = [];
   function tracked(f: Fixture): Fixture { dbs.push(f.db); return f; }
   beforeEach(() => { setCopilotTeamRoster(defaultCopilotTeam()); stagedInputs.length = 0; killed.length = 0; });
   after(() => { setCopilotTeamRoster(defaultCopilotTeam()); for (const db of dbs) if (db.open) db.close(); fs.rmSync(stateRoot, { recursive: true, force: true }); });
 
-  it("is an approval-gated dispatch tool of goal runs only, covered by the pm_dispatch grant", () => {
+  it("is an approval-gated dispatch tool of fleet runs only, covered by the pm_dispatch grant", () => {
     assert.equal(reviewTool.risk, "operate");
     assert.equal(reviewTool.requiresApproval, true);
     assert.equal(getTool.risk, "read");
@@ -193,7 +179,7 @@ describe("goal_review_task", () => {
     const sent = stagedInputs.at(-1)!;
     for (const part of ["Add the parser", "check the empty-input case", REVIEW_REPORT_FILE, "You did not write them", "claude reviewer"]) assert.ok(sent.includes(part), part);
 
-    assert.deepEqual(evaluateGoalContinuation(f.deps, f.userId, f.goalId, (() => randomUUID()) as never), { action: "busy", reason: "awaiting_review" });
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, Date.now()), true, "a running review is awaited");
     assert.deepEqual(settleGoalReviewFromHook(f.db, hookEvent(f, started.sessionId, { nativeSubagent: true }), f.deps), []);
     assert.deepEqual(settleGoalReviewFromHook(f.db, hookEvent(f, started.sessionId, { userId: randomUUID() }), f.deps), []);
     report(checkout, { verdict: "request_changes", summary: "One real bug.", findings: [
@@ -210,7 +196,7 @@ describe("goal_review_task", () => {
       [["high", 1, "crashes on empty input"], ["medium", null, "odd"], ["low", 1, "naming"]]);
     const note = f.store.recentJournal(f.goalId).find(entry => entry.note.startsWith("Review of task"))!.note;
     for (const part of ["verdict request_changes", "1 high, 1 medium, 1 low", "crashes on empty input", "does not replace the verify_command"]) assert.ok(note.includes(part), part);
-    assert.match(goalContextMessage(f.db, f.userId, f.goalId)!, /"review":\{"rounds":1,"roundsLeft":1,"last":"reported","verdict":"request_changes"/);
+    assert.match(fleetContextMessage(f.db, f.userId, f.goalId)!, /"review":\{"rounds":1,"roundsLeft":1,"last":"reported","verdict":"request_changes"/);
 
     // The owner-facing team view carries the same findings, the worker and the worktree state.
     const view = (await goalTeamView(f.db, f.userId, f.goal())).tasks.find(entry => entry.taskId === f.taskA)!;
@@ -231,7 +217,8 @@ describe("goal_review_task", () => {
     assert.equal(git(goalPath, "worktree", "list").includes("reviews-"), false);
     assert.equal(new SessionRepository(f.db, f.userId).getById(started.sessionId)!.status, "exited");
     assert.equal(killed.length, 1);
-    assert.equal(evaluateGoalContinuation(f.deps, f.userId, f.goalId, (() => randomUUID()) as never).action, "enqueued");
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, Date.now()), false);
+    assert.equal(enqueueSettledFleetReviews(f.db, f.userId, f.goalId), 1, "the settled review reaches the fleet inbox once");
   });
 
   it("caps a task at two reported rounds; attempts without a report do not count but are bounded", async () => {
@@ -268,23 +255,21 @@ describe("goal_review_task", () => {
     await assert.rejects(reviewTool.execute({ taskId: g.taskA }, g.context) as Promise<unknown>, rejectsWith("COPILOT_GOAL_REVIEW_STATE_INVALID"));
   });
 
-  it("releases the goal when the reviewer session ends or stays silent, keeping a report that was written", async () => {
+  it("stops awaiting when the reviewer session ends or stays silent, keeping a report that was written", async () => {
     const f = tracked(fixture());
     roster([member("claude", ["reviewer"])]);
     await taskWithWork(f);
-    const enqueue = (() => randomUUID()) as never;
     const first = await start(f);
     f.db.prepare("UPDATE sessions SET status='stopped' WHERE id=?").run(first.sessionId);
-    assert.equal(evaluateGoalContinuation(f.deps, f.userId, f.goalId, enqueue).action, "enqueued");
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, Date.now()), false);
     assert.equal(readReviewState(f.db, f.goalId, f.taskA).attempts[0]!.status, "ended");
     await until(() => !fs.existsSync(checkoutOf(f, first.sessionId)));
-    f.db.prepare("UPDATE copilot_runs SET status='completed' WHERE user_id=? AND goal_id=?").run(f.userId, f.goalId);
 
     const second = await start(f);
     report(checkoutOf(f, second.sessionId), { verdict: "approve", summary: "fine", findings: [] });
-    assert.equal(evaluateGoalContinuation(f.deps, f.userId, f.goalId, enqueue).reason, "awaiting_review");
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, Date.now()), true);
     const later = Date.now() + REVIEW_REPORT_TIMEOUT_MS + 1;
-    assert.notEqual(evaluateGoalContinuation(f.deps, f.userId, f.goalId, enqueue, { now: later }).reason, "awaiting_review");
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, later), false);
     assert.deepEqual(readReviewState(f.db, f.goalId, f.taskA).attempts.map(entry => entry.status), ["ended", "reported"]);
     await until(() => !fs.existsSync(checkoutOf(f, second.sessionId)));
   });
@@ -300,7 +285,7 @@ describe("goal_review_task", () => {
     assert.equal(killed.length, 1, "the reviewer session was stopped");
     await assert.rejects(start(f));
     assert.deepEqual(readReviewState(f.db, f.goalId, f.taskA).attempts.map(entry => entry.attempt), [1, 2]);
-    assert.equal(evaluateGoalContinuation(f.deps, f.userId, f.goalId, (() => randomUUID()) as never).action, "enqueued");
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, Date.now()), false, "an ended attempt is not awaited");
   });
 
   it("refuses when there is nothing reviewable or the tree is still being written", async () => {
@@ -316,9 +301,6 @@ describe("goal_review_task", () => {
     f.store.setTaskDispatched(f.goalId, f.taskA, writer.id);
     await assert.rejects(start(f), rejectsWith("COPILOT_GOAL_TASK_NOT_READY"), "writer still running");
     assert.equal(fs.existsSync(path.join(f.reviewsDir(), `${f.taskA}-r1`)), false);
-
-    const copy = tracked(fixture({ git: false }));
-    await assert.rejects(reviewTool.execute({ taskId: copy.taskA }, copy.context) as Promise<unknown>, rejectsWith("COPILOT_GOAL_TASK_WORKSPACE_UNAVAILABLE"));
   });
 
   it("reviews a shared-tree task against the goal base, and counts reviews against the parallel cap", async () => {
@@ -337,7 +319,7 @@ describe("goal_review_task", () => {
     await assert.rejects(reviewTool.execute({ taskId: f.taskB }, f.context) as Promise<unknown>, limit);
   });
 
-  it("never takes a report file from the reviewed tree as the reviewer's answer, and abandons reviews of a finished goal", async () => {
+  it("never takes a report file from the reviewed tree as the reviewer's answer", async () => {
     const f = tracked(fixture());
     roster([member("claude", ["reviewer"])]);
     const taskPath = await taskWithWork(f);
@@ -347,15 +329,9 @@ describe("goal_review_task", () => {
     const checkout = checkoutOf(f, started.sessionId);
     assert.equal(fs.existsSync(path.join(checkout, REVIEW_REPORT_FILE)), false);
     assert.notEqual(fs.readFileSync(path.join(checkout, REVIEW_DIFF_FILE), "utf8"), "planted\n");
-    // Paused: the reviewer keeps running. Cancelled: it is stopped at once and nothing is enqueued.
-    f.store.setStatus(f.goalId, "paused");
-    assert.equal(evaluateGoalContinuation(f.deps, f.userId, f.goalId, (() => randomUUID()) as never).action, "inactive");
+    // While the reviewer runs it is awaited.
+    assert.equal(awaitingReviews(f.db, f.deps, f.userId, f.goalId, Date.now()), true);
     assert.equal(readReviewState(f.db, f.goalId, f.taskA).attempts[0]!.status, "running");
-    f.store.setStatus(f.goalId, "cancelled");
-    assert.equal(evaluateGoalContinuation(f.deps, f.userId, f.goalId, (() => randomUUID()) as never).action, "inactive");
-    assert.equal(readReviewState(f.db, f.goalId, f.taskA).attempts[0]!.status, "ended");
-    await until(() => !fs.existsSync(checkout));
-    assert.equal(new SessionRepository(f.db, f.userId).getById(started.sessionId)!.status, "exited");
   });
 
   it("parses reviewer output leniently and never trusts its shape", () => {

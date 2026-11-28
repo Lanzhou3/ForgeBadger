@@ -8,8 +8,7 @@ export function AttentionScreen() {
   const { state, refreshing, refresh, logout } = useCompanion();
   const snapshot = state.snapshot;
   const stale = !snapshot || state.status !== 'online' || isSnapshotStale(snapshot.generatedAt, Date.now());
-  const goalsNeedingAttention = snapshot?.goals.filter(goal => goal.pendingQuestion || goal.status === 'blocked') ?? [];
-  const attentionCount = goalsNeedingAttention.length + (snapshot?.attention.length ?? 0) + (snapshot?.approvals.length ?? 0);
+  const attentionCount = (snapshot?.attention.length ?? 0) + (snapshot?.approvals.length ?? 0);
 
   return (
     <Screen>
@@ -35,15 +34,6 @@ export function AttentionScreen() {
       </View>
 
       <SectionTitle title="Needs you" detail={String(attentionCount)} />
-      {goalsNeedingAttention.map(goal => (
-        <Link key={goal.id} href={{ pathname: '/goals/[id]', params: { id: goal.id } }}>
-          <Card>
-            <Text style={styles.cardTitle}>{goal.title}</Text>
-            <StatusPill label={goal.pendingQuestion ? 'ANSWER NEEDED' : 'BLOCKED'} tone="warning" />
-            {goal.pendingQuestion ? <Text style={styles.body}>{goal.pendingQuestion}</Text> : <Text style={styles.body}>{goal.blockedReason ?? 'Goal is blocked'}</Text>}
-          </Card>
-        </Link>
-      ))}
       {snapshot?.approvals.map(approval => (
         <Link key={approval.id} href={{ pathname: '/approvals/[id]', params: { id: approval.id } }}>
           <Card>
@@ -62,19 +52,6 @@ export function AttentionScreen() {
       {attentionCount === 0 ? (
         <Card><Text style={styles.cardTitle}>No action needed</Text><Text style={styles.body}>Your authorized projects have no pending attention items.</Text></Card>
       ) : null}
-
-      <SectionTitle title="Goals" detail={String(snapshot?.goals.length ?? 0)} />
-      {snapshot?.goals.map(goal => (
-        <Link key={goal.id} href={{ pathname: '/goals/[id]', params: { id: goal.id } }}>
-          <Card>
-            <View style={styles.goalRow}>
-              <Text style={styles.cardTitle}>{goal.title}</Text>
-              <StatusPill label={goal.status.toUpperCase()} tone={goal.status === 'completed' ? 'success' : goal.status === 'blocked' ? 'warning' : 'muted'} />
-            </View>
-            <Text style={styles.body}>{goal.taskPasses}/{goal.taskTotal} tasks verified</Text>
-          </Card>
-        </Link>
-      ))}
 
       <SectionTitle title="Projects" detail={String(snapshot?.projects.length ?? 0)} />
       {snapshot?.projects.map(project => (
@@ -95,6 +72,5 @@ const styles = StyleSheet.create({
   action: { flex: 1 },
   cardTitle: { color: colors.text, fontSize: 16, fontWeight: '600', flexShrink: 1 },
   body: { color: colors.muted, lineHeight: 20 },
-  goalRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   error: { color: colors.danger }
 });

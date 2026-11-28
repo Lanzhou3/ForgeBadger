@@ -81,9 +81,6 @@ describe("db schema", () => {
       "copilot_development_tasks",
       "copilot_events",
       "copilot_followups",
-      "copilot_goal_journal",
-      "copilot_goal_tasks",
-      "copilot_goals",
       "copilot_machine_roots",
       "copilot_memory",
       "copilot_memory_fts",
@@ -727,14 +724,72 @@ describe("0150 retired Copilot cleanup", () => {
         assert.equal(tables.has(table), false, `${table} dropped`);
       const columns = (table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(row => row.name);
       for (const column of ["token_budget", "max_duration_ms", "repair_revoked_at"]) assert.equal(columns("copilot_runs").includes(column), false);
-      for (const column of ["token_budget", "max_duration_ms", "max_runs"]) assert.equal(columns("copilot_goals").includes(column), false);
       assert.equal(columns("copilot_conversations").includes("dsh_session_id"), false);
       assert.deepEqual(db.prepare("SELECT id,status,conversation_id FROM copilot_runs").all(), [{ id: "r1", status: "completed", conversation_id: "c1" }]);
-      assert.deepEqual(db.prepare("SELECT id,title,status,grants_json FROM copilot_goals").all(), [{ id: "g1", title: "Goal", status: "active", grants_json: "[]" }]);
+      assert.equal(tables.has("copilot_goals"), false, "goal tables are dropped by 0160");
       assert.deepEqual(db.prepare("SELECT id,status FROM copilot_conversations").all(), [{ id: "c1", status: "active" }]);
       assert.deepEqual(db.pragma("foreign_key_check"), []);
       assert.equal((db.pragma("integrity_check") as Array<{ integrity_check: string }>)[0]!.integrity_check, "ok");
       // Re-running is a no-op.
+      run(orm(db), { migrationsFolder: source });
+    } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("0160 drop copilot goals", () => {
+  it("stops active goal runs, expires their approvals, drops the goal tables and leaves other runs untouched", async () => {
+    const { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const nodePath = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const Sqlite = (await import("better-sqlite3")).default;
+    const { drizzle: orm } = await import("drizzle-orm/better-sqlite3");
+    const { migrate: run } = await import("drizzle-orm/better-sqlite3/migrator");
+    const source = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
+    const dir = mkdtempSync(nodePath.join(tmpdir(), "fb-0160-"));
+    const before = nodePath.join(dir, "before");
+    cpSync(source, before, { recursive: true });
+    rmSync(nodePath.join(before, "0160_drop_copilot_goals.sql"));
+    const journalPath = nodePath.join(before, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ tag: string }> };
+    journal.entries = journal.entries.filter(entry => entry.tag < "0160_drop_copilot_goals");
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const db = new Sqlite(nodePath.join(dir, "fixture.db"));
+    try {
+      db.pragma("foreign_keys=ON");
+      run(orm(db), { migrationsFolder: before });
+      const now = Date.now();
+      for (const id of ["u1", "u2"]) db.prepare("INSERT INTO users(id,username,email,password_hash) VALUES(?,?,?,'hash')").run(id, id, `${id}@test.dev`);
+      db.prepare("INSERT INTO copilot_conversations(id,user_id,status,created_at,updated_at) VALUES('c1','u1','active',?,?)").run(now, now);
+      db.prepare("INSERT INTO copilot_goals(id,user_id,conversation_id,title,spec,status,grants_json,created_at,updated_at) VALUES('g1','u1','c1','Goal','Spec','active','[]',?,?)").run(now, now);
+      const insertRun = db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,lease_owner,lease_expires_at,created_at,updated_at)
+        VALUES(?,?, 'c1', ?, ?, ?, ?, ?, ?)`);
+      insertRun.run("r-goal-running", "u1", "running", "g1", "owner", now + 1000, now, now);
+      insertRun.run("r-goal-waiting", "u1", "awaiting_approval", "g1", null, null, now, now);
+      insertRun.run("r-goal-done", "u1", "completed", "g1", null, null, now, now);
+      insertRun.run("r-fleet", "u1", "running", "fleet-id-not-a-goal", "owner", now + 1000, now, now);
+      insertRun.run("r-plain", "u1", "running", null, "owner", now + 1000, now, now);
+      const insertAction = db.prepare("INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,'u1','goal_file_write','{}','d',?,?,?)");
+      insertAction.run("a-goal", "r-goal-waiting", "pending", now, now);
+      insertAction.run("a-fleet", "r-fleet", "pending", now, now);
+
+      run(orm(db), { migrationsFolder: source });
+
+      const tables = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map(row => row.name));
+      for (const table of ["copilot_goals", "copilot_goal_tasks", "copilot_goal_journal"]) assert.equal(tables.has(table), false, `${table} dropped`);
+      const runs = new Map((db.prepare("SELECT id,status,stop_reason,lease_owner,goal_id FROM copilot_runs").all() as Array<{ id: string; status: string; stop_reason: string | null; lease_owner: string | null; goal_id: string | null }>)
+        .map(row => [row.id, row]));
+      for (const id of ["r-goal-running", "r-goal-waiting"]) {
+        assert.deepEqual([runs.get(id)!.status, runs.get(id)!.stop_reason, runs.get(id)!.lease_owner], ["stopped", "goal_removed", null], id);
+      }
+      assert.deepEqual([runs.get("r-goal-done")!.status, runs.get("r-goal-done")!.stop_reason], ["completed", null], "settled goal runs keep their outcome");
+      assert.equal(runs.get("r-goal-running")!.goal_id, "g1", "goal_id stays on the row");
+      assert.deepEqual([runs.get("r-fleet")!.status, runs.get("r-fleet")!.lease_owner], ["running", "owner"], "fleet-scoped runs are untouched");
+      assert.deepEqual([runs.get("r-plain")!.status, runs.get("r-plain")!.lease_owner], ["running", "owner"]);
+      const actions = new Map((db.prepare("SELECT id,status FROM copilot_pending_actions").all() as Array<{ id: string; status: string }>).map(row => [row.id, row.status]));
+      assert.equal(actions.get("a-goal"), "expired");
+      assert.equal(actions.get("a-fleet"), "pending");
+      assert.deepEqual(db.pragma("foreign_key_check"), []);
       run(orm(db), { migrationsFolder: source });
     } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
   });

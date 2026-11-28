@@ -48,8 +48,7 @@ export function parseConversationEventPayload(row: ConversationEventRow): Record
 /**
  * Why a conversation may not be woken, or undefined when it may. Only plain
  * owner conversations take events: fleet conversations have their own inbox,
- * an unsettled goal drives its conversation itself, and channel conversations
- * never run without a channel message.
+ * and channel conversations never run without a channel message.
  */
 export function conversationInboxBlocker(db: Database, userId: string, conversationId: string): string | undefined {
   const conversation = db.prepare('SELECT status, channel_owned FROM copilot_conversations WHERE user_id=? AND id=?')
@@ -57,8 +56,6 @@ export function conversationInboxBlocker(db: Database, userId: string, conversat
   if (!conversation || conversation.status === 'deleted') return 'conversation_missing';
   if (conversation.channel_owned === 1) return 'channel_conversation';
   if (db.prepare('SELECT 1 FROM fleets WHERE user_id=? AND conversation_id=? LIMIT 1').get(userId, conversationId)) return 'fleet_conversation';
-  if (db.prepare("SELECT 1 FROM copilot_goals WHERE user_id=? AND conversation_id=? AND status NOT IN ('completed','cancelled') LIMIT 1")
-    .get(userId, conversationId)) return 'goal_conversation';
   return undefined;
 }
 

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
@@ -21,7 +25,7 @@ import type { AgentLlmClient } from "../src/services/agent/orchestrator-types.js
 import { publishCompletion } from "../src/services/agent/llm-response.js";
 import { CopilotFollowups } from "../src/services/agent/followups.js";
 import { attachRunSources } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
+import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { computeToolSurface } from "../src/services/agent/tool-surface.js";
 import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";
 import { createPlatformTools } from "../src/services/agent/tools/index.js";
@@ -235,13 +239,20 @@ describe("conversation follow-up limits and eligibility", () => {
     } finally { f.db.close(); }
   });
 
-  it("refuses goal, fleet and channel conversations and abandons their events", () => {
+  it("refuses fleet and channel conversations and abandons their events", () => {
     const f = fixture();
     try {
-      const project = new ProjectRepository(f.db, f.user.id).create({ name: "p", path: "/private/tmp/inbox-project", aiTool: "claude" });
-      const goalConversation = f.stack.log.createConversation("goal").id;
-      new CopilotGoalStore(f.db, f.user.id).createGoal({ conversationId: goalConversation, projectId: project.id, title: "g", spec: "s" });
-      assert.throws(() => f.timers.set(goalConversation, { minutes: 1, note: "n" }), /goal_conversation/);
+      const dir = mkdtempSync(path.join(os.tmpdir(), "fb-inbox-fleet-"));
+      try {
+        writeFileSync(path.join(dir, "README.md"), "# Inbox\n");
+        const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Owner", "-c", "user.email=owner@example.com", ...args],
+          { cwd: dir, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-q", "-m", "initial");
+        const project = new ProjectRepository(f.db, f.user.id).create({ name: "p", path: dir, aiTool: "claude" });
+        const fleet = new FleetStore(f.db, f.user.id).createFleet({ projectId: project.id });
+        assert.throws(() => f.timers.set(fleet.conversation_id, { minutes: 1, note: "n" }), /fleet_conversation/);
+        assert.equal(f.inbox.enqueue(fleet.conversation_id, { kind: "timer_due", dedupeKey: "fleet" }), false);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
       const channel = f.stack.log.createConversation("channel").id;
       f.db.prepare("UPDATE copilot_conversations SET channel_owned=1 WHERE id=?").run(channel);
       assert.equal(f.inbox.enqueue(channel, { kind: "timer_due", dedupeKey: "x" }), false);

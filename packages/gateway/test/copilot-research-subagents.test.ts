@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
@@ -12,7 +13,7 @@ import { CopilotPreferencesRepository } from '../src/db/repositories/copilot-pre
 import { ModelProviderRepository } from '../src/db/repositories/model-provider-repository.js';
 import { ProjectRepository } from '../src/db/repositories/project-repository.js';
 import { UserRepository } from '../src/db/repositories/user-repository.js';
-import { CopilotGoalStore } from '../src/services/agent/goal-store.js';
+import { FleetStore } from '../src/services/fleet/fleet-store.js';
 import { createCopilotOrchestrator } from '../src/services/agent/orchestrator.js';
 import type { AgentLlmClient } from '../src/services/agent/orchestrator-types.js';
 import { nextReadBatch } from '../src/services/agent/read-batch.js';
@@ -38,6 +39,10 @@ function fixture(t: TestContext) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys=ON');
   const root = mkdtempSync(join(tmpdir(), 'fb-research-subagents-'));
+  writeFileSync(join(root, 'README.md'), '# Research\n');
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Owner', '-c', 'user.email=owner@example.com', ...args],
+    { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-q', '-m', 'initial');
   t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
   migrate(drizzle(db), { migrationsFolder: fileURLToPath(new URL('../src/db/migrations', import.meta.url)) });
   const userId = new UserRepository(db).create('subagents@example.test', 'hash').id;
@@ -253,9 +258,9 @@ for (const role of ['active', 'unset', 'inactive'] as const) {
     });
     if (role !== 'unset') new CopilotPreferencesRepository(f.db, f.userId, masterKey).set({ subagentModelId: profile.id });
     if (role === 'inactive') f.db.prepare("UPDATE model_profiles SET status='inactive' WHERE id=?").run(profile.id);
-    const goals = new CopilotGoalStore(f.db, f.userId);
-    const goal = goals.createGoal({ conversationId: f.input.conversationId, projectId: f.projectId, title: 'Verify models', spec: 'Check child models' });
-    const [task, other] = goals.addTasks(goal.id, ['Delegate task', 'Follow-up']);
+    const fleets = new FleetStore(f.db, f.userId);
+    const fleet = fleets.createFleet({ projectId: f.projectId, title: 'Verify models' });
+    const [task, other] = fleets.addTasks(fleet.id, ['Delegate task', 'Follow-up']);
     const observed: Array<[string, string | undefined]> = [];
     let parentCalls = 0;
     let codingCalls = 0;
@@ -273,7 +278,7 @@ for (const role of ['active', 'unset', 'inactive'] as const) {
       return { message: 'Child finished' };
     });
 
-    const parent = await orchestrator.runTurn({ ...f.input, goalId: goal.id });
+    const parent = await orchestrator.runTurn({ ...f.input, conversationId: fleet.conversation_id, goalId: fleet.id });
     const expectedModel = role === 'active' ? profile.id : f.input.modelId;
     assert.deepEqual(observed, [['research', expectedModel], ['coding', expectedModel], ['coding', expectedModel]]);
     const children = f.children(parent);

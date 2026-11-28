@@ -8,7 +8,6 @@ import { executionControl } from "./execution-control.js";
 import { clearAllProvisionalText } from './provisional-text.js';
 import { publishTaskReports } from './task-reports.js';
 import { attachDispatchSupervisor } from './dispatch-supervisor.js';
-import { attachGoalDriver, sweepStaleGoals } from './goal-driver.js';
 import { attachFleetWorker } from '../fleet/fleet-worker.js';
 import { attachConversationWorker } from './conversation-worker.js';
 /** Gateway-owned recovery pump. Scans users, then uses tenant repositories. */
@@ -18,7 +17,6 @@ export function startCopilotRuntime(deps: AgentStackDeps) {
         recoverLegacyChannelRuns(deps.db,user.id);
     }
     const taskTracking = attachDispatchSupervisor(deps);
-    const goalDriver = attachGoalDriver(deps);
     // Fleet inbox worker: hooks, wake-ups and its own 5 s recovery pass (timers, dead members, claims).
     const fleetWorker = attachFleetWorker(deps);
     // Conversation inbox worker: follow-up timers, reactive runs and their own 5 s recovery pass.
@@ -63,9 +61,6 @@ export function startCopilotRuntime(deps: AgentStackDeps) {
                 });
             });
         }
-        // Goal continuation covers restart gaps where a terminal-state event
-        // was missed; evaluation is idempotent under the sweep.
-        isolated('goals', '', () => sweepStaleGoals(deps));
     }
     const sweep = () => isolated('sweep', '', recover);
     const timer = setInterval(sweep, 5000);
@@ -76,7 +71,6 @@ export function startCopilotRuntime(deps: AgentStackDeps) {
         clearAllProvisionalText(deps.db);
         clearInterval(timer);
         taskTracking.stop();
-        goalDriver.stop();
         fleetWorker.stop();
         conversationWorker.stop();
         for (const { controller, stopLease } of control.active.values()) {

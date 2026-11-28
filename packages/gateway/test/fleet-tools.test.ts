@@ -12,7 +12,6 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
 import { createAgentToolRegistry, type AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { computeToolSurface, FLEET_TOOLS } from "../src/services/agent/tool-surface.js";
 import { createFleetTools } from "../src/services/agent/tools/fleet.js";
@@ -29,7 +28,6 @@ import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/
 import type { AgentTool } from "../src/services/agent/tool-registry.js";
 import { z } from "zod";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
-import { linkGoalTasksToBoard } from "../src/services/agent/goal-board.js";
 import { createPlatformTools } from "../src/services/agent/tools/index.js";
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
@@ -167,9 +165,7 @@ describe("fleet lead tools", () => {
     const f = fixture();
     const task = f.store.addTask(f.fleetId, { description: "T", createdBy: "lead" });
     const conversation = new CopilotConversationLog(f.db, f.userId).createConversation();
-    const goal = new CopilotGoalStore(f.db, f.userId).createGoal({ conversationId: conversation.id, title: "G", spec: "S" });
     const contexts: AgentToolContext[] = [
-      { ...f.context, runId: runRow(f.db, f.userId, conversation.id, goal.id) },            // goal run
       { ...f.context, runId: runRow(f.db, f.userId, conversation.id, null) },               // plain chat run
       { ...f.context, runId: runRow(f.db, f.userId, conversation.id, f.fleetId) },          // fleet scope on another conversation (delegate child)
       { ...f.context, runId: undefined }                                                     // no run
@@ -244,16 +240,12 @@ describe("fleet lead tools", () => {
     assert.equal(f.store.getTask(f.fleetId, cancelled.id)!.dispatch_status, null);
   });
 
-  it("lets lead-created tasks carry details and a file scope in a fleet run, and keeps goal_add_tasks strict for goals", async () => {
+  it("lets lead-created tasks carry details and a file scope in a fleet run,", async () => {
     const f = fixture();
     const { tasks } = await run<{ tasks: Array<{ id: string; details: string; file_scope_json: string }> }>(f.context, "goal_add_tasks", { descriptions: [
       { description: "Scoped", verifyCommand: "true", details: "More detail", fileScope: ["src/x/", "./lib"] }] });
     assert.deepEqual([tasks[0]!.details, JSON.parse(tasks[0]!.file_scope_json)], ["More detail", ["src/x", "lib"]]);
     await assert.rejects(run(f.context, "goal_add_tasks", { descriptions: [{ description: "Bad", fileScope: ["../up"] }] }), rejectsWith("FLEET_INPUT_INVALID"));
-    const conversation = new CopilotConversationLog(f.db, f.userId).createConversation();
-    const goal = new CopilotGoalStore(f.db, f.userId).createGoal({ conversationId: conversation.id, title: "G", spec: "S" });
-    const goalContext = { ...f.context, runId: runRow(f.db, f.userId, conversation.id, goal.id) } as AgentToolContext;
-    await assert.rejects(run(goalContext, "goal_add_tasks", { descriptions: [{ description: "x", fileScope: ["src"] }] }), rejectsWith("COPILOT_GOAL_INPUT_INVALID"));
   });
 
   it("rejects another user's fleet as a run scope at admission, and fleet tools refuse it", async () => {
@@ -309,27 +301,16 @@ describe("fleet lead tools", () => {
     assert.deepEqual(calls, ["mcp_fake_echo"], "an owner chat run is unchanged");
   });
 
-  it("keeps one live owner per work item across goals and fleets, and frees items of resolved tasks", () => {
+  it("keeps one task per work item within a fleet and refuses adopting finished items", () => {
     const f = fixture();
     const projectId = f.store.getFleet(f.fleetId)!.project_id;
     const pm = new ProjectManagerRepository(f.db, f.userId);
     const item = (title: string) => pm.createWorkItem(projectId, { title, acceptanceCriteria: ["done"] }).id;
-    const conversation = new CopilotConversationLog(f.db, f.userId).createConversation();
-    const goals = new CopilotGoalStore(f.db, f.userId);
-    const goal = goals.createGoal({ conversationId: conversation.id, projectId, title: "G", spec: "S" });
-    // Goal owns item A: the fleet may not adopt it while that goal task is live.
     const itemA = item("A");
-    const [goalTask] = goals.addTasks(goal.id, [{ description: "goal side", workItemId: itemA }]);
-    assert.throws(() => f.store.addTask(f.fleetId, { description: "fleet side", workItemId: itemA, createdBy: "owner" }),
-      (error: unknown) => error instanceof AgentError && /open goal/.test(error.message));
-    f.db.prepare("UPDATE copilot_goal_tasks SET status='cancelled' WHERE id=?").run(goalTask!.id);
-    assert.equal(f.store.addTask(f.fleetId, { description: "fleet side", workItemId: itemA, createdBy: "owner" }).work_item_id, itemA);
-    // Fleet owns item B: the goal may adopt it only once the fleet task is resolved.
-    const itemB = item("B");
-    const fleetTask = f.store.addTask(f.fleetId, { description: "fleet B", workItemId: itemB, createdBy: "owner" });
-    assert.throws(() => linkGoalTasksToBoard(f.db, f.userId, goals.getGoal(goal.id)!, [{ workItemId: itemB }]), rejectsWith("COPILOT_GOAL_INPUT_INVALID"));
-    f.store.updateTask(f.fleetId, fleetTask.id, "passes", "done");
-    assert.equal(linkGoalTasksToBoard(f.db, f.userId, goals.getGoal(goal.id)!, [{ workItemId: itemB }])[0]!.workItemId, itemB);
+    const task = f.store.addTask(f.fleetId, { description: "fleet side", workItemId: itemA, createdBy: "owner" });
+    assert.equal(task.work_item_id, itemA);
+    assert.throws(() => f.store.addTask(f.fleetId, { description: "again", workItemId: itemA, createdBy: "owner" }),
+      (error: unknown) => error instanceof AgentError && /already linked to a task of this fleet/.test(error.message));
   });
 
   it("prioritizes open tasks over closed history in fleetContextMessage and emits stallWarning at 3+ idle runs", () => {

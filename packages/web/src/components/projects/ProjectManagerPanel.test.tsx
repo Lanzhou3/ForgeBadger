@@ -22,8 +22,6 @@ const {
   createProjectManagerWorkItemMock,
   updateProjectManagerWorkItemMock,
   updateProjectManagerWorkItemStatusMock,
-  listGoalsMock,
-  getGoalMock,
   createProjectManagerStageMock,
   updateProjectManagerStageMock,
   reorderProjectManagerStagesMock,
@@ -50,8 +48,6 @@ const {
   createProjectManagerWorkItemMock: vi.fn(),
   updateProjectManagerWorkItemMock: vi.fn(),
   updateProjectManagerWorkItemStatusMock: vi.fn(),
-  listGoalsMock: vi.fn(),
-  getGoalMock: vi.fn(),
   createProjectManagerStageMock: vi.fn(),
   updateProjectManagerStageMock: vi.fn(),
   reorderProjectManagerStagesMock: vi.fn(),
@@ -95,11 +91,6 @@ vi.mock("@/lib/api", async (importOriginal) => {
     createProjectManagerStarterPackTaskPacket: createProjectManagerStarterPackTaskPacketMock,
   };
 });
-
-vi.mock("@/lib/copilot-api", () => ({
-  listGoals: listGoalsMock,
-  getGoal: getGoalMock,
-}));
 
 vi.mock("@/components/workspaces/TaskExecutionPanel", () => ({
   TaskExecutionPanel: () => <div data-testid="task-execution-panel-stub" />,
@@ -286,8 +277,6 @@ describe("ProjectManagerPanel Copilot-first supervision view", () => {
     listProjectManagerLedgerMock.mockResolvedValue({ events: [] });
     getProjectManagerTaskPacketMock.mockResolvedValue({ taskPacket: taskPackets[0] });
     listSessionsMock.mockResolvedValue({ sessions: [] });
-    listGoalsMock.mockResolvedValue({ goals: [] });
-    getGoalMock.mockResolvedValue({ goal: null, tasks: [] });
     updateProjectManagerWorkItemMock.mockResolvedValue({ workItem: workItems[0] });
     updateProjectManagerWorkItemStatusMock.mockResolvedValue({
       workItem: { ...workItems[0], status: "done" },
@@ -431,7 +420,7 @@ describe("ProjectManagerPanel Copilot-first supervision view", () => {
     });
   });
 
-  it("keeps shared reviewers read-only and never requests legacy sessions or goals, even on refresh", async () => {
+  it("keeps shared reviewers read-only and never requests legacy sessions, even on refresh", async () => {
     const client = createQueryClient();
     render(
       <QueryClientProvider client={client}>
@@ -451,7 +440,6 @@ describe("ProjectManagerPanel Copilot-first supervision view", () => {
       screen.queryByPlaceholderText("记一条需求或任务，回车添加（或交由 Copilot 拆解）…"),
     ).toBeNull();
     expect(listProjectManagerTaskPacketsMock).not.toHaveBeenCalled();
-    expect(listGoalsMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "刷新开发任务" }));
     await waitFor(() => expect(listProjectManagerWorkItemsMock).toHaveBeenCalledTimes(2));
@@ -605,8 +593,6 @@ describe("ProjectManagerPanel manual fallback controls", () => {
     listProjectManagerLedgerMock.mockResolvedValue({ events: [] });
     getProjectManagerTaskPacketMock.mockResolvedValue({ taskPacket: taskPackets[1] });
     listSessionsMock.mockResolvedValue({ sessions: [] });
-    listGoalsMock.mockResolvedValue({ goals: [] });
-    getGoalMock.mockResolvedValue({ goal: null, tasks: [] });
     createProjectManagerStageMock.mockResolvedValue({ stage: { ...stages[0]!, id: "stage-3", name: "QA" } });
     updateProjectManagerStageMock.mockResolvedValue({ stage: stages[0] });
     reorderProjectManagerStagesMock.mockResolvedValue({ stages: twoStages });

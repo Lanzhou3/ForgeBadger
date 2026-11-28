@@ -1,24 +1,22 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { UserRepository } from "../src/db/repositories/user-repository.js";
-import { SessionRepository } from "../src/db/repositories/session-repository.js";
 import { ProjectRepository } from "../src/db/repositories/project-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
 import { CopilotRunLedger } from "../src/services/agent/run-ledger.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
-import { evaluateGoalContinuation, sweepStaleGoals } from "../src/services/agent/goal-driver.js";
 import { confirmPlan, attachPlanProposals, planExecutionMaxSteps } from "../src/services/agent/plan-confirmation.js";
 import { submitPlanInputSchema } from "../src/services/agent/tools/plan.js";
-import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
 import { AgentError } from "../src/services/agent/types.js";
-import { applyGoalTransition } from "../src/services/agent/goal-lifecycle.js";
-import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
-import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";
+import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import type { TurnInput } from "../src/services/agent/run-ledger.js";
 
 function fixture() {
@@ -117,7 +115,7 @@ describe("plan confirmation", () => {
     } finally { f.db.close(); }
   });
 
-  it("execute with a project creates a single-run goal with a scaled step budget; without one it stays plain", () => {
+  it("execute enqueues a plain run with a scaled step budget, with or without a project, and never creates a goal or fleet", () => {
     const f = fixture();
     try {
       const projectId = new ProjectRepository(f.db, f.userId).create({ name: "P", path: "/tmp/plan-exec-q", aiTool: "" }).id;
@@ -126,15 +124,15 @@ describe("plan confirmation", () => {
       const step = seedProposal(f, projectId, [todo("A"), todo("B", { dependsOn: [0] })], "Plan");
       const turns: TurnInput[] = [];
       const receipt = confirmPlan(f.db, f.userId, f.conversationId, step, { action: "execute", todoIndexes: [0, 1] }, t => { turns.push(t); return "run-1"; });
-      const store = new CopilotGoalStore(f.db, f.userId);
-      const goal = store.getGoal(receipt.goalId!)!;
-      assert.equal(goal.auto_continue, 0);
-      assert.deepEqual(JSON.parse(goal.grants_json), []);
-      assert.equal(store.listTasks(goal.id).length, 2);
-      assert.equal(turns[0]!.goalId, goal.id);
+      assert.equal(receipt.runId, "run-1");
+      assert.equal(receipt.fleetId, undefined);
+      assert.equal(turns[0]!.goalId, undefined);
+      assert.equal(turns[0]!.projectId, projectId);
       assert.equal(turns[0]!.maxSteps, 24);
       assert.equal(planExecutionMaxSteps(30), 64);
-      // The goal run skips admission mode persistence, so confirmation itself leaves Plan Mode.
+      assert.equal(new ProjectManagerRepository(f.db, f.userId).listWorkItems(projectId).length, 2);
+      assert.equal((f.db.prepare("SELECT count(*) AS n FROM fleets").get() as { n: number }).n, 0);
+      // Confirmation itself leaves Plan Mode.
       assert.equal(f.ledger.log.getConversation(f.conversationId)!.mode, "execute");
     } finally { f.db.close(); }
 
@@ -143,7 +141,7 @@ describe("plan confirmation", () => {
       const step = seedProposal(g, null, [todo("A")], "Plan");
       const turns: TurnInput[] = [];
       const receipt = confirmPlan(g.db, g.userId, g.conversationId, step, { action: "execute", todoIndexes: [0] }, t => { turns.push(t); return "r"; });
-      assert.equal(receipt.goalId, undefined);
+      assert.equal(receipt.fleetId, undefined);
       assert.equal(turns[0]!.goalId, undefined);
       assert.equal(turns[0]!.maxSteps, 20);
     } finally { g.db.close(); }
@@ -180,172 +178,89 @@ describe("plan confirmation", () => {
   });
 });
 
-describe("single-run goal driver", () => {
-  function goalFixture() {
-    const f = fixture();
-    const store = new CopilotGoalStore(f.db, f.userId);
-    const goal = store.createGoal({ conversationId: f.conversationId, title: "G", spec: "S", autoContinue: false });
-    store.addTasks(goal.id, ["A", "B"]);
-    const deps = { db: f.db, masterKey: "abcdef0123456789abcdef0123456789", eventBus: new ForgeBadgerEventBus() };
-    const settledRun = () => {
-      const run = f.ledger.log.createRun(f.conversationId, {});
-      f.db.prepare("UPDATE copilot_runs SET status='completed', goal_id=? WHERE id=?").run(goal.id, run.id);
-    };
-    return { ...f, store, goal, deps, settledRun };
+describe("plan confirmation: fleet", () => {
+  const dirs: string[] = [];
+  after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
+  function projectDir(gitRepo: boolean): string {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-plan-fleet-")));
+    dirs.push(dir);
+    fs.writeFileSync(path.join(dir, "README.md"), "# Plan\n");
+    if (gitRepo) {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Owner", "-c", "user.email=owner@example.com", ...args],
+        { cwd: dir, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+      git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-q", "-m", "initial");
+    }
+    return dir;
   }
+  const rejectsWith = (code: string) => (error: unknown) => error instanceof AgentError && error.code === code;
+  const never = () => { throw new Error("fleet confirmation must not enqueue a run"); };
 
-  it("exposes autoContinue on the row and defaults other goals to 1", () => {
-    const g = goalFixture();
-    try {
-      assert.equal(g.goal.auto_continue, 0);
-      const normal = g.store.createGoal({ conversationId: g.conversationId, title: "N", spec: "S" });
-      assert.equal(normal.auto_continue, 1);
-    } finally { g.db.close(); }
-  });
-
-  it("pauses instead of enqueueing after the settled run, and the sweep stays idle", () => {
-    const g = goalFixture();
-    try {
-      const enqueued: TurnInput[] = [];
-      g.settledRun();
-      const decision = evaluateGoalContinuation(g.deps, g.userId, g.goal.id, input => { enqueued.push(input); return "r"; });
-      assert.equal(decision.action, "inactive");
-      assert.equal(g.store.getGoal(g.goal.id)?.status, "paused");
-      assert.ok(g.store.recentJournal(g.goal.id).some(entry => entry.note.includes("Single-run plan execution finished")));
-      sweepStaleGoals(g.deps, (_user, input) => { enqueued.push(input); return "r"; });
-      assert.equal(enqueued.length, 0);
-    } finally { g.db.close(); }
-  });
-
-  it("runs exactly one more run on owner resume, then pauses again", () => {
-    const g = goalFixture();
-    try {
-      const enqueued: TurnInput[] = [];
-      const enqueue = (input: TurnInput) => { enqueued.push(input); return "r"; };
-      g.settledRun();
-      evaluateGoalContinuation(g.deps, g.userId, g.goal.id, enqueue);
-      applyGoalTransition(g.store, g.store.getGoal(g.goal.id)!, "resume");
-      const resumed = evaluateGoalContinuation(g.deps, g.userId, g.goal.id, enqueue);
-      assert.equal(resumed.action, "enqueued");
-      assert.equal(enqueued.length, 1);
-      g.settledRun();
-      evaluateGoalContinuation(g.deps, g.userId, g.goal.id, enqueue);
-      assert.equal(enqueued.length, 1);
-      assert.equal(g.store.getGoal(g.goal.id)?.status, "paused");
-    } finally { g.db.close(); }
-  });
-
-  it("retries a resume after another run leaves the conversation", () => {
-    const g = goalFixture();
-    try {
-      g.settledRun();
-      evaluateGoalContinuation(g.deps, g.userId, g.goal.id);
-      const busy = g.ledger.admit({ userId: g.userId, conversationId: g.conversationId, userText: "Unrelated turn" }, 16);
-      applyGoalTransition(g.store, g.store.getGoal(g.goal.id)!, "resume");
-      assert.equal(evaluateGoalContinuation(g.deps, g.userId, g.goal.id).action, "busy");
-      g.ledger.cancel(busy);
-
-      const enqueued: TurnInput[] = [];
-      const enqueue = (_userId: string, input: TurnInput) => { enqueued.push(input); return "run"; };
-      sweepStaleGoals(g.deps, enqueue);
-      sweepStaleGoals(g.deps, enqueue);
-      assert.equal(enqueued.length, 1);
-      assert.equal(enqueued[0]?.goalId, g.goal.id);
-      assert.equal(g.store.getGoal(g.goal.id)?.status, "paused");
-    } finally { g.db.close(); }
-  });
-
-  it("honors slash resume after the command turn finishes", async () => {
-    const g = goalFixture();
-    try {
-      g.settledRun();
-      evaluateGoalContinuation(g.deps, g.userId, g.goal.id);
-      const orchestrator = createCopilotOrchestrator({
-        ...g.deps, toolRegistry: createAgentToolRegistry([]),
-        llm: {
-          async stream() { throw new Error("Slash command should run locally"); },
-          async summarize() { return ""; },
-          async generateTitle() { return ""; },
-        },
-      });
-      await orchestrator.runTurn({ userId: g.userId, conversationId: g.conversationId, userText: "/goal resume" });
-
-      const enqueued: TurnInput[] = [];
-      sweepStaleGoals(g.deps, (_userId, input) => { enqueued.push(input); return "run"; });
-      assert.equal(enqueued.length, 1);
-      assert.equal(enqueued[0]?.goalId, g.goal.id);
-    } finally { g.db.close(); }
-  });
-
-  it("delivers the full owner answer when a busy conversation defers admission", () => {
-    const g = goalFixture();
-    try {
-      g.settledRun();
-      g.store.setPendingQuestion(g.goal.id, "Which approach?");
-      g.store.setStatus(g.goal.id, "blocked", "awaiting_user");
-      const busy = g.ledger.admit({ userId: g.userId, conversationId: g.conversationId, userText: "Unrelated turn" }, 16);
-      const answer = 'Choose the existing approach. ' + 'x'.repeat(1600);
-      g.store.applyAnswer(g.goal.id, answer, null);
-      assert.equal(evaluateGoalContinuation(g.deps, g.userId, g.goal.id, undefined, { userText: `[Goal 用户答复] ${answer}` }).action, "busy");
-      for (let index = 0; index < 6; index++) g.store.appendJournal(g.goal.id, null, `Later note ${index}`);
-      g.ledger.cancel(busy);
-
-      const enqueued: TurnInput[] = [];
-      sweepStaleGoals(g.deps, (_userId, input) => { enqueued.push(input); return "run"; });
-      assert.equal(enqueued.length, 1);
-      assert.equal(enqueued[0]?.userText, `[Goal 用户答复] ${answer}`);
-      assert.equal(enqueued[0]?.goalContinuation, undefined);
-    } finally { g.db.close(); }
-  });
-
-  it("completes a paused single-run goal after the owner settles every linked item on the board", () => {
+  it("creates the project's fleet, adopts board items as owner tasks, queues events and is idempotent per receipt", () => {
     const f = fixture();
     try {
-      const projectId = new ProjectRepository(f.db, f.userId).create({ name: "P", path: "/tmp/plan-board", aiTool: "" }).id;
-      const store = new CopilotGoalStore(f.db, f.userId);
+      const projectId = new ProjectRepository(f.db, f.userId).create({ name: "Fleet P", path: projectDir(true), aiTool: "" }).id;
+      f.ledger.log.setConversationProject(f.conversationId, projectId);
+      const step = seedProposal(f, projectId, [
+        todo("A", { description: "Do A", verifyCommand: "pnpm test", risk: "low" }), todo("B", { dependsOn: [0] }), todo("Unselected"),
+      ], "Fleet plan");
+      const input = { action: "fleet" as const, todoIndexes: [0, 1] };
+      const receipt = confirmPlan(f.db, f.userId, f.conversationId, step, input, never);
+      assert.equal(receipt.action, "fleet");
+      assert.equal(receipt.runId, undefined);
+
+      const store = new FleetStore(f.db, f.userId);
+      const fleet = store.getFleetByProject(projectId)!;
+      assert.equal(receipt.fleetId, fleet.id);
+      const tasks = store.listTasks(fleet.id);
+      assert.deepEqual(tasks.map(task => task.description), ["A", "B"]);
+      assert.equal(tasks[0]!.verify_command, "pnpm test");
+      assert.match(tasks[0]!.details ?? "", /Do A/);
+      assert.match(tasks[0]!.details ?? "", /Risk: low/);
       const board = new ProjectManagerRepository(f.db, f.userId);
-      const goal = store.createGoal({ conversationId: f.conversationId, projectId, title: "G", spec: "S", autoContinue: false });
-      const item = board.createWorkItem(projectId, { title: "Accept on board" });
-      const [task] = store.addTasks(goal.id, [{ description: item.title, workItemId: item.id }]);
-      store.setStatus(goal.id, "paused");
-      board.updateWorkItemStatus(projectId, item.id, { status: "in_progress" });
-      board.updateWorkItemStatus(projectId, item.id, { status: "ready_for_review" });
-      board.updateWorkItemStatus(projectId, item.id, { status: "done", manualCompletionReason: "Reviewed by owner" });
-      const deps = { db: f.db, masterKey: "fixture", eventBus: new ForgeBadgerEventBus() };
-      const enqueued: TurnInput[] = [];
-      const enqueue = (_userId: string, input: TurnInput) => { enqueued.push(input); return "run"; };
+      assert.deepEqual(board.listWorkItems(projectId).map(item => item.title).sort(), ["A", "B"]);
+      assert.deepEqual(tasks.map(task => task.work_item_id).sort(), board.listWorkItems(projectId).map(item => item.id).sort());
 
-      sweepStaleGoals(deps, enqueue);
+      const events = f.db.prepare("SELECT kind FROM fleet_events WHERE fleet_id=? ORDER BY rowid").all(fleet.id) as Array<{ kind: string }>;
+      assert.deepEqual(events.map(event => event.kind).sort(), ["owner_message", "task_added", "task_added"]);
+      assert.match((f.db.prepare("SELECT payload_json FROM fleet_events WHERE fleet_id=? AND kind='owner_message'").get(fleet.id) as { payload_json: string }).payload_json, /Fleet plan/);
 
-      assert.equal(store.listTasks(goal.id).find(row => row.id === task?.id)?.status, "passes");
-      assert.equal(store.getGoal(goal.id)?.status, "completed");
-      assert.equal(enqueued.length, 0);
+      assert.deepEqual(confirmPlan(f.db, f.userId, f.conversationId, step, input, never), receipt);
+      assert.equal(store.listTasks(fleet.id).length, 2);
+      assert.equal(board.listWorkItems(projectId).length, 2);
+      assert.throws(() => confirmPlan(f.db, f.userId, f.conversationId, step, { action: "fleet", todoIndexes: [0] }, never), rejectsWith("COPILOT_REQUEST_CONFLICT"));
     } finally { f.db.close(); }
   });
 
-  it("still completes when every task passes", () => {
-    const g = goalFixture();
+  it("reuses an existing fleet instead of creating a second one", () => {
+    const f = fixture();
     try {
-      for (const task of g.store.listTasks(g.goal.id)) g.store.updateTask(g.goal.id, task.id, "passes", "ok");
-      g.settledRun();
-      assert.equal(evaluateGoalContinuation(g.deps, g.userId, g.goal.id, () => "r").action, "completed");
-    } finally { g.db.close(); }
+      const projectId = new ProjectRepository(f.db, f.userId).create({ name: "Fleet P", path: projectDir(true), aiTool: "" }).id;
+      f.ledger.log.setConversationProject(f.conversationId, projectId);
+      const existing = new FleetStore(f.db, f.userId).createFleet({ projectId });
+      const step = seedProposal(f, projectId, [todo("A")], "Plan");
+      const receipt = confirmPlan(f.db, f.userId, f.conversationId, step, { action: "fleet", todoIndexes: [0] }, never);
+      assert.equal(receipt.fleetId, existing.id);
+      assert.equal((f.db.prepare("SELECT count(*) AS n FROM fleets").get() as { n: number }).n, 1);
+    } finally { f.db.close(); }
   });
 
-  it("waits (does not pause) while a dispatched CLI is still running", () => {
-    const g = goalFixture();
+  it("requires a project and a git project, and leaves nothing behind when refused", () => {
+    const f = fixture();
     try {
-      g.settledRun();
-      g.db.prepare("UPDATE copilot_goal_tasks SET dispatch_status='running', dispatch_updated_at=? WHERE goal_id=? AND seq=1")
-        .run(Date.now(), g.goal.id);
-      const projectId = new ProjectRepository(g.db, g.userId).create({ name: "P", path: "/tmp/plan-exec-s", aiTool: "" }).id;
-      const session = new SessionRepository(g.db, g.userId).create({
-        projectId, name: "cli", aiTool: "claude", workingDir: "/tmp/plan-exec-s", credentialMode: "host_environment" });
-      g.db.prepare("UPDATE sessions SET status='running' WHERE id=?").run(session.id);
-      g.db.prepare("UPDATE copilot_goal_tasks SET dispatched_session_id=? WHERE goal_id=? AND seq=1").run(session.id, g.goal.id);
-      const decision = evaluateGoalContinuation(g.deps, g.userId, g.goal.id, () => "r");
-      assert.equal(decision.action, "busy");
-      assert.equal(g.store.getGoal(g.goal.id)?.status, "active");
+      const noProject = seedProposal(f, null, [todo("A")], "No project");
+      assert.throws(() => confirmPlan(f.db, f.userId, f.conversationId, noProject, { action: "fleet", todoIndexes: [0] }, never), rejectsWith("COPILOT_PLAN_PROJECT_REQUIRED"));
+
+    } finally { f.db.close(); }
+
+    const g = fixture();
+    try {
+      const projectId = new ProjectRepository(g.db, g.userId).create({ name: "Plain", path: projectDir(false), aiTool: "" }).id;
+      g.ledger.log.setConversationProject(g.conversationId, projectId);
+      const step = seedProposal(g, projectId, [todo("A")], "Plain project");
+      assert.throws(() => confirmPlan(g.db, g.userId, g.conversationId, step, { action: "fleet", todoIndexes: [0] }, never), rejectsWith("FLEET_GIT_REQUIRED"));
+      assert.equal(new ProjectManagerRepository(g.db, g.userId).listWorkItems(projectId).length, 0, "board writes roll back with the refusal");
+      assert.equal((g.db.prepare("SELECT count(*) AS n FROM fleets").get() as { n: number }).n, 0);
+      assert.equal((g.db.prepare("SELECT count(*) AS n FROM fleet_events").get() as { n: number }).n, 0);
     } finally { g.db.close(); }
   });
 });

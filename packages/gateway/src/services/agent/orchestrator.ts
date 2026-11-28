@@ -5,17 +5,14 @@ import { streamWithContextRecovery } from './context-recovery.js';
 import { hasNoProgress } from './no-progress.js';
 import { renderRunEnding } from './run-ending.js';
 import { repeatStallDecision, gentleRepeatReminder, detailedRepeatReminder } from './repeat-tool-guard.js';
-import { scopeContextMessage } from '../fleet/fleet-context.js';
+import { fleetContextMessage } from '../fleet/fleet-context.js';
 import { DEFERRABLE_TOOLS, deferFleetAction, deferredResult, deferredTaskGuard, fleetDeferredApprovalsEnabled, seededActionId, seededApprovalUsable } from '../fleet/fleet-approvals.js';
 import { notifyFleetApprovalDeferred } from '../fleet/fleet-notify.js';
 import { FleetStore } from '../fleet/fleet-store.js';
 import { scopeKind, workStore } from './work-store.js';
-import { CopilotGoalStore } from './goal-store.js';
-import { evaluateGoalContinuation } from './goal-driver.js';
 import { goalGrantForTool } from './goal-grants.js';
 import { isUnsandboxedCheckRequest } from './command-sandbox.js';
-import { clearGoalFailureCooldown } from './goal-driver.js';
-import { bindGoalCommand, parseSlashInput, resolveLocalCommandReply, type SlashCommandContext } from "./slash-commands.js";
+import { parseSlashInput, resolveLocalCommandReply, type SlashCommandContext } from "./slash-commands.js";
 import { CopilotToolArtifactRepository } from '../../db/repositories/copilot-tool-artifact-repository.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readSource } from "./project-source.js";
@@ -188,18 +185,12 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
         control.active.set(runId, { controller, promise, stopLease: () => clearInterval(timer) });
         return promise;
     }
-    /**
-     * Slash command resolution for the first model step of a run. `/goal
-     * <spec>` binds the freshly created goal to THIS run (goal_id column +
-     * input_json) so the spec drives the initializer model turn with full
-     * goal context; it never short-circuits. Every other command resolves
-     * through the registry and short-circuits with a local reply.
-     */
+    /** Slash command resolution for the first model step of a run: a registry command short-circuits with a local reply. */
     async function resolveSlashCommand(ledger: CopilotRunLedger, c: Claim, input: TurnInput): Promise<{ command: string | null; input: TurnInput }> {
         if (input.executionMode || ledger.get(c.runId)!.steps !== 1) return { command: null, input };
         if (input.mode === 'plan') {
             const slash = parseSlashInput(input.userText);
-            if (slash && (['goal', 'merge', 'answer', 'stop'].includes(slash.name) ||
+            if (slash && (slash.name === 'stop' ||
                 (slash.name === 'model' && slash.args && slash.args.toLowerCase() !== 'list'))) {
                 return { command: 'This command changes state. Switch to Execute Mode to use it.', input };
             }
@@ -217,26 +208,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             runId: c.runId,
             ...(input.projectId ? { projectId: input.projectId } : {}),
             args: "",
-            listPlaybooks,
-            continueGoal: (goalId, userText) => { clearGoalFailureCooldown(goalId); evaluateGoalContinuation(deps, input.userId, goalId, undefined, userText === undefined ? undefined : { userText }); }
+            listPlaybooks
         };
-        if (!input.goalId) {
-            const bind = bindGoalCommand(input.userText, context);
-            if (bind?.reply) return { command: bind.reply, input };
-            if (bind?.goalId) {
-                const bound = ledger.commit(c, () => {
-                    deps.db.prepare("UPDATE copilot_runs SET goal_id=?, input_json=? WHERE user_id=? AND id=?")
-                        .run(bind.goalId!, JSON.stringify({ ...input, goalId: bind.goalId, userText: redactAgentText(input.userText) }), ledger.userId, c.runId);
-                    traceRunEvent(deps.db, input.userId, c.runId, c.fence, 'goal_bound', { goalId: bind.goalId! });
-                });
-                if (!bound) {
-                    // The claim was lost mid-bind: leave no orphaned active goal behind.
-                    new CopilotGoalStore(deps.db, input.userId).setStatus(bind.goalId!, 'cancelled');
-                    return { command: null, input };
-                }
-                input = { ...input, goalId: bind.goalId };
-            }
-        }
         return { command: await resolveLocalCommandReply(input.userText, listPlaybooks, context), input };
     }
     async function drive(ledger: CopilotRunLedger, c: Claim, signal: AbortSignal): Promise<void> {
@@ -259,14 +232,11 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             return true;
         };
         while (live()) {
-            // Goal lifecycle gate: if the run's goal left the active state
-            // (paused / cancelled / blocked / completed — e.g. goal_ask_user
-            // paused it mid-run), stop this run gracefully instead of doing
-            // more work under a stale authority.
+            // Fleet gate: a run whose fleet was paused stops gracefully instead of
+            // doing more work under a stale authority; one whose fleet vanished
+            // (project deleted → cascade, or a pre-merge goal id) stops too.
             if (input.goalId) {
-                // Scope-aware: a paused fleet stops its lead run the same way.
-                // A fleet run whose fleet vanished (project deleted → cascade) stops; goals are unchanged.
-                if (input.fleetScope && scopeKind(deps.db, input.userId, input.goalId) !== 'fleet') {
+                if (scopeKind(deps.db, input.userId, input.goalId) !== 'fleet') {
                     ledger.finish(c, 'stopped', 'fleet_missing');
                     emit(ledger, c.runId); return;
                 }
@@ -350,7 +320,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                     if (standing) prefixMessages.push({ role: 'user', content: standing });
                 }
                 if (input.goalId) {
-                    const goalMessage = scopeContextMessage(deps.db, input.userId, input.goalId);
+                    const goalMessage = fleetContextMessage(deps.db, input.userId, input.goalId);
                     if (goalMessage) suffixMessages.push({ role: 'user', content: goalMessage });
                 }
                 // Pending self-set follow-ups change between calls: volatile suffix, never the cached prefix.
@@ -548,8 +518,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             // approval parked there would stall the parent until its deadline.
             if (!rejection && input.executionMode === "coding" && tool.risk === "operate" && !goalGrant && action?.status !== "approved")
                 rejection = unsandboxedCheck
-                    ? 'goal_run_checks with unsandboxed: true needs the owner to approve that exact call, which delegated sub-runs cannot wait for; run the sandboxed check here and report that the parent goal run must perform the unsandboxed step'
-                    : `${tool.name} needs owner approval, which delegated sub-runs cannot wait for; grant the goal ${tool.name === 'goal_run_checks' ? 'sandbox_checks' : 'the matching grant'} or run it from the parent goal run`;
+                    ? 'goal_run_checks with unsandboxed: true needs the owner to approve that exact call, which delegated sub-runs cannot wait for; run the sandboxed check here and report that the parent fleet run must perform the unsandboxed step'
+                    : `${tool.name} needs owner approval, which delegated sub-runs cannot wait for; grant the fleet ${tool.name === 'goal_run_checks' ? 'sandbox_checks' : 'the matching grant'} or run it from the parent fleet run`;
             if (!rejection && tool.risk === "operate" && TOOL_COMMANDS[tool.name]) {
                 try {
                     const actions = agentActions(context);

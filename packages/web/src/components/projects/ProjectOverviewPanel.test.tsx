@@ -12,7 +12,6 @@ const {
   getProjectGitChangesMock,
   getProjectGraphOverviewMock,
   getProjectWorkspaceTreeMock,
-  listGoalsMock,
   listFleetsMock,
 } = vi.hoisted(() => ({
   getProjectManagerGoalMock: vi.fn(),
@@ -20,7 +19,6 @@ const {
   getProjectGitChangesMock: vi.fn(),
   getProjectGraphOverviewMock: vi.fn(),
   getProjectWorkspaceTreeMock: vi.fn(),
-  listGoalsMock: vi.fn(),
   listFleetsMock: vi.fn(),
 }));
 
@@ -35,10 +33,6 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getProjectWorkspaceTree: getProjectWorkspaceTreeMock,
   };
 });
-
-vi.mock("@/lib/copilot-api", () => ({
-  listGoals: listGoalsMock,
-}));
 
 vi.mock("@/lib/fleet-api", () => ({
   listFleets: listFleetsMock,
@@ -111,21 +105,6 @@ beforeEach(() => {
     path: "",
     truncated: false,
     entries: [{ name: "AGENTS.md", path: "AGENTS.md", kind: "file" }],
-  });
-  listGoalsMock.mockResolvedValue({
-    goals: [
-      {
-        id: "cg-1",
-        projectId: "proj-1",
-        title: "Autonomous Refactor",
-        status: "active",
-        conversationId: "c-1",
-        grants: [],
-        createdAt: 1,
-        taskTotal: 3,
-        taskPasses: 1,
-      },
-    ],
   });
   listFleetsMock.mockResolvedValue({
     fleets: [
@@ -211,7 +190,6 @@ describe("ProjectOverviewPanel", () => {
     expect(screen.getByText("claude-main")).toBeTruthy();
     expect(screen.getByText("Implement overview")).toBeTruthy();
     expect(screen.getByText("Multi-CLI Fleet")).toBeTruthy();
-    expect(screen.getByText("Autonomous Refactor")).toBeTruthy();
     expect(screen.getByText(/feat\/command-center/)).toBeTruthy();
     expect(screen.getByText("Anthropic · claude-3.7")).toBeTruthy();
 

@@ -75,7 +75,6 @@ function describeTaskChangedFiles(goal: GoalRow, taskId: string): string | undef
 
 export function describeChangedFiles(goal: GoalRow | undefined, taskId?: string): string {
   if (!goal?.workspace_kind) return 'changed files: unavailable';
-  if (goal.workspace_kind !== 'worktree') return 'changed files: not available for copy workspaces';
   const taskReport = taskId ? describeTaskChangedFiles(goal, taskId) : undefined;
   if (taskReport) return taskReport;
   if (!goal.workspace_path || !goal.workspace_base_commit || !COMMIT.test(goal.workspace_base_commit)) return 'changed files: unavailable';

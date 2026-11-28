@@ -1114,6 +1114,13 @@
       "when": 1794800000000,
       "tag": "0159_copilot_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1794900000000,
+      "tag": "0160_drop_copilot_goals",
+      "breakpoints": true
     }
   ]
 }

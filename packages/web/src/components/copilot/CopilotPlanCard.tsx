@@ -12,6 +12,7 @@ import { useLanguage } from "@/hooks/use-language";
 import { GatewayApiError } from "@/lib/api";
 import { confirmCopilotPlan, type CopilotMessage, type CopilotModeReceipt, type CopilotPlanAction, type CopilotPlanConfirmation } from "@/lib/copilot-api";
 import type { TranslationKey } from "@/lib/i18n";
+import { fleetKeys } from "@/lib/fleet-api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -174,10 +175,7 @@ export function CopilotPlanCard({ plan, stepId, conversationId, proposal, curren
       confirmed = confirmation;
       setLastConfirmation(confirmation);
       if (projectId) void queryClient.invalidateQueries({ queryKey: ["project-manager", projectId] });
-      if (confirmation.goalId) {
-        void queryClient.invalidateQueries({ queryKey: ["copilot", "goals"] });
-        void queryClient.invalidateQueries({ queryKey: ["copilot-goals"] });
-      }
+      if (confirmation.fleetId) void queryClient.invalidateQueries({ queryKey: fleetKeys.all });
     } catch (error) {
       const code = error instanceof GatewayApiError ? error.details?.code : undefined;
       toast.error(t(code === "COPILOT_PLAN_TOO_LONG" ? "copilot.planTooLong"
@@ -306,17 +304,14 @@ export function CopilotPlanCard({ plan, stepId, conversationId, proposal, curren
           <>
             <span role="status" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <Check className="size-3.5 text-success" aria-hidden="true" />
-              {t(outcome.action === "goal" ? "copilot.planGoalCreated" : outcome.action === "execute" ? "copilot.planExecutionStarted" : "copilot.planTasksSaved")}
+              {t(outcome.action === "fleet" ? "copilot.planFleetStarted" : outcome.action === "save" ? "copilot.planTasksSaved" : "copilot.planExecutionStarted")}
             </span>
-            {outcome.goalId && (
+            {outcome.fleetId && (
               <Button asChild size="sm" variant="outline">
-                <Link href={`/copilot/goals/${encodeURIComponent(outcome.goalId)}`}>
-                  {t("copilot.planOpenGoal")} <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                <Link href={`/fleet/${encodeURIComponent(outcome.fleetId)}`}>
+                  {t("copilot.planOpenFleet")} <ArrowUpRight className="size-3.5" aria-hidden="true" />
                 </Link>
               </Button>
-            )}
-            {outcome.action === "execute" && outcome.goalId && (
-              <p className="basis-full text-[11px] text-muted-foreground">{t("copilot.planIsolatedNotice")}</p>
             )}
           </>
         ) : superseded ? (
@@ -328,8 +323,8 @@ export function CopilotPlanCard({ plan, stepId, conversationId, proposal, curren
             <Button type="button" size="sm" variant="brand" disabled={actionsDisabled} onClick={() => void confirm("execute")}>
               {t("copilot.planActionExecuteNow")}
             </Button>
-            <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={() => void confirm("goal")}>
-              {t("copilot.planActionCreateGoal")}
+            <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={() => void confirm("fleet")}>
+              {t("copilot.planActionHandToFleet")}
             </Button>
             <Button type="button" size="sm" variant="ghost" title={!projectId ? t("copilot.planSelectProjectHint") : undefined} disabled={actionsDisabled || !projectId} onClick={() => void confirm("save")}>
               {t("copilot.planActionSaveTasksOnly")}

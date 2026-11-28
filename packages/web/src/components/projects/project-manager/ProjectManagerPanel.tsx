@@ -43,7 +43,6 @@ import {
   type ProjectManagerWorkItemStatus,
   type RuntimeAdapterId,
 } from "@/lib/api";
-import { getGoal, listGoals } from "@/lib/copilot-api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { TaskAuthorityContext, useTaskAuthority, type TaskAuthority } from "./TaskAuthority";
@@ -182,26 +181,6 @@ function ProjectManagerPanelContent({
     retry: false,
   });
 
-  const copilotGoalsQuery = useQuery({
-    queryKey: ["copilot-goals"],
-    queryFn: () => listGoals(),
-    enabled: canLoad && legacySessions,
-    retry: false,
-    staleTime: 30_000,
-  });
-
-  const activeProjectGoal = (copilotGoalsQuery.data?.goals ?? []).find(
-    (g) => g.projectId === projectId && (g.status === "active" || g.status === "blocked"),
-  );
-
-  const activeGoalDetailQuery = useQuery({
-    queryKey: ["copilot-goal", activeProjectGoal?.id],
-    queryFn: () => getGoal(activeProjectGoal!.id),
-    enabled: canLoad && legacySessions && Boolean(activeProjectGoal?.id),
-    retry: false,
-    staleTime: 30_000,
-  });
-
   const workItems = workItemsQuery.data?.workItems ?? [];
   const stages = stagesQuery.data?.stages ?? [];
   const links = linksQuery.data?.links ?? [];
@@ -233,22 +212,6 @@ function ProjectManagerPanelContent({
     [taskPackets],
   );
 
-  const goalTaskLinksByWorkItemId = useMemo(() => {
-    const map = new Map<string, { goalId: string; goalTitle: string; taskStatus: string }>();
-    const detail = activeGoalDetailQuery.data;
-    if (!detail) return map;
-    for (const task of detail.tasks ?? []) {
-      if (task.workItemId) {
-        map.set(task.workItemId, {
-          goalId: detail.goal.id,
-          goalTitle: detail.goal.title,
-          taskStatus: task.status,
-        });
-      }
-    }
-    return map;
-  }, [activeGoalDetailQuery.data]);
-
   const unresolvedBlockersByItemId = useMemo(() => {
     const itemById = new Map(workItems.map((item) => [item.id, item]));
     const counts = new Map<string, number>();
@@ -270,10 +233,7 @@ function ProjectManagerPanelContent({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["project-manager", projectId] }),
       ...(legacySessions
-        ? [
-            queryClient.invalidateQueries({ queryKey: ["copilot-goals"] }),
-            queryClient.invalidateQueries({ queryKey: ["sessions", { projectId }] }),
-          ]
+        ? [queryClient.invalidateQueries({ queryKey: ["sessions", { projectId }] })]
         : []),
     ]);
   }
@@ -478,7 +438,6 @@ function ProjectManagerPanelContent({
   const renderTaskRow = (item: ProjectManagerWorkItem) => {
     const packet = legacySessions ? (taskPacketByWorkItemId.get(item.id) ?? null) : null;
     const stageName = item.stageId ? (stageNameById.get(item.stageId) ?? null) : null;
-    const goalLink = goalTaskLinksByWorkItemId.get(item.id) ?? null;
     const blockerCount = unresolvedBlockersByItemId.get(item.id) ?? 0;
     const assigneeEmail = item.assigneeId ? memberEmailById.get(item.assigneeId) : null;
     const canQuickDone =
@@ -525,15 +484,6 @@ function ProjectManagerPanelContent({
               <Badge variant="secondary" className="rounded-full text-[10px] font-normal">
                 {stageName}
               </Badge>
-            )}
-            {goalLink && (
-              <Link
-                href={`/copilot/goals/${encodeURIComponent(goalLink.goalId)}`}
-                className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-[10px] text-foreground hover:bg-secondary"
-              >
-                <Sparkles className="size-2.5 text-brand" />
-                {t("projects.projectManagerViewCopilotGoal")}
-              </Link>
             )}
             {blockerCount > 0 && (
               <Badge variant="destructive" className="rounded-full text-[10px] font-normal">
@@ -624,16 +574,6 @@ function ProjectManagerPanelContent({
           <p className="text-xs text-muted-foreground">{t("projects.tasksCopilotHint")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {activeProjectGoal && (
-            <Button asChild size="sm" variant="secondary">
-              <Link href={`/copilot/goals/${encodeURIComponent(activeProjectGoal.id)}`}>
-                <Sparkles className="size-3.5 text-brand" />
-                {t("projects.activeGoalBadge")
-                  .replace("{passes}", String(activeProjectGoal.taskPasses))
-                  .replace("{total}", String(activeProjectGoal.taskTotal))}
-              </Link>
-            </Button>
-          )}
           {legacySessions && (
             <Button type="button" size="sm" variant="brand" onClick={openCopilotPlanner}>
               <Sparkles className="size-3.5" />
@@ -898,9 +838,6 @@ function ProjectManagerPanelContent({
       )}
 
       <ProjectManagerWorkItemDetailSheet
-        goalLink={
-          selectedWorkItem ? (goalTaskLinksByWorkItemId.get(selectedWorkItem.id) ?? null) : null
-        }
         isTaskPacketLoading={taskPacketQuery.isLoading}
         isTaskPacketStarting={startSessionMutation.isPending}
         item={selectedWorkItem}

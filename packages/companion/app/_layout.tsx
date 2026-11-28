@@ -11,7 +11,6 @@ export default function RootLayout() {
         contentStyle: { backgroundColor: colors.background }
       }}>
         <Stack.Screen name="index" options={{ title: 'ForgeBadger' }} />
-        <Stack.Screen name="goals/[id]" options={{ title: 'Goal detail' }} />
         <Stack.Screen name="approvals/[id]" options={{ title: 'Approval detail' }} />
       </Stack>
     </CompanionProvider>

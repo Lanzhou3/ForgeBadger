@@ -14,8 +14,6 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { SessionRepository } from "../src/db/repositories/session-repository.js";
 import type { AgentStackDeps } from "../src/services/agent/agent-stack.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { attachGoalDriver, DISPATCH_REPORT_TIMEOUT_MS } from "../src/services/agent/goal-driver.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
 import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
 import { ensureTaskWorkspace } from "../src/services/agent/goal-task-workspace.js";
 import type { TurnInput } from "../src/services/agent/run-ledger.js";
@@ -27,7 +25,8 @@ import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js"
 import { createFleetTools } from "../src/services/agent/tools/fleet.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import {
-  attachFleetWorker, describeEventBatch, LEAD_RUNS_PER_HOUR, NO_PROGRESS_RUN_LIMIT, pumpFleet, settleFleetDispatchFromHook, settleLeadRun, sweepFleetDispatches
+  attachFleetWorker, describeEventBatch, LEAD_RUNS_PER_HOUR, NO_PROGRESS_RUN_LIMIT, pumpFleet, settleFleetDispatchFromHook, settleLeadRun, sweepFleetDispatches,
+  DISPATCH_REPORT_TIMEOUT_MS
 } from "../src/services/fleet/fleet-worker.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-worker-state-")));
@@ -283,7 +282,7 @@ describe("fleet inbox and worker", () => {
     assert.deepEqual(rows.map(e => JSON.parse(e.payload_json).reason).sort(), ["session_ended", "timeout"]);
   });
 
-  it("routes a fleet review settle from the goal driver hook into review_settled, once", async () => {
+  it("routes a fleet review settle from the fleet worker hook into review_settled, once", async () => {
     const f = fixture();
     const task = f.store.addTask(f.fleetId, { description: "Reviewed", createdBy: "owner" });
     const reviewsRoot = path.join(goalWorktreeBase(f.db), `reviews-${f.fleetId}`);
@@ -296,38 +295,14 @@ describe("fleet inbox and worker", () => {
       attempt: 1, status: "running", reviewer: { id: "codex-rev", name: "codex-rev", adapter: "codex" }, writerAdapter: "claude", sessionId: reviewer.id,
       scope: "task", commit: "a".repeat(40), baseCommit: "b".repeat(40), tree: "c".repeat(40), startedAt: Date.now(), settledAt: null, report: null
     }] }));
-    const goalEnqueues: TurnInput[] = [];
-    const driver = attachGoalDriver(f.deps, { minIntervalMs: 0, enqueue: (_user, input) => { goalEnqueues.push(input); return randomUUID(); } });
+    const worker = attachFleetWorker(f.deps, { enqueue: f.enqueue, intervalMs: 0 });
     try {
       f.deps.eventBus.emitEvent(hook(f.userId, reviewer.id, { adapter: "codex" }));
       const rows = events(f);
       assert.deepEqual(rows.map(e => [e.kind, e.task_id, e.dedupe_key]), [["review_settled", task.id, `review:${task.id}:1`]]);
       assert.equal(JSON.parse(rows[0]!.payload_json).outcome, "no_report");
       assert.equal(enqueueSettledFleetReviews(f.db, f.userId, f.fleetId), 0, "the periodic pass finds nothing new");
-      assert.equal(goalEnqueues.length, 0);
-    } finally { driver.stop(); }
-  });
-
-  it("leaves goals unaffected: a goal dispatch hook still drives goal continuation", async () => {
-    const f = fixture();
-    const conversation = new CopilotConversationLog(f.db, f.userId).createConversation();
-    const goals = new CopilotGoalStore(f.db, f.userId);
-    const goal = goals.createGoal({ conversationId: conversation.id, title: "G", spec: "S" });
-    const [task] = goals.addTasks(goal.id, ["Goal task"]);
-    const sessionId = session(f);
-    goals.setTaskDispatched(goal.id, task!.id, sessionId);
-    const goalEnqueues: TurnInput[] = [];
-    const driver = attachGoalDriver(f.deps, { minIntervalMs: 0, enqueue: (_user, input) => { goalEnqueues.push(input); return randomUUID(); } });
-    const worker = attachFleetWorker(f.deps, { enqueue: f.enqueue, intervalMs: 0 });
-    try {
-      f.deps.eventBus.emitEvent(hook(f.userId, sessionId));
-      await tick();
-      assert.equal(goals.listTasks(goal.id)[0]!.dispatch_status, "completed");
-      assert.equal(goalEnqueues.length, 1);
-      assert.equal(goalEnqueues[0]!.goalId, goal.id);
-      assert.equal(events(f).length, 0);
-      assert.equal(f.runs.length, 0);
-    } finally { worker.stop(); driver.stop(); }
+    } finally { worker.stop(); }
   });
 
   it("refuses to delete the flagship conversation, and self-heals a fleet whose conversation is gone without charging the batch", () => {

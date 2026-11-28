@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { after, it } from "node:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
@@ -11,8 +15,9 @@ import { CopilotPreferencesRepository } from "../src/db/repositories/copilot-pre
 import { ProjectRepository } from "../src/db/repositories/project-repository.js";
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { createCopilotRoutes } from "../src/routes/copilot.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
+import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
+import { confirmModeProposal } from "../src/services/agent/mode-proposal.js";
 import { loadRunFacts, parseRunInput } from "../src/services/agent/run-authorization.js";
 import { CopilotRunLedger } from "../src/services/agent/run-ledger.js";
 import { listRunTrace } from "../src/services/agent/run-trace.js";
@@ -26,6 +31,20 @@ const masterKey = "a".repeat(32);
 const jwtSecret = "b".repeat(32);
 const planArgs = { title: "Plan", summary: "Summary", todos: [{ title: "Step" }] };
 
+const gitDirs: string[] = [];
+function projectDir(gitRepo: boolean): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-mode-switch-")));
+  gitDirs.push(dir);
+  fs.writeFileSync(path.join(dir, "README.md"), "# Mode\n");
+  if (gitRepo) {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Owner", "-c", "user.email=owner@example.com", ...args],
+      { cwd: dir, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-q", "-m", "initial");
+  }
+  return dir;
+}
+after(() => { for (const dir of gitDirs) fs.rmSync(dir, { recursive: true, force: true }); });
+
 function fixture() {
   const db = new Database(":memory:");
   migrate(drizzle(db), { migrationsFolder: fileURLToPath(new URL("../src/db/migrations/", import.meta.url)) });
@@ -34,7 +53,7 @@ function fixture() {
   const otherUserId = users.create("mode-b@example.test", "hash").id;
   const ledger = new CopilotRunLedger(db, userId);
   const conversationId = ledger.log.createConversation().id;
-  const projectId = new ProjectRepository(db, userId).create({ name: "Mode project", path: "/tmp/mode-switch", aiTool: "" }).id;
+  const projectId = new ProjectRepository(db, userId).create({ name: "Mode project", path: projectDir(true), aiTool: "" }).id;
   return { db, userId, otherUserId, ledger, conversationId, projectId };
 }
 
@@ -114,7 +133,7 @@ it("switches the current run into Plan Mode durably after enter_plan_mode", asyn
 });
 
 it("persists the conversation mode from PATCH and from sends, and inherits it when omitted", async () => {
-  const { db, userId, otherUserId, ledger, conversationId } = fixture();
+  const { db, userId, otherUserId, ledger, conversationId, projectId } = fixture();
   const app = express();
   app.locals.jwtSecret = jwtSecret;
   app.use(express.json());
@@ -152,9 +171,9 @@ it("persists the conversation mode from PATCH and from sends, and inherits it wh
     const plain = ledger.admit({ userId, conversationId, userText: "plain" }, 16);
     assert.equal(parseRunInput(ledger.get(plain)!).mode, undefined);
     ledger.cancel(plain);
-    // Goal and sub-run style admissions never touch the conversation mode.
-    const goal = new CopilotGoalStore(db, userId).createGoal({ conversationId, title: "g", spec: "s" });
-    ledger.admit({ userId, conversationId, userText: "s", goalId: goal.id, mode: "plan" }, 16);
+    // Fleet-scoped admissions never touch the conversation mode.
+    const fleet = new FleetStore(db, userId).createFleet({ projectId });
+    ledger.admit({ userId, conversationId: fleet.conversation_id, userText: "s", goalId: fleet.id, mode: "plan" }, 16);
     assert.equal(ledger.log.getConversation(conversationId)!.mode, "execute");
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -183,12 +202,12 @@ it("applies the plan role model only to plan runs without an explicit modelId", 
   } finally { db.close(); }
 });
 
-it("confirms mode proposals: accept execute, accept goal, dismiss, idempotency, conflicts and tenancy", async () => {
+it("confirms mode proposals: accept execute, accept fleet, dismiss, idempotency, conflicts and tenancy", async () => {
   const { db, userId, otherUserId, ledger, conversationId, projectId } = fixture();
   ledger.log.setConversationProject(conversationId, projectId);
   const orchestrator = orchestratorFor(db, (call, request) => {
     if (call === 0) toolCall(request, "p-exec", "propose_mode_switch", { target: "execute", reason: "Plan agreed" });
-    if (call === 2) toolCall(request, "p-goal", "propose_mode_switch", { target: "goal", reason: "Long work", title: "Big goal", spec: "Do the big thing" });
+    if (call === 2) toolCall(request, "p-fleet", "propose_mode_switch", { target: "fleet", reason: "Long work", title: "Big goal", spec: "Do the big thing" });
     if (call === 4) toolCall(request, "p-bad", "propose_mode_switch", { target: "execute", reason: "wrong mode" });
     return "";
   });
@@ -230,27 +249,32 @@ it("confirms mode proposals: accept execute, accept goal, dismiss, idempotency, 
     assert.equal((await confirm(execStep, "dismiss")).status, 409);
     await orchestrator.cancelRun({ userId, runId: receipt.runId });
 
-    // Goal proposal from Execute Mode: creates one goal bound to the project, no grants, auto-continue.
-    const goalRun = await orchestrator.runTurn({ userId, conversationId, projectId, mode: "execute", userText: "Build big thing" });
+    // Fleet proposal from Execute Mode: hands the spec to the project's fleet; no run is admitted.
+    const fleetRun = await orchestrator.runTurn({ userId, conversationId, projectId, mode: "execute", userText: "Build big thing" });
     assert.deepEqual(((await (await confirm(execStep, "accept")).json()) as { data: { receipt: unknown } }).data.receipt, receipt);
-    const goalStep = stepOf(goalRun, "p-goal");
+    const fleetStep = stepOf(fleetRun, "p-fleet");
     const messages = ((await (await fetch(`${base}/${conversationId}/messages`, { headers: headers(userId) })).json()) as
       { data: { messages: Array<{ kind: string; toolCallId?: string; modeProposal?: { target: string; receipt?: unknown } }> } }).data.messages;
-    assert.deepEqual(messages.find(message => message.kind === "tool_result" && message.toolCallId === "p-goal")!.modeProposal, { target: "goal" });
-    const goalAccepted = await confirm(goalStep, "accept");
-    assert.equal(goalAccepted.status, 200);
-    const goalReceipt = ((await goalAccepted.json()) as { data: { receipt: { goalId: string; runId: string; target: string } } }).data.receipt;
-    const goal = new CopilotGoalStore(db, userId).getGoal(goalReceipt.goalId)!;
-    assert.deepEqual({ title: goal.title, spec: goal.spec, project: goal.project_id, grants: goal.grants_json, auto: goal.auto_continue },
-      { title: "Big goal", spec: "Do the big thing", project: projectId, grants: "[]", auto: 1 });
-    assert.equal(parseRunInput(ledger.get(goalReceipt.runId)!).goalId, goal.id);
-    const again = ((await (await confirm(goalStep, "accept")).json()) as { data: { receipt: unknown } }).data.receipt;
-    assert.deepEqual(again, goalReceipt);
-    assert.equal(new CopilotGoalStore(db, userId).listGoals(conversationId).length, 1);
-    await orchestrator.cancelRun({ userId, runId: goalReceipt.runId });
+    assert.deepEqual(messages.find(message => message.kind === "tool_result" && message.toolCallId === "p-fleet")!.modeProposal, { target: "fleet" });
+    const fleetAccepted = await confirm(fleetStep, "accept");
+    assert.equal(fleetAccepted.status, 200);
+    const fleetReceipt = ((await fleetAccepted.json()) as { data: { receipt: { decision: string; target: string; mode: string; fleetId: string; runId?: string } } }).data.receipt;
+    assert.deepEqual({ decision: fleetReceipt.decision, target: fleetReceipt.target, mode: fleetReceipt.mode, runId: fleetReceipt.runId },
+      { decision: "accept", target: "fleet", mode: "execute", runId: undefined });
+    const fleets = new FleetStore(db, userId);
+    const fleet = fleets.getFleetByProject(projectId)!;
+    assert.equal(fleetReceipt.fleetId, fleet.id);
+    assert.equal(fleet.title, "Big goal");
+    const ownerMessage = db.prepare("SELECT payload_json FROM fleet_events WHERE fleet_id=? AND kind='owner_message'").all(fleet.id) as Array<{ payload_json: string }>;
+    assert.equal(ownerMessage.length, 1);
+    assert.match(ownerMessage[0]!.payload_json, /Do the big thing/);
+    const again = ((await (await confirm(fleetStep, "accept")).json()) as { data: { receipt: unknown } }).data.receipt;
+    assert.deepEqual(again, fleetReceipt);
+    assert.equal(fleets.listFleets().length, 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM fleet_events WHERE fleet_id=? AND kind='owner_message'").pluck().get(fleet.id), 1);
     const reread = ((await (await fetch(`${base}/${conversationId}/messages`, { headers: headers(userId) })).json()) as
       { data: { messages: Array<{ kind: string; toolCallId?: string; modeProposal?: { receipt?: unknown } }> } }).data.messages;
-    assert.deepEqual(reread.find(message => message.kind === "tool_result" && message.toolCallId === "p-goal")!.modeProposal!.receipt, goalReceipt);
+    assert.deepEqual(reread.find(message => message.kind === "tool_result" && message.toolCallId === "p-fleet")!.modeProposal!.receipt, fleetReceipt);
 
     // Dismiss only records; a busy conversation blocks accept without consuming the receipt.
     const wrongRun = await orchestrator.runTurn({ userId, conversationId, projectId, mode: "plan", userText: "Plan again" });
@@ -284,7 +308,7 @@ it("rejects mode proposals that do not fit the current mode or project", async (
   try {
     const orchestrator = orchestratorFor(db, (call, request) => {
       if (call === 0) toolCall(request, "wrong-exec", "propose_mode_switch", { target: "execute", reason: "x" });
-      if (call === 2) toolCall(request, "no-project", "propose_mode_switch", { target: "goal", reason: "x", title: "t", spec: "s" });
+      if (call === 2) toolCall(request, "no-project", "propose_mode_switch", { target: "fleet", reason: "x", title: "t", spec: "s" });
       return "";
     });
     const first = await orchestrator.runTurn({ userId, conversationId, mode: "execute", userText: "one" });
@@ -293,5 +317,23 @@ it("rejects mode proposals that do not fit the current mode or project", async (
     // Not offered at all without a project in Execute Mode: denied at the execution gate.
     assert.match(result(first), /not available in this run/);
     assert.match(result(second), /not available in this run/);
+  } finally { db.close(); }
+});
+
+it("refuses to hand a proposal to a fleet for a non-git project and leaves no fleet behind", async () => {
+  const { db, userId, ledger, conversationId } = fixture();
+  try {
+    const plainId = new ProjectRepository(db, userId).create({ name: "Plain project", path: projectDir(false), aiTool: "" }).id;
+    ledger.log.setConversationProject(conversationId, plainId);
+    const orchestrator = orchestratorFor(db, (call, request) => {
+      if (call === 0) toolCall(request, "p-fleet", "propose_mode_switch", { target: "fleet", reason: "Long work", title: "Big", spec: "Do it" });
+      return "";
+    });
+    const runId = await orchestrator.runTurn({ userId, conversationId, projectId: plainId, mode: "execute", userText: "Build" });
+    const stepId = ledger.steps(runId).find(step => step.tool_call_id === "p-fleet")!.id;
+    assert.throws(() => confirmModeProposal(db, userId, conversationId, stepId, "accept", () => { throw new Error("no run expected"); }),
+      (error: unknown) => (error as { code?: string }).code === "FLEET_GIT_REQUIRED");
+    assert.equal(db.prepare("SELECT count(*) AS n FROM fleets").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM fleet_events").pluck().get(), 0);
   } finally { db.close(); }
 });

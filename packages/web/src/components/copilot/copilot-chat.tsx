@@ -3,21 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useSearchParams } from "next/navigation";
-import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUpRight, MessageSquare, PanelLeft, Plus, Target } from "lucide-react";
+import { ArrowDown, MessageSquare, PanelLeft } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { CopilotMessageStream } from "@/components/copilot/copilot-message-stream";
 import { CopilotWelcomeState } from "@/components/copilot/copilot-empty-state";
 import { CopilotSettings } from "@/components/copilot/copilot-settings";
-import { CopilotStatusBadge, type CopilotStatusTone } from "@/components/copilot/copilot-status-badge";
 import { CopilotActiveRunArea } from "@/components/copilot/CopilotActiveRunArea";
 import { CopilotComposer } from "@/components/copilot/CopilotComposer";
 import { ConversationSidebar } from "@/components/copilot/conversation-sidebar";
-import { GoalCreateDialog } from "@/components/copilot/goal-create-dialog";
-import { useGoalsCopy } from "@/components/copilot/goals-copy";
 import { GatewayApiError, listProjects, type Project } from "@/lib/api";
 import { readLastCopilotConversation, writeLastCopilotConversation } from "@/lib/copilot-conversation-storage";
 import { useLanguage } from "@/hooks/use-language";
@@ -32,27 +27,15 @@ import { cn } from "@/lib/utils";
 import {
   createConversation,
   deleteConversation,
-  getGoal,
   listConversations,
-  listGoals,
   listMessages,
   renameConversation,
   updateConversationProject,
   type CopilotChatMode,
   type CopilotConversation,
-  type CopilotGoalListItem,
-  type CopilotGoalStatus,
   type CopilotMessage,
   type CopilotOpenDetail,
 } from "@/lib/copilot-api";
-
-const GOAL_BADGE_TONE: Record<CopilotGoalStatus, CopilotStatusTone> = {
-  active: "brand",
-  paused: "warning",
-  blocked: "destructive",
-  completed: "success",
-  cancelled: "muted",
-};
 
 /**
  * Copilot console — the primary conversational surface, laid out as a
@@ -66,7 +49,6 @@ const GOAL_BADGE_TONE: Record<CopilotGoalStatus, CopilotStatusTone> = {
  */
 export function CopilotChat() {
   const { t } = useLanguage();
-  const goalsCopy = useGoalsCopy();
   const searchParams = useSearchParams();
   // Deep link: /copilot?c=<conversationId> (e.g. "expand to full console" from
   // the robot chat panel) selects that conversation.
@@ -109,7 +91,6 @@ export function CopilotChat() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarSheetOpen, setSidebarSheetOpen] = useState(false);
-  const [goalDialogOpen, setGoalDialogOpen] = useState(false);
   // null = follow the server-side preference / platform default; the status
   // bar back-fills this mirror whenever the effective preference changes.
   const [modelId, setModelId] = useState<string | null>(null);
@@ -437,35 +418,6 @@ export function CopilotChat() {
     setSidebarOpen((prev) => !prev);
   }, []);
 
-  const goalsQuery = useQuery({
-    queryKey: ["copilot", "goals"],
-    queryFn: () => listGoals(),
-    staleTime: 15_000,
-    retry: false,
-  });
-
-  const activeGoal = useMemo<CopilotGoalListItem | undefined>(() => {
-    if (!conversationId) return undefined;
-    return (goalsQuery.data?.goals ?? []).find(
-      (goal) =>
-        goal.conversationId === conversationId &&
-        (goal.status === "active" || goal.status === "blocked" || goal.status === "paused"),
-    );
-  }, [conversationId, goalsQuery.data?.goals]);
-
-  const blockedGoalDetailQuery = useQuery({
-    queryKey: ["copilot", "goal", activeGoal?.id],
-    queryFn: () => getGoal(activeGoal!.id),
-    enabled: activeGoal?.status === "blocked",
-    staleTime: 15_000,
-    retry: false,
-  });
-
-  const activeGoalNeedsAnswer =
-    activeGoal?.status === "blocked" &&
-    (blockedGoalDetailQuery.data?.goal.blockedReason === "awaiting_user" ||
-      (activeGoal as CopilotGoalListItem & { blockedReason?: string | null }).blockedReason === "awaiting_user");
-
   const projectsById = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
     [projects],
@@ -516,15 +468,6 @@ export function CopilotChat() {
   inputRef.current = controller.input;
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
-
-  const goalStatusLabel = (status: CopilotGoalStatus) =>
-    ({
-      active: goalsCopy.statusActive,
-      paused: goalsCopy.statusPaused,
-      blocked: goalsCopy.statusBlocked,
-      completed: goalsCopy.statusCompleted,
-      cancelled: goalsCopy.statusCancelled,
-    })[status];
 
   return (
     <div className="flex h-full min-h-0 w-full">
@@ -580,65 +523,9 @@ export function CopilotChat() {
             </h1>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <Link
-              href="/copilot/goals"
-              aria-label={goalsCopy.title}
-              title={goalsCopy.title}
-              className="shrink-0 whitespace-nowrap rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Target className="size-4 sm:hidden" />
-              <span className="hidden sm:inline">{goalsCopy.title}</span>
-            </Link>
-            {conversationId ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="shrink-0 text-xs"
-                onClick={() => setGoalDialogOpen(true)}
-                aria-label={goalsCopy.create}
-                title={goalsCopy.create}
-              >
-                <Plus className="size-4 sm:hidden" />
-                <span className="hidden sm:inline">{goalsCopy.create}</span>
-              </Button>
-            ) : null}
             <CopilotSettings />
           </div>
         </div>
-
-        {activeGoal ? (
-          <div
-            data-testid="copilot-active-goal-banner"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/25 px-4 py-2 text-xs"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <Target className="size-3.5 shrink-0 text-brand" aria-hidden="true" />
-              <span className="truncate font-medium text-foreground">{activeGoal.title}</span>
-              <CopilotStatusBadge
-                tone={GOAL_BADGE_TONE[activeGoal.status]}
-                dot
-                pulse={activeGoal.status === "active"}
-              >
-                {goalStatusLabel(activeGoal.status)}
-              </CopilotStatusBadge>
-              <span className="shrink-0 text-muted-foreground forgebadger-tabular-nums">
-                {activeGoal.taskPasses}/{activeGoal.taskTotal}
-              </span>
-              {activeGoalNeedsAnswer ? (
-                <CopilotStatusBadge tone="warning" dot pulse>
-                  {t("copilot.activeGoalNeedsAnswer")}
-                </CopilotStatusBadge>
-              ) : null}
-            </div>
-            <Link
-              href={`/copilot/goals/${encodeURIComponent(activeGoal.id)}`}
-              className="inline-flex shrink-0 items-center gap-1 font-medium text-brand hover:underline"
-            >
-              <span>{t("copilot.activeGoalView")}</span>
-              <ArrowUpRight className="size-3" aria-hidden="true" />
-            </Link>
-          </div>
-        ) : null}
 
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
@@ -695,7 +582,7 @@ export function CopilotChat() {
                     modelId,
                     busy: isBusy || controller.sending || controller.editSubmitting || projectSaving || savingPreferences || modeSaving,
                     onConfirmation: (receipt) => {
-                      if (conversationId && controller.refreshConfirmedPlan(conversationId, projectId, receipt) && receipt && receipt.action !== "save") {
+                      if (conversationId && controller.refreshConfirmedPlan(conversationId, projectId, receipt) && receipt?.action === "execute") {
                         // The server already left Plan Mode on confirmation; mirror it without a second PATCH.
                         setLocalMode("execute");
                       }
@@ -814,14 +701,6 @@ export function CopilotChat() {
         </SheetContent>
       </Sheet>
 
-      {conversationId ? (
-        <GoalCreateDialog
-          open={goalDialogOpen}
-          conversationId={conversationId}
-          {...(projectId ? { projectId } : {})}
-          onOpenChange={setGoalDialogOpen}
-        />
-      ) : null}
     </div>
   );
 }

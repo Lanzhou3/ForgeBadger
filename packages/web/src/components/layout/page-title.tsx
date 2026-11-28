@@ -50,14 +50,12 @@ export function PageTitle() {
   const matchedProjectId = projectMatch?.[1] ?? null;
   const projectId = matchedProjectId && !["new", "import"].includes(matchedProjectId) ? matchedProjectId : null;
   const sessionId = /^\/sessions\/([^/]+)$/u.exec(pathname)?.[1] ?? null;
-  const goalId = /^\/copilot\/goals\/([^/]+)$/u.exec(pathname)?.[1] ?? null;
   const fleetId = /^\/fleet\/([^/]+)$/u.exec(pathname)?.[1] ?? null;
   const queryClient = useQueryClient();
   const subscribe = useCallback((onChange: () => void) => queryClient.getQueryCache().subscribe(onChange), [queryClient]);
   const entityName = useSyncExternalStore(subscribe, () => {
     if (projectId) return queryClient.getQueryData<{ project: Project }>(["project", projectId])?.project.name ?? null;
     if (sessionId) return queryClient.getQueryData<{ session: Session }>(["session", sessionId])?.session.name ?? null;
-    if (goalId) return queryClient.getQueryData<{ goal: { title: string } }>(["copilot", "goals", "detail", goalId])?.goal.title ?? null;
     if (fleetId) return queryClient.getQueryData<{ fleet: { title: string } }>(["fleet", "detail", fleetId])?.fleet.title ?? null;
     return null;
   }, () => null);
@@ -67,7 +65,6 @@ export function PageTitle() {
     "/skills/discover": pick("发现 Skills", "發現 Skills", "Discover Skills"),
     "/skills/install": pick("发现 Skills", "發現 Skills", "Discover Skills"),
     "/skills/sources": pick("来源管理", "來源管理", "Skill sources"),
-    "/copilot/goals": pick("目标", "目標", "Goals"),
     "/copilot/automations": pick("定时自动化", "定時自動化", "Automations"),
     "/copilot/channels": pick("远程渠道", "遠端頻道", "Remote channels"),
     "/copilot/extensions": pick("Copilot 扩展", "Copilot 擴充", "Copilot extensions"),
@@ -75,7 +72,6 @@ export function PageTitle() {
   let label = localLabels[pathname] ?? (routeLabels[pathname] ? t(routeLabels[pathname]) : "ForgeBadger");
   if (projectId) label = entityName ? `${entityName} · ${t("nav.projects")}` : t("nav.projects");
   if (sessionId) label = entityName ? `${entityName} · ${t("nav.sessions")}` : t("nav.sessions");
-  if (goalId) label = entityName ? `${entityName} · ${localLabels["/copilot/goals"] ?? "Goals"}` : localLabels["/copilot/goals"] ?? "Goals";
   if (fleetId) label = entityName ? `${entityName} · ${t("nav.fleet")}` : t("nav.fleet");
   if (pathname === "/settings") {
     label = `${t(settingsLabels[search.get("section") ?? ""] ?? "settings.section.appearance")} · ${t("nav.settings")}`;

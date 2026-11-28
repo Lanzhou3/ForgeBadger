@@ -10,7 +10,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { fleetKeys, getFleet, getFleetDiff, getFleetTeam, mergeFleet, pauseFleet, resumeFleet, type FleetDetail, type FleetTeam } from "@/lib/fleet-api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { DiffReviewCard } from "../copilot/copilot-goal-detail-page";
+import { DiffReviewCard } from "./diff-review-card";
 import { GoalTaskFlow } from "../copilot/goal-task-flow";
 import { GoalTeamStrip } from "../copilot/goal-team-strip";
 import { useGoalsCopy } from "../copilot/goals-copy";

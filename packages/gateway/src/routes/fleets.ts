@@ -318,7 +318,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
     if (!project) return notFound(res);
     const workspace = existingGoalWorkspace(deps.db, goal);
     if (!workspace) return void res.json(ok({ files: [], truncated: false, unintegratedTasks: [] }));
-    const { files, truncated } = await diffGoalWorkspace(workspace, project.path);
+    const { files, truncated } = await diffGoalWorkspace(workspace);
     res.json(ok({ files, truncated, unintegratedTasks: await listUnintegratedTasks(deps.db, goal) }));
   }));
 

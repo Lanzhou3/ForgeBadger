@@ -94,14 +94,21 @@ describe("CopilotPlanCard", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["project-manager", "project-1"] });
   });
 
-  it("invalidates Copilot and project Goal views after creating an autonomous Goal", async () => {
-    confirmPlan.mockResolvedValue({ confirmation: { action: "goal", todoIndexes: [0, 1], goalId: "goal-1", runId: "run-2" } });
+  it("hands the plan to the fleet, refreshes fleet views and links the fleet page", async () => {
+    confirmPlan.mockResolvedValue({ confirmation: { action: "fleet", todoIndexes: [0, 1], fleetId: "fleet-1" } });
     const invalidate = renderCard();
-    fireEvent.click(screen.getByRole("button", { name: "作为自主 Goal 执行" }));
-    const link = await screen.findByRole("link", { name: "查看 Goal" });
-    expect(link.getAttribute("href")).toBe("/copilot/goals/goal-1");
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["copilot", "goals"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["copilot-goals"] });
+    fireEvent.click(screen.getByRole("button", { name: "交给舰队" }));
+    expect(confirmPlan).toHaveBeenCalledWith("conversation-1", "step-1", { action: "fleet", todoIndexes: [0, 1] });
+    expect(await screen.findByText("已交给舰队")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "查看舰队" }).getAttribute("href")).toBe("/fleet/fleet-1");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["fleet"] });
+  });
+
+  it("renders a legacy goal receipt read-only without a link", () => {
+    renderCard({ proposal: { projectId: "project-1", confirmation: { action: "goal", todoIndexes: [0], goalId: "goal-1", runId: "run-1" } as never } });
+    expect(screen.getByRole("status").textContent).toContain("已开始执行计划");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button", { name: "交给舰队" })).toBeNull();
   });
 
   it("can execute without a project and disables board-only save", async () => {
@@ -217,14 +224,6 @@ describe("CopilotPlanCard", () => {
     rerender(forProject("project-2"));
     expect(screen.queryByRole("button", { name: "发送修改意见" })).toBeNull();
     expect(onRequestChanges).not.toHaveBeenCalled();
-  });
-
-  it("explains isolated single-run execution and links the goal after Execute now", async () => {
-    confirmPlan.mockResolvedValue({ confirmation: { action: "execute", todoIndexes: [0, 1], goalId: "goal-9", runId: "run-9" } });
-    renderCard();
-    fireEvent.click(screen.getByRole("button", { name: "确认并开始执行" }));
-    expect(await screen.findByText("在隔离的 Goal 工作区中执行，运行一轮后暂停。")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "查看 Goal" }).getAttribute("href")).toBe("/copilot/goals/goal-9");
   });
 
   it("shows a specific toast and refreshes when the plan was superseded (409)", async () => {

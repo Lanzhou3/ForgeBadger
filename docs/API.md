@@ -504,15 +504,16 @@ for future admissions even while a run is active. The active run keeps its
 admitted mode unless it calls `enter_plan_mode`.
 A message/edit/follow-up that sends `mode` persists it as the conversation mode in
 the admission transaction; an omitted `mode` makes owner-originated runs use the
-stored mode (goal, sub-run, scheduled and reactive runs are unaffected). A Plan Mode
+stored mode (fleet, sub-run, scheduled and reactive runs are unaffected). A Plan Mode
 run without an explicit `modelId` uses the `planModelId` preference when it is still
 an active profile. In a direct owner conversation, a Plan Mode run may propose
 Execute Mode. An Execute Mode run may enter Plan Mode or, with a selected
-project, propose a Goal. These tools are unavailable to goal, fleet, subagent,
-scheduled, reactive and channel-scoped runs.
+project, propose handing the work to the project's fleet. These tools are
+available only to owner-driven top-level runs; fleet, delegated sub-run,
+scheduled, reactive and channel-scoped runs cannot use them.
 `enter_plan_mode` switches the conversation and the current run to Plan Mode from the
 next model step (persisted in the run facts, trace event `mode_changed`);
-`propose_mode_switch {target: execute|goal, reason, title?, spec?}` only proposes.
+`propose_mode_switch {target: execute|fleet, reason, title?, spec?}` only proposes.
 
 `GET/PUT /copilot/preferences` return and accept `{modelId, thinkingEffort, planModelId, subagentModelId}`.
 PUT fields are optional. Each model field accepts a profile ID or `null` to
@@ -523,8 +524,8 @@ clear it. Unknown or inactive model profiles return 400 `COPILOT_MODEL_INVALID`.
 |---|---|
 | `POST /api/v1/copilot/conversations/:id/messages` | `{content,modelId?,projectId?,clientRequestId?,mode?}`. `mode: "plan"` enables read-only planning and `submit_plan`. Omitted mode inherits the stored conversation mode. Returns 201 `{runId}` after durable admission. `projectId` may initialize an unbound conversation and must match its existing project. An active run returns 409 `COPILOT_CONVERSATION_BUSY`. Matching request-key retries return the original run, and conflicting payloads return 409 `COPILOT_REQUEST_CONFLICT`. |
 | `GET /api/v1/copilot/conversations/:id/messages` | Successful Plan Mode proposals include `planProposal: {projectId,previousStepId?,supersededBy?,confirmation?}` on the tool result. `previousStepId` is the prior successful `submit_plan` step of the conversation; `supersededBy` is the next one and is set only while this proposal is unconfirmed (confirmed proposals are never superseded). `submit_plan` TODOs accept optional `dependsOn` (earlier 0-based indexes only, max 10), `files` (relative paths/globs, max 20), `risk` (`low|medium|high`), `parallelizable` and `executor` (`copilot|delegate|cli`). Use its `stepId` to identify the proposal for confirmation. A user-role row written by a non-owner run carries `runSource: "reactive" | "scheduled"` (the system wake-up turn of a reactive run, or an automation prompt); clients render it as a system event, not as the owner's words. |
-| `POST /api/v1/copilot/conversations/:id/plans/:stepId/confirm` | `{action,todoIndexes,modelId?}`. Actions are `save`, `execute` and `goal`. `todoIndexes` selects tasks by zero-based index. `modelId` applies to `execute`. With a project, `execute` creates a single-run goal (`autoContinue:false`, no grants, board tasks linked like `goal`) and enqueues one run with step budget `min(64, 16+4*selectedTodos)`; without a project it enqueues a plain run. On a subset, `dependsOn` is remapped to the selected order (dependencies on unselected TODOs are dropped and noted in the execution text); dependencies become board work-item dependencies. The board description includes risk and executor and lists as many files as fit. The confirmed plan retains the full file list. Confirming a superseded proposal returns 409 `COPILOT_PLAN_SUPERSEDED`. The stored proposal supplies the project and task content. The first confirmation requires the proposal's original project context. Writes and the receipt commit together. Returns `{confirmation: {action,todoIndexes,runId?,goalId?}}` (`goalId` for `goal`, and for `execute` with a project). Matching retries return this receipt. A different action, selection or model after confirmation returns 409. |
-| `POST /api/v1/copilot/conversations/:id/mode-proposals/:stepId/confirm` | `{decision: "accept"|"dismiss"}`. Applies to a successful `propose_mode_switch` step of this conversation (`modeProposal: {target,receipt?,stale?}` on its tool result in the messages list). `accept` + `execute` sets the conversation to Execute Mode and enqueues an execute run ("The owner approved switching to Execute Mode. Continue the request discussed above.", original model). `accept` + `goal` creates a goal from the proposed `title`/`spec` in the conversation's project (no grants, `autoContinue:true`, same workspace checks as goal creation) and enqueues its first run. `dismiss` only records. Returns `{receipt: {decision,target,mode?,goalId?,runId?}}`. Repeating the same decision returns the stored receipt. A different decision or first acceptance of an Execute proposal after a later turn returns 409 `COPILOT_REQUEST_CONFLICT`. Accepting during an active run returns 409 `COPILOT_CONVERSATION_BUSY` and records nothing. Unknown steps, other users' and other conversations' proposals return 404. |
+| `POST /api/v1/copilot/conversations/:id/plans/:stepId/confirm` | `{action,todoIndexes,modelId?}`. Actions are `save`, `execute` and `fleet`. `todoIndexes` selects tasks by zero-based index. `modelId` applies to `execute`. `execute` is a plain Execute run (with or without a project; no goal or fleet is created) with step budget `min(64, 16+4*selectedTodos)`. `fleet` needs a project (`COPILOT_PLAN_PROJECT_REQUIRED`) and hands the plan to the project fleet: the fleet is created when missing (git project required, else 409 `FLEET_GIT_REQUIRED`), each selected TODO becomes a board work item and one owner fleet task adopting that work item, `task_added` events plus one `owner_message` carrying the plan text are queued, and the flagship is woken (a paused fleet keeps the work until resumed). With a project, `save` and `fleet` create the board work items. On a subset, `dependsOn` is remapped to the selected order (dependencies on unselected TODOs are dropped and noted in the execution text); dependencies become board work-item dependencies. The board description includes risk and executor and lists as many files as fit. The confirmed plan retains the full file list. Confirming a superseded proposal returns 409 `COPILOT_PLAN_SUPERSEDED`. The stored proposal supplies the project and task content. The first confirmation requires the proposal's original project context. Writes and the receipt commit together. Returns `{confirmation: {action,todoIndexes,runId?,fleetId?}}` (`runId` for `execute`, `fleetId` for `fleet`). Matching retries return this receipt. A different action, selection or model after confirmation returns 409. |
+| `POST /api/v1/copilot/conversations/:id/mode-proposals/:stepId/confirm` | `{decision: "accept"|"dismiss"}`. Applies to a successful `propose_mode_switch` step of this conversation (`modeProposal: {target,receipt?,stale?}` on its tool result in the messages list). `accept` + `execute` sets the conversation to Execute Mode and enqueues an execute run ("The owner approved switching to Execute Mode. Continue the request discussed above.", original model). `accept` + `fleet` hands the proposed `title` and `spec` to the conversation's project fleet (created when missing; 409 `FLEET_GIT_REQUIRED` for a non-git project; `COPILOT_PLAN_PROJECT_REQUIRED` without a project, title or spec) as an `owner_message` and wakes the flagship; no run is enqueued on the current conversation. `dismiss` only records. Returns `{receipt: {decision,target,mode?,fleetId?,runId?}}`. Repeating the same decision returns the stored receipt. A different decision or first acceptance of an Execute proposal after a later turn returns 409 `COPILOT_REQUEST_CONFLICT`. Accepting during an active run returns 409 `COPILOT_CONVERSATION_BUSY` and records nothing. Unknown steps, other users' and other conversations' proposals return 404. |
 | `GET /api/v1/copilot/conversations/:id/runs` | `{runs,activeRun}`; latest 50 runs and current active run, or null. |
 | `GET /api/v1/copilot/runs/:id` | `{run,pendingActions,steps}`; run includes revision and stopReason, actions include full inputJson/inputDigest, stepId and toolCallId. Steps retain execution receipts. |
 | `GET /api/v1/copilot/runs/:id/trace` | `{events}`; tenant-scoped per-run decision timeline ordered by `created_at,seq` (admission, claims/recovery, step start/complete, tool gates, approval parking/decisions, sub-run admissions, follow-up promotions, terminal states). Metadata only: rows carry monotonic `seq` (UNIQUE per run), the run-instance `fence`, optional `step_id` and whitelisted scalar `detail_json`; message contents, tool input plaintext and secrets are never stored. Unknown or foreign runs return 404. |
@@ -580,11 +581,11 @@ replaced by a fresh request; its original resource baseline is not rewritten.
 
 `copilot_run_updated` includes `revision` and is a refresh hint; REST is authoritative. Memory endpoints accept `conversationId` for session scope. Global memory rejects project/conversation association; project/session writes require owned scope IDs. Unbound historical session memories are excluded from recall. `write_memory` is an operation, not a scheduled read.
 
-Standing instructions are memory entries of kind `instruction`: global scope only, at most 20 entries of at most 2000 characters each (`COPILOT_INSTRUCTION_SCOPE` / `COPILOT_INSTRUCTION_TOO_LONG` → 400, `COPILOT_INSTRUCTION_LIMIT` → 409). Only the owner HTTP endpoint (`POST /api/v1/copilot/memory/entries`) writes them: `memory.write` refuses the kind from a Copilot run or an MCP client, and the model's `write_memory` schema does not accept it. Every owner run without an `executionMode` (chat, scheduled automation, goal and fleet runs) carries them, oldest first, in the cached request prefix; channel-scoped runs and delegated sub-runs do not. Keyword recall and memory search skip them. `GET /api/v1/copilot/memory/entries` accepts an optional `kind` filter.
+Standing instructions are memory entries of kind `instruction`: global scope only, at most 20 entries of at most 2000 characters each (`COPILOT_INSTRUCTION_SCOPE` / `COPILOT_INSTRUCTION_TOO_LONG` → 400, `COPILOT_INSTRUCTION_LIMIT` → 409). Only the owner HTTP endpoint (`POST /api/v1/copilot/memory/entries`) writes them: `memory.write` refuses the kind from a Copilot run or an MCP client, and the model's `write_memory` schema does not accept it. Every owner run without an `executionMode` (chat, scheduled automation and fleet runs) carries them, oldest first, in the cached request prefix; channel-scoped runs and delegated sub-runs do not. Keyword recall and memory search skip them. `GET /api/v1/copilot/memory/entries` accepts an optional `kind` filter.
 
 Scheduled automations each run in their own Copilot conversation (located through the latest run's `execution_id` link), so several due automations of one user run side by side. A scheduled run sends only its newest turn to the model plus the previous delivered report; the model may answer `[NO_UPDATE]`, and a quiet or verbatim-repeated report completes the run without a notification. While a run of the automation is unsettled (an unexpired claim, or a pending retry), the scheduler leaves the due slot in place and `POST /api/v1/copilot/automations/:id/run` returns 409 `AUTOMATION_RUN_BUSY`. A transient failure (anything but `no_model` / `inactive` / `blocked`) is retried on the same run row: status `pending` with `not_before` +1 min, then +5 min, at most 3 attempts (`attemptCount`), each attempt with its own Copilot request key; the last error stays in `lastErrorCode`/`lastErrorMessage`. A scheduled retry of a paused automation ends `cancelled` (`AUTOMATION_NOT_ENABLED`). Each scheduler tick first recovers attempts whose claim expired: a still-active Copilot turn keeps its claim, a completed one is settled and delivered once, and an attempt that never reached the model is retried (`AUTOMATION_LEASE_EXPIRED`).
 
-Plain conversations have an event inbox (`copilot_events`, migration 0159) and self-set follow-ups (`copilot_timers`). Fleet, unsettled-goal and channel-owned conversations are not eligible (their events end `failed`, their timers are cancelled). The tools `set_followup({minutes: 1-1440, note})` and `cancel_followup({timerId})` are read-risk, need no approval and are visible only to owner and reactive runs of a plain conversation (not scheduled, Plan Mode, goal, fleet, channel or sub-runs); at most 5 pending per conversation and 20 per user. Pending follow-ups are shown to the model in the volatile context suffix. A due timer enqueues `timer_due`; with the runtime setting `copilot_dispatch_review` (default off, Copilot settings → Execution & safety policy) a published PM task report also enqueues `dispatch_settled` once per dispatch attempt. A worker (5 s recovery pass plus wake-ups) admits one `source: "reactive"` run per idle conversation for a batch of up to 20 events, claimed in the admission transaction; queued owner follow-ups always go first. Reactive runs keep the existing non-user contract: no automatic write authority, every operate call parks for the owner's explicit approval (one `copilot_reactive` notification per parked run; the conversation waits like any run awaiting approval), and the wake-up turn tells the model to describe writes rather than start them. A completed run settles its events `done` and notifies once (`copilot_reactive`, link `/copilot?c=<conversationId>`) unless the reply is `[NO_UPDATE]`; a failed run returns them to `pending` with an attempt, `failed` after 3 attempts (one notification). At most 30 reactive runs per user per hour; further events wait.
+Plain conversations have an event inbox (`copilot_events`, migration 0159) and self-set follow-ups (`copilot_timers`). Fleet and channel-owned conversations are not eligible (their events end `failed`, their timers are cancelled). The tools `set_followup({minutes: 1-1440, note})` and `cancel_followup({timerId})` are read-risk, need no approval and are visible only to owner and reactive runs of a plain conversation (not scheduled, Plan Mode, fleet, channel or sub-runs); at most 5 pending per conversation and 20 per user. Pending follow-ups are shown to the model in the volatile context suffix. A due timer enqueues `timer_due`; with the runtime setting `copilot_dispatch_review` (default off, Copilot settings → Execution & safety policy) a published PM task report also enqueues `dispatch_settled` once per dispatch attempt. A worker (5 s recovery pass plus wake-ups) admits one `source: "reactive"` run per idle conversation for a batch of up to 20 events, claimed in the admission transaction; queued owner follow-ups always go first. Reactive runs keep the existing non-user contract: no automatic write authority, every operate call parks for the owner's explicit approval (one `copilot_reactive` notification per parked run; the conversation waits like any run awaiting approval), and the wake-up turn tells the model to describe writes rather than start them. A completed run settles its events `done` and notifies once (`copilot_reactive`, link `/copilot?c=<conversationId>`) unless the reply is `[NO_UPDATE]`; a failed run returns them to `pending` with an attempt, `failed` after 3 attempts (one notification). At most 30 reactive runs per user per hour; further events wait.
 
 ### Governed platform actions and mixed-project management (P1, 2026-09-05)
 
@@ -638,7 +639,7 @@ The delegatable commands are `project.create`, `project.metadata.update`,
 Task preparation creates/links an idle session and never launches or submits a
 prompt. Prepare and execute both refuse a work item whose dependency blockers
 are not `done` (or `cancelled`; `pm_review_task` acceptance uses the same rule) with `TASK_DEPENDENCIES_NOT_DONE` naming the
-open blockers; Copilot goal dispatch applies the same gate to board-linked
+open blockers; Copilot fleet dispatch (`goal_dispatch_task`) applies the same gate to board-linked
 tasks (`COPILOT_GOAL_TASK_BLOCKED`). `pm.task.execute` composes prepare + session start + programmatic
 prompt delivery and marks the work item in progress; `session.dispatch`
 delivers a message into a live session. Copilot-origin dispatch is open for
@@ -2278,7 +2279,7 @@ do not silently upgrade existing credentials.
 
 The planning edits `pm_set_goal`, `pm_update_task_plan`, `pm_manage_stage`,
 `pm_manage_dependency` and `pm_attach_evidence` (plus the reads `pm_get_plan`
-/ `pm_get_handoff`) are also native Copilot tools — offered to goal runs and discovery-mode
+/ `pm_get_handoff`) are also native Copilot tools — offered to fleet lead runs and discovery-mode
 runs only, so plain chat keeps its default tool-schema budget: without an MCP token the
 same `mcp.lifecycle.*` commands run only for intents created by a Copilot step
 or the owner API (an intent minted under a token is never executable without
@@ -2495,21 +2496,21 @@ never rebuilt, and unexpected schema/history combinations stop startup.
 
 Authenticated devices can currently make two encrypted read-only queries:
 `snapshot` and `sync`, both carrying the current `authorityRevision`. Snapshots
-include scoped project/session summaries, Goal status/questions when `goals.read`
-is present, and attention metadata. They exclude attach tokens, working paths,
-terminal scrollback, Goal specifications, and notification message bodies. Queries
+include scoped project/session summaries and attention metadata. They exclude attach tokens, working paths,
+terminal scrollback, and notification message bodies. Queries
 recheck active user/device, current personal projects, capabilities, and revision.
 Unknown methods, revoked devices, stale revisions, and cross-tenant resources fail
-closed. The Expo Companion renders these projections in read-only Attention,
-project, and Goal screens. Invalid local management input returns 400
+closed. The Expo Companion renders these projections in read-only Attention
+and project screens. Invalid local management input returns 400
 `COMPANION_INPUT_INVALID`; failures use stable `COMPANION_*` codes without private
 keys or pairing secrets in error details.
 
 Migration `0146` adds durable per-device commands with encrypted payloads and
-parameter digests. Relay accepts only `goal.create`, `goal.answer`, `goal.pause`,
-`goal.resume`, `goal.cancel`, `approval.decide`, and `run.stop`; arbitrary prompts,
-Shell, terminal input, and generic HTTP forwarding are not methods. Mobile-created
-Goals always start with `grants: []`. Admission and pre-effect checks revalidate
+parameter digests. Relay accepts only `approval.decide` and `run.stop`
+(the `goal.*` command types were removed when Goals merged into Fleets; the
+`goals.*` capabilities are still parsed for devices paired earlier but grant
+nothing); arbitrary prompts,
+Shell, terminal input, and generic HTTP forwarding are not methods. Admission and pre-effect checks revalidate
 active user/device, project scope, capabilities, and `authorityRevision`.
 Same-ID/same-payload retries return the stored receipt; conflicting reuse is
 rejected. Offline commands are not queued.
@@ -2517,10 +2518,10 @@ rejected. Offline commands are not queued.
 Receipts use `accepted`, `running`, `succeeded`, `rejected`, `failed`, and
 `unknown`, with independent `none`, `confirmed`, or `unknown` effect status.
 Approval decisions additionally require the exact pending-action `inputDigest`.
-Startup recovery reconciles only effects proven by canonical Goal/run/approval
-records and marks everything else `unknown`; it never automatically replays an
+Startup recovery reconciles only effects proven by canonical run/approval
+records and marks everything else `unknown` (commands of the retired `goal.*` types cannot be proven any more); it never automatically replays an
 uncertain write. Snapshots expose bounded approval detail and the latest 20 command
-receipts. Expo Goal screens support answers and lifecycle controls, while exact
+receipts. Exact
 approval screens require device authentication before approval.
 
 ### Copilot channel identity and route management (P2a backend)
@@ -2911,402 +2912,253 @@ are disabled; no external diff, textconv, fsmonitor or hooks run. Concurrent
 filesystem changes may invalidate the snapshot; skipped paths are not clean-file
 evidence. This tool shares existing tenant/project and restricted-research checks.
 
-### Copilot goals (goal mode)
-
-`POST /api/v1/copilot/goals` body `{conversationId, projectId?, title (1..200),
-spec (1..20000)}` creates a goal bound to the conversation and enqueues the
-first (initializer) run, whose user message is the spec verbatim. Success is
-`201` with `{goalId, runId}` in the standard envelope. The conversation must
-belong to the caller (otherwise `404`); a conversation that already has an
-active run maps to `409 COPILOT_CONVERSATION_BUSY`, and a goal whose
-initializer cannot be enqueued is cancelled instead of left active. Goals have
-no enforced budget ceilings; continuation stops on task completion,
-stagnation or owner cancel.
-
-`GET /api/v1/copilot/goals?conversationId=` lists the caller's goals newest
-first as `{goals:[{id,title,status,projectId,conversationId,createdAt,
-taskTotal,taskPasses}]}`. `GET /api/v1/copilot/goals/:id` returns
-`{goal,tasks,journal,pendingQuestion}`: the full goal row (including
-`spec`, `grants`, `blockedReason`, `pendingQuestion` and `completedAt`),
-the task checklist ordered by `seq`,
-the 20 most recent journal entries, and the outstanding
-`goal_ask_user` question (null when none). Foreign goals `404`.
-
-`POST /api/v1/copilot/goals/:id/pause|resume|cancel` returns `{goal}` with the
-updated row. `pause`/`resume` only transition `active`<->`paused`; `cancel`
-is an idempotent terminal from `active`/`paused` (repeat cancels return the
-row unchanged). Any other transition is `409 COPILOT_GOAL_STATE`. Resuming a
-paused goal immediately re-evaluates continuation: if the latest run is
-settled and the conversation is idle, the next run is enqueued.
-
-Goal objects (list and detail) carry `autoContinue: boolean`. A goal created by
-Plan confirm `execute` has `autoContinue:false`. After its run settles, a
-goal with unresolved tasks pauses and records
-"Single-run plan execution finished; resume to continue." A goal with all
-tasks resolved completes. `resume` records a request for one more run. If the
-conversation, CLI or reviewer is busy, the driver retains the request until it
-can admit the run. Accepting all linked tasks on the board can complete a paused
-single-run goal without starting another run.
-
-Task rows carry machine-verification fields:
-`{verifyCommand,verifiedAt,verifyExitCode}` (all nullable). `goal_add_tasks`
-accepts plain description strings or `{description, verifyCommand}` objects.
-A task with `verifyCommand` can only be marked `passes` after
-`goal_run_checks` recorded an exit-code-0 run for that taskId whose command
-is exactly the declared verify_command (whitespace-trimmed;
-`COPILOT_GOAL_VERIFY_MISMATCH` otherwise, `COPILOT_GOAL_INPUT_INVALID` for a
-taskId on a task without verify_command); the check output summary is
-appended to the task's machine evidence.
-Tasks without `verifyCommand` keep the evidence-text rule.
-
-Continuation is owned by the GoalDriver, not the client: when a run carrying
-`goal_id` reaches `completed`/`stopped`/`failed`, the goal is re-evaluated.
-All tasks `passes` sets the goal `completed`; three settled runs without a task status change block it with
-`no_task_progress` (delegate/research child runs never count); a last run
-failed with a non-retryable code (`COPILOT_CONTEXT_TOO_LARGE`,
-`COPILOT_USER_INACTIVE`, `COPILOT_NOT_FOUND`) blocks with
-`unrecoverable_error:<code>`; repeated same-cause failures enter an
-exponential cooldown (15 s base, 5 min cap, journaled) instead of a retry
-loop; otherwise the next run is enqueued automatically with an
-audit-visible continuation message. Goal runs are exempt from the per-run
-no-progress stop (the task-level stagnation rule replaces it) and receive a
-prefix message with the goal spec, checklist and recent journal. The injected state is a bounded projection: the
-spec is clipped to 2000 chars, per-task evidence to 500, and the checklist
-shows at most 30 entries (the remainder is summarised as a count). Goal
-transitions into `completed`/`blocked` (including `awaiting_user`) emit one
-platform notification per `(goal,status,blockedReason,question,cycle)`
-linking to `/copilot/goals/<id>` — every awaiting_user cycle notifies again,
-even with an identical question; owner `cancel` is not notified. The model-maintained tools `goal_add_tasks`,
-`goal_update_task` and `goal_write_journal` mutate only Copilot-owned goal
-state, execute without owner approval, and fail with
-`COPILOT_GOAL_CONTEXT_REQUIRED` outside a goal run.
-
-Goal runs with a project edit inside an isolated goal workspace, created
-lazily on the first sandbox tool call or CLI dispatch and recorded once on the
-goal (detail DTO `workspace: {kind, branch, baseCommit, targetBranch} | null`;
-filesystem paths stay server-side). Git projects (a `.git` at the project
-root with a commit on a checked-out branch) get a managed git worktree under
-`<FORGEBADGER_STATE_DIR>/goal-worktrees/<goalId>/` on branch
-`forgebadger/goal-<goalId>`, forked from the project HEAD; sandbox tools,
-verify commands and dispatched CLI sessions all work on that tree. Non-git
-projects — and goals that already own a legacy copy — use the copy sandbox
-`<FORGEBADGER_STATE_DIR>/goal-sandboxes/<goalId>/` (`.git`, `node_modules`,
-build output and vendored directories are never copied, diffed or merged).
-Workspaces are kept after cancel and merge. Shared/team projects are refused
-with `403 COPILOT_GOAL_SHARED_PROJECT` (they use the delivery workflow); a
-worktree that cannot be created maps to `409 COPILOT_GOAL_WORKSPACE_FAILED`,
-and a workspace removed from disk to `409 COPILOT_GOAL_SANDBOX_MISSING` (it
-is never silently recreated). Goal file tools refuse any `.git` path component
-and writes to CLI configuration (`.claude/settings.json`,
-`.claude/settings.local.json`, `.mcp.json`, `.codex/`, `.opencode/`). The sandbox tools `goal_file_read` (offset/limit in
-lines), `goal_file_write`, `goal_file_edit` (exactly-one-match replacement)
-and `goal_run_checks` (shell command with the sandbox as cwd, default
-5-minute / maximum 10-minute timeout, 48 KiB truncated output; `taskId` +
-exit 0 refreshes the task verify record; operate-class: per-call owner
-approval unless the goal holds the `sandbox_checks` grant, and the shell
-denylist applies) take sandbox-relative paths only —
-absolute paths, `..` traversal and symlink escapes are refused. By default
-commands run with the host environment; the isolation boundary is the copy
-convention, not an
-OS sandbox. Commands run with a minimal secret-free environment: a small
-name allowlist (PATH/HOME/LANG/TZ/TERM/USER/TMPDIR and friends) with every
-`FORGEBADGER_*` or KEY/SECRET/TOKEN/PASSWORD-named variable stripped.
-
-With goal check isolation on (admin switch in Copilot settings, runtime setting
-`goal_check_sandbox`; macOS only, default off) every
-`goal_run_checks` command runs inside `sandbox-exec`: writes are limited to
-the goal workspace and a per-call scratch directory (which is also `HOME`
-and `TMPDIR`); Git metadata, the copy-sandbox manifest and CLI configuration
-stay read-only; the home directory, the ForgeBadger state directory and the
-real project are unreadable apart from the shared `.git` directory and
-toolchain install trees; there is no network (localhost included), no Mach
-service beyond user lookup, and no view of other processes. A host that
-cannot isolate refuses the check with `COPILOT_GOAL_SANDBOX_UNAVAILABLE`;
-there is no fallback. The result then carries `isolation: "seatbelt" |
-"none"`, a failed isolated check adds `sandboxHint`, and the verify record
-notes `sandboxed` / `unsandboxed`. Input `unsandboxed: true` runs the command
-on the host instead: it is never covered by the `sandbox_checks` grant, needs
-the owner's approval of that exact call (console or Feishu card; Companion
-shows it with `decisionAllowed: false` and its `approval.decide` approval is
-rejected with `COMPANION_AUTHORITY_REJECTED`), and is refused inside delegated
-coding sub-runs. With isolation off, `unsandboxed` is accepted and
-ignored and results are unchanged. The sandbox constrains the check process,
-not workspace content: files the model writes are still read by dispatched
-CLI sessions on the host.
-
-`goal_ask_user {question}` blocks the goal
-with `blockedReason: awaiting_user`, stores the question (exposed as
-`pendingQuestion` on the goal detail response), journals it, notifies the
-owner and lets the current run settle as `stopped` (`stop_reason:
-goal_blocked`); any later run of a non-active goal stops the same way at the
-next loop tick. Only the owner's answer resumes it.
-
-`POST /api/v1/copilot/goals/:id/answer` body `{answer (1..4000)}` is accepted
-only while the goal is `blocked/awaiting_user` (else `409
-COPILOT_GOAL_STATE`): the answer is journaled, the question cleared, the goal
-set `active`, and a continuation run enqueued whose user message is
-`[Goal 用户答复] <answer>`; returns `{goal}`.
-`GET /api/v1/copilot/goals/:id/diff` returns `{files, truncated}` —
-`files:[{path,status: added|modified|deleted,diff,truncated}]` is a per-file
-unified diff of sandbox vs project root, capped at 512 KiB per response
-(oversized files and the cut boundary are flagged `truncated`; binary files
-appear as `(binary file omitted)` placeholders); no sandbox yields
-`{files:[],truncated:false}`. The diff lists only what a merge would act on:
-for a worktree, committed, working-tree and untracked changes against the
-recorded base commit (CLI hook files ForgeBadger materializes —
-`.claude/settings.local.json`, `.codex/hooks.json`,
-`.codex/hooks/forgebadger-notify.mjs`, the OpenCode plugin — are excluded);
-for a copy, files the sandbox left at their creation-time content and
-project-side additions are omitted. `POST /api/v1/copilot/goals/:id/merge`
-on a worktree commits pending edits on the goal branch (author
-`ForgeBadger Goal`, hook files excluded), merges a project branch that moved
-since the base into the goal branch, and fast-forwards the project branch;
-it returns `{merged, deleted, kept: [], commit}` and advances the recorded
-base. It is refused (`409 COPILOT_GOAL_MERGE_CONFLICT`, both trees untouched)
-when the project switched branches, the merge conflicts (paths listed; the
-goal-branch merge is aborted), uncommitted project edits overlap incoming
-paths, or goal-branch commits touch CLI hook files. A goal with no commits of
-its own merges as a no-op (no merge commit; the goal branch fast-forwards to
-the project head). Known v1 limits: git clean/smudge filters are disabled
-for goal commits (LFS-tracked files are committed raw), goal-created files
-matching `.gitignore` are neither diffed nor merged, and a worktree re-adopted
-after a crash targets the project's then-current branch. A dispatch with no
-turn-end report for 60 minutes stops holding the goal (`ended`). On a copy it applies the
-sandbox with three-way semantics against the creation-time manifest
-(`{version:2,files:{path:sha256}}`) and returns `{merged, deleted, kept}`:
-`merged` lists paths the sandbox added/modified while the project kept the
-base content, `deleted` lists manifest files the sandbox removed while the
-project left them unchanged, and `kept` lists project-side files added after
-sandbox creation (never deleted). Project-side edits to files the sandbox
-did not change are preserved. Legacy path-only manifests have no base and
-keep the earlier overwrite semantics. Merge is refused with `409
-COPILOT_GOAL_STATE` while the goal has an active run or is not
-`completed`/`blocked`, and with `409 COPILOT_GOAL_MERGE_CONFLICT` (listing
-the paths) when a dry run detects type conflicts (e.g. sandbox file vs
-project directory) or content conflicts (both sides modified, added with
-different content, or deleted on one side and modified on the other) — the project is left untouched in both cases. A missing
-sandbox maps to `409 COPILOT_GOAL_SANDBOX_MISSING`. Both are owner-HTTP
-operations (HTTP authorization is the merge authority — no in-run approval)
-and both record the outcome in the goal journal.
-
 ### Copilot slash commands
 
 `GET /api/v1/copilot/commands` (authenticated) returns the slash command
 registry as `{commands:[{name,usage,description,category}]}` with category in
-`goal | session | model | info`; the registry is the single source of truth
+`session | model | info`; the registry is the single source of truth
 for both the console command palette and the in-chat handlers. Commands are
 matched case-insensitively at line start (`/name args...` — everything after
 the name is passed as args). A bare `/` or an unknown command replies locally
 with the closest suggestions (edit distance / subsequence) and a `/help`
 hint instead of calling the model. Handlers short-circuit the run before any
-model call and the reply is persisted as an ordinary assistant turn; the
-exception is `/goal <spec>`, which creates the goal, binds it to the current
-run (`goal_id` + `input_json`), and continues the normal model flow so the
-spec drives the initializer turn.
+model call and the reply is persisted as an ordinary assistant turn.
 
 | command | category | behavior |
 | --- | --- | --- |
 | `/help` | info | all commands grouped by category |
-| `/goal <spec>` | goal | create goal bound to the current run (title = first 50 chars of spec; project = run's project when set); `/goal pause\|resume\|cancel` manages the latest non-terminal goal of the conversation |
-| `/goals` | goal | conversation goal list with status, task progress and detail links |
-| `/diff` | goal | summary (counts + sample hunks) of the latest sandbox goal, linking the detail page |
-| `/merge` | goal | merge the latest sandbox goal into the project (only when the goal is `completed`/`blocked`; journaled; owner chat auth is the authority) |
-| `/answer <内容>` | goal | answer an `awaiting_user` goal: journal, clear question, resume, enqueue the answer run |
 | `/model [list\|<id>]` | model | show the current model, list provider/model profiles, or switch by persisting the server-side model preference |
-| `/status` | info | active run, current model, active goal count |
+| `/status` | info | active run and current model |
 | `/stop` | session | cancel queued follow-ups (the single-active-run invariant leaves no other run to stop) |
 | `/new` | session | guidance for starting a new conversation (a console action) |
 | `/playbook <name>` | info | load a playbook's full text into the transcript (exact, case-insensitive name; lists candidates on miss) |
 | `/playbooks`, `/skills` | info | playbook listing, Skills page pointer |
 
-### Copilot goal grants, delegation and dispatch (M3)
+### Fleet execution tools, grants, delegation and dispatch
 
-`POST /api/v1/copilot/goals` accepts an optional `grants` array created once
-with the goal: `operate_sessions` (start/stop/takeover session),
+These tools run in fleet lead runs (and, for the sandbox tools, in their
+`coding` sub-runs). The `goal_*` names predate the merge of goals into fleets
+and are unchanged; the run's scope id (`copilot_runs.goal_id`) is the fleet id.
+Outside a fleet run they fail with `COPILOT_GOAL_CONTEXT_REQUIRED`. They
+mutate only Copilot-owned fleet state and run without owner approval, except
+the operate-class ones named below. Tasks are the fleet's tasks (see
+"Fleets"); a task `passes` only with evidence, and a task with a
+`verifyCommand` only after `goal_run_checks` recorded an exit-code-0 run for
+that taskId whose command is exactly the declared verify command
+(whitespace-trimmed; `COPILOT_GOAL_VERIFY_MISMATCH` otherwise,
+`COPILOT_GOAL_INPUT_INVALID` for a taskId on a task without one).
+`goal_add_tasks` accepts description strings or objects
+(`{description, verifyCommand?, details?, fileScope?}` or
+`{workItemId, description?, ...}`); `goal_update_task` and
+`goal_write_journal` update task status and the fleet journal. The Copilot
+holds a task for an owner answer with `fleet_hold_task`; there is no
+`goal_ask_user`.
+
+Workspace: fleet runs edit inside a managed git worktree
+`<FORGEBADGER_STATE_DIR>/goal-worktrees/<fleetId>/` on branch
+`forgebadger/fleet-<fleetId>`, forked from the project HEAD and created lazily
+on the first sandbox tool call or CLI dispatch (fleet DTO
+`workspace: {kind, branch, baseCommit, targetBranch} | null`; filesystem paths
+stay server-side). Only git projects are supported (no copy sandbox, no
+manifest); shared/team projects are refused (`403 COPILOT_GOAL_SHARED_PROJECT`);
+a worktree that cannot be created maps to `409 COPILOT_GOAL_WORKSPACE_FAILED`,
+and a workspace removed from disk to `409 COPILOT_GOAL_SANDBOX_MISSING` (never
+silently recreated). The workspace is kept after the owner merge. The sandbox
+tools `goal_file_read` (offset/limit in lines), `goal_file_write`,
+`goal_file_edit` (exactly-one-match replacement) and `goal_run_checks` (shell
+command with the workspace as cwd, default 5-minute / maximum 10-minute
+timeout, 48 KiB truncated output; `taskId` + exit 0 refreshes the task verify
+record; operate-class) take workspace-relative paths only: absolute paths, `..`
+traversal and symlink escapes are refused, as are any `.git` path component
+and writes to CLI configuration (`.claude/settings.json`,
+`.claude/settings.local.json`, `.mcp.json`, `.codex/`, `.opencode/`). Commands
+run with a minimal secret-free environment: a small name allowlist
+(PATH/HOME/LANG/TZ/TERM/USER/TMPDIR and friends) with every `FORGEBADGER_*` or
+KEY/SECRET/TOKEN/PASSWORD-named variable stripped. By default they use the
+host environment with no OS-level sandbox.
+
+With check isolation on (admin switch in Copilot settings, runtime setting
+`goal_check_sandbox`; macOS only, default off) every `goal_run_checks` command
+runs inside `sandbox-exec`: writes are limited to the workspace and a per-call
+scratch directory (which is also `HOME` and `TMPDIR`); Git metadata and CLI
+configuration stay read-only; the home directory, the ForgeBadger state
+directory and the real project are unreadable apart from the shared `.git`
+directory and toolchain install trees; there is no network (localhost
+included), no Mach service beyond user lookup, and no view of other processes.
+A host that cannot isolate refuses the check with
+`COPILOT_GOAL_SANDBOX_UNAVAILABLE`; there is no fallback. The result then
+carries `isolation: "seatbelt" | "none"`, a failed isolated check adds
+`sandboxHint`, and the verify record notes `sandboxed` / `unsandboxed`. Input
+`unsandboxed: true` runs the command on the host instead: it is never covered
+by the `sandbox_checks` grant, needs the owner's approval of that exact call
+(console or Feishu card; Companion shows it with `decisionAllowed: false` and
+its `approval.decide` approval is rejected with
+`COMPANION_AUTHORITY_REJECTED`), and is refused inside delegated coding
+sub-runs. With isolation off, `unsandboxed` is accepted and ignored. The
+sandbox constrains the check process, not workspace content: files the model
+writes are still read by dispatched CLI sessions on the host.
+
+Grants: `fleets.grants_json` (set with `POST /fleets` or `PATCH /fleets/:id`;
+the fleet DTO carries `grants: string[]`) holds a one-time authorization
+package from the whitelist `operate_sessions` (start/stop/takeover session),
 `terminal_run` (terminal_run/open/close), `pm_dispatch`
-(dispatch_task_to_session, pm_execute/prepare_task_packet,
-goal_dispatch_task), `sandbox_checks` (goal_run_checks, including inside
-delegated coding sub-runs, which resolve the goal from their run row). Inside a user-sourced run of an ACTIVE goal, a covered
-operate tool skips the per-call pending-action approval and executes
-directly; every auto-execution is journaled (`自动执行 <tool>（授权 <grant>）`)
-and traced as `tool_gate: auto_approved`. Grants of non-active goals cover
-nothing; operate tools outside the grant keep per-call approval;
-scheduled/reactive write restrictions are unchanged. The goal DTO carries
-`grants: string[]`.
+(dispatch_task_to_session, pm_execute/prepare_task_packet, goal_dispatch_task,
+goal_review_task) and `sandbox_checks` (goal_run_checks, including inside
+delegated coding sub-runs, which resolve the fleet from their run row). Inside
+a user-sourced run of an ACTIVE fleet, a covered operate tool skips the
+per-call pending-action approval and executes directly; every auto-execution
+is journaled and traced as `tool_gate: auto_approved`. Grants of a paused
+fleet cover nothing; operate tools outside the grant keep per-call approval
+(or the deferred-approval flow when enabled; see "Fleets"); scheduled/reactive
+write restrictions are unchanged.
 
-`goal_delegate {taskId, instructions}` (goal runs, no approval) spawns a
-write-capable coding sub-run: executionMode `coding`, 24 steps, own
-conversation, tool surface limited to the goal sandbox tools
-(goal_file_*/goal_run_checks, goal_update_task restricted to the delegated
-taskId, goal_write_journal) plus read-only platform tools, and goal_delegate
-itself (a nested delegate is refused at admission — the parent-chain depth
-rule). The sub-run writes only inside the goal sandbox; its report returns as the
-delegating tool's result and a failed delegate does not block the goal. A
-cancelled or de-authorised parent cancels the delegate child (no orphaned
-runs), and the driver's busy/sweep checks treat the child run as goal-owned
-activity. Stagnation counters never count delegate/research child runs.
+`goal_delegate {taskId, instructions}` (no approval) spawns a write-capable
+coding sub-run: executionMode `coding`, 24 steps, own conversation, tool
+surface limited to the workspace tools (goal_file_*/goal_run_checks,
+goal_update_task restricted to the delegated taskId, goal_write_journal) plus
+read-only platform tools, and goal_delegate itself (a nested delegate is
+refused at admission). The sub-run writes only inside the fleet workspace; its
+report returns as the delegating tool's result and a failed delegate does not
+block the fleet. A cancelled or de-authorised parent cancels the delegate
+child (no orphaned runs).
 
-Goals on a personal project keep their checklist on the project board:
-`goal_add_tasks` creates one work item per new task (title, description with
-the verify command, one acceptance criterion, `details.copilotGoal.goalId`) or
-adopts an existing open item via `{workItemId, description?, verifyCommand?}`
-(a work item belongs to at most one open goal; the whole batch is atomic, and
-adoption without a board is `COPILOT_GOAL_BOARD_UNAVAILABLE`). Goal task
-progress is mirrored onto the item along legal board transitions (pending →
-todo, in_progress → in_progress, failed → blocked, passes → ready_for_review
-with a `copilot_goal` evidence reference); the Copilot never moves an item to
-`done`, items owned by a live board dispatch are left alone, and board
-conflicts are journaled instead of failing the goal. The owner's board
-decisions flow back on every driver evaluation and goal detail read: a `done`
-item passes its task (owner acceptance supersedes the verify gate) and a
-`cancelled` item sets the task `cancelled` (owner-final, refused by
-`goal_update_task` with `COPILOT_GOAL_TASK_CANCELLED`); a `passes` task whose
-item the board moves back to todo/in_progress/blocked afterwards (changes
-requested) reopens as `in_progress`, and a completed goal is set `paused`;
-items whose board dispatch is in flight or uncertain are not mirrored; a goal completes when
-every task is `passes` or `cancelled`. Task DTOs add `workItemId` and
-`boardStatus`. Shared/team projects are not linked. The model-facing goal
-context lists task `id`, `verifyCommand`, `workItemId`, `boardStatus` and
-`dispatchStatus`.
+Board link: a fleet task may adopt an open work item of the project's personal
+board via `{workItemId}` (a work item belongs to at most one open fleet task;
+the batch is atomic; adoption without a board is
+`COPILOT_GOAL_BOARD_UNAVAILABLE`). `goal_add_tasks` never creates work items;
+plan confirmation and `POST /fleets/:id/tasks` do the board linking. Task
+progress mirrors onto the adopted item along legal board transitions
+(pending → todo, in_progress → in_progress, failed → blocked, passes →
+ready_for_review with a `copilot_goal` evidence reference); the Copilot never
+moves an item to `done`, items owned by a live board dispatch are left alone,
+and board conflicts are journaled. The owner's board decisions do not flow
+back into the fleet task: owner outcomes on the fleet go through the fleet
+endpoints. Task DTOs carry `workItemId` and `boardStatus`. Shared/team
+projects are not linked.
 
-`goal_dispatch_task {taskId, memberId?, aiTool?, instructions, parallel?}` (operate risk;
-at least one of `memberId` / `aiTool`) hands a
-task to a real CLI session working inside the goal workspace: it reuses the
-task's previous goal session while that session still runs there with the
-same adapter, otherwise it creates a dedicated session (`workingDir` = the
-workspace) and starts it through the shared session runtime (adapter launch
-gating and CLI lifecycle hooks), then submits the instructions through the
-programmatic-terminal-submit path with delivery confirmation. The target is
-a member of the Copilot team roster (admin card "Team members" in Copilot
-settings, runtime setting `copilot_team`: `{maxParallelWriters, members:
-[{id, name, title, description, adapter, roles, enabled}]}`): the CLI must
-support programmatic submit (`capabilities.programmaticDispatch` on
-`GET /runtime-settings`) and have an enabled member with the `writer` role,
-else `COPILOT_ADAPTER_AUTONOMY_DENIED`. `memberId` selects a member (its
-name, title and description are appended to the instructions); `aiTool`
-picks the first writer member for that CLI. The retired
-`FORGEBADGER_CLI_AUTONOMY_ADAPTERS` variable is ignored. When the CLI turn
-settles, the journal note carries the CLI's own final message (unverified)
-and the changed files of a worktree workspace. Without the `pm_dispatch` grant it goes
-through normal owner approval. On success the session id is stored on the
-task (`dispatchedSessionId`, `dispatchStatus: running`) and journaled. While
-any dispatch is `running` the goal driver does not enqueue continuation runs
-(`busy`/`awaiting_cli`); the session's turn-end hook (`task_completed` /
-`task_failed`, child-agent turns ignored) settles it as `completed`/`failed`,
-journals that the turn ended (not verification) and re-evaluates the goal; a
-session that stops without a report settles as `ended`. Dispatch and a
-finished turn are never completion — the task's verify gate still applies.
+`goal_dispatch_task {taskId, memberId?, aiTool?, instructions, parallel?}`
+(operate risk; at least one of `memberId` / `aiTool`) hands a task to a real
+CLI session working inside the fleet workspace: it reuses the task's previous
+session while that session still runs there with the same adapter, otherwise
+it creates a dedicated session (`workingDir` = the workspace) and starts it
+through the shared session runtime (adapter launch gating and CLI lifecycle
+hooks), then submits the instructions through the programmatic-terminal-submit
+path with delivery confirmation. The target is a member of the Copilot team
+roster (admin card "Team members" in Copilot settings, runtime setting
+`copilot_team`: `{maxParallelWriters, members: [{id, name, title, description,
+adapter, roles, enabled}]}`): the CLI must support programmatic submit
+(`capabilities.programmaticDispatch` on `GET /runtime-settings`; the adapter
+set is fixed in the Gateway) and have an enabled member with the `writer`
+role, else `COPILOT_ADAPTER_AUTONOMY_DENIED`. `memberId` selects a member (its
+name, title and description are appended to the instructions); `aiTool` picks
+the first writer member for that CLI. When the CLI turn settles, the journal
+note carries the CLI's own final message (unverified) and the changed files.
+Without the `pm_dispatch` grant it goes through owner approval. On success the
+session id is stored on the task (`dispatchedSessionId`, `dispatchStatus:
+running`). The session's turn-end hook (`task_completed` / `task_failed`,
+child-agent turns ignored) settles it as `completed`/`failed` and wakes the
+flagship (`member_turn_ended`); a session that stops without a report settles
+as `ended` (`member_session_ended`); a dispatch with no turn-end report for 60
+minutes stops counting as running (`ended`). Dispatch and a finished turn are
+never completion: the task's verify gate still applies. Tasks with unfinished
+board blockers are refused (`COPILOT_GOAL_TASK_BLOCKED`).
 
-Parallel writers: without `parallel` the CLI works in the shared goal tree,
-which has exactly one writer — a dispatch is refused
-(`COPILOT_GOAL_INPUT_INVALID`) while another task of the goal has a running
-dispatch there. `parallel: true` (git-backed goals only, else
-`COPILOT_GOAL_TASK_WORKSPACE_UNAVAILABLE`; the task needs a `verify_command`)
-gives the task its own git worktree `<state>/goal-worktrees/tasks-<goalId>/<taskId>`
-on `forgebadger/goal-task-<taskId>`, forked from the goal branch tip after
-checkpoint-committing pending goal-tree edits (CLI hook files excluded). The
+Parallel writers: without `parallel` the CLI works in the shared fleet tree,
+which has exactly one writer; a dispatch is refused
+(`COPILOT_GOAL_INPUT_INVALID`) while another task has a running dispatch
+there. `parallel: true` (the task needs a `verify_command`) gives the task its
+own git worktree `<state>/goal-worktrees/tasks-<fleetId>/<taskId>` on
+`forgebadger/goal-task-<taskId>`, forked from the fleet branch tip after
+checkpoint-committing pending fleet-tree edits (CLI hook files excluded). The
 worktree's existence on disk is the record (no schema); a task that has one
-always dispatches there. Every dispatch of a goal is capped by
-`maxParallelWriters` of the team roster (`COPILOT_GOAL_PARALLEL_LIMIT`). The
-result's `workspace` is `task-worktree` or the goal workspace kind, and the
-settle report lists the task worktree's changed files. In the model-facing
-context a task with a worktree carries `isolatedWorktree: true`.
+always dispatches there. Every dispatch is capped by `maxParallelWriters` of
+the team roster (`COPILOT_GOAL_PARALLEL_LIMIT`), and fleet tasks with
+overlapping `fileScope` cannot run in parallel (`COPILOT_GOAL_SCOPE_OVERLAP`).
+The result's `workspace` is `task-worktree` or the fleet workspace kind, and
+the settle report lists the task worktree's changed files.
 `goal_run_checks {taskId}` runs in that worktree (OS isolation, when enabled,
 is scoped to it) and reports `workspace: task-worktree|goal`;
-`goal_file_read {taskId}` reads it.
-`goal_integrate_task {taskId}` (goal runs only, not on the coding sub-run
-surface; no approval and in no grant, since it only moves the Copilot-owned
-goal branch) requires the task worktree, a settled (not `running`) dispatch and
-a recorded verify exit code 0, commits pending edits of both trees, and merges
-the task branch into the goal branch (`--no-ff`) under the repository lock;
-it returns `{integrated, commit, changedFiles, conflicts: []}`. A conflict
-aborts the merge, leaves both trees as they were and fails with
-`COPILOT_GOAL_TASK_CONFLICT` naming the files. `goal_update_task` refuses
-`passes` for a task whose worktree is not integrated
-(`COPILOT_GOAL_TASK_NOT_INTEGRATED`). None of this touches the project branch or
-working tree; the owner's `POST /goals/:id/merge` is unchanged except for the
-gate below.
+`goal_file_read {taskId}` reads it. `goal_integrate_task {taskId}` (no
+approval and in no grant, since it only moves the Copilot-owned fleet branch;
+not on the coding sub-run surface) requires the task worktree, a settled (not
+`running`) dispatch and a recorded verify exit code 0, commits pending edits
+of both trees, and merges the task branch into the fleet branch (`--no-ff`)
+under the repository lock; it returns `{integrated, commit, changedFiles,
+conflicts: []}`. A conflict aborts the merge, leaves both trees as they were
+and fails with `COPILOT_GOAL_TASK_CONFLICT` naming the files.
+`goal_update_task` refuses `passes` for a task whose worktree is not
+integrated (`COPILOT_GOAL_TASK_NOT_INTEGRATED`). None of this touches the
+project branch or working tree; the owner's `POST /fleets/:id/merge` does.
 
 Task worktree hardening: a task owns a worktree while its directory or its
 `forgebadger/goal-task-<taskId>` branch exists; a deleted directory with a kept
-branch is restored (`worktree prune` + `worktree add` on the existing branch) by
-re-dispatch, `goal_run_checks` / `goal_file_read` with `taskId`, and
+branch is restored (`worktree prune` + `worktree add` on the existing branch)
+by re-dispatch, `goal_run_checks` / `goal_file_read` with `taskId`, and
 `goal_integrate_task`, and `passes` stays gated on the branch tip being in the
-goal branch. Dispatch clears the task's verify record; `goal_run_checks` in a
+fleet branch. Dispatch clears the task's verify record; `goal_run_checks` in a
 task worktree appends `verified-tree: <tree hash>` to the task evidence and
 `goal_integrate_task` refuses a tree that changed after that run. A parallel
-fork or an integration (both checkpoint-commit the goal tree) is refused while
-a CLI is running in the shared goal tree. Managed CLI hook files a member
-committed are untracked again by a ForgeBadger commit on the task branch and
-never reach the goal branch; a merge left in progress by a crash is aborted
-before the next fork/integrate; a conflicting integration restores HEAD and index
-of both trees. Concurrent git operations on a goal are waited for up to about
-3 s. When the owner accepts (`done`) on the board a task that owns a worktree,
-the worktree is integrated first and the task then passes; if it conflicts or
-cannot be integrated the task is left as is and the reason is journaled.
-`GET /goals/:id/diff` adds `unintegratedTasks: [{taskId, description}]` (always
-present) for non-cancelled tasks whose worktree work is not in the goal branch,
-and `POST /goals/:id/merge` answers 409 `COPILOT_GOAL_STATE` listing them.
-Known limit: a task CLI can still read other branches' committed content
-(`git show`) from its worktree.
-After a successful `POST /goals/:id/merge`, task worktrees whose work is fully in
-the goal branch (no uncommitted edits besides CLI hook files, branch tip
-contained in the goal branch) are removed together with their task branch, and
-a member session still sitting in one is stopped first; the response adds
-`cleanedTaskWorktrees` (count). Anything else stays on disk.
+fork or an integration (both checkpoint-commit the fleet tree) is refused
+while a CLI is running in the shared fleet tree. Managed CLI hook files a
+member committed are untracked again by a ForgeBadger commit on the task
+branch and never reach the fleet branch; a merge left in progress by a crash
+is aborted before the next fork/integrate; a conflicting integration restores
+HEAD and index of both trees. Concurrent git operations on a fleet are waited
+for up to about 3 s. Known limit: a task CLI can still read other branches'
+committed content (`git show`) from its worktree.
 
-Cross-CLI review: `goal_review_task {taskId, memberId?, focus?}` (goal runs
-only; operate-class, per-call approval or the `pm_dispatch` grant) has a team
-member with the `reviewer` role review one task. The reviewer's CLI must
-support programmatic submit and differ from the CLI of the task's dispatched
-session (`COPILOT_GOAL_REVIEWER_UNAVAILABLE` when none qualifies). The gateway
-snapshots the task's tree (its own worktree, else the shared goal tree diffed
-against the goal base) into a dangling commit built in a throwaway index, so no
-branch, index or working tree moves, and checks it out detached at
-`<state>/goal-worktrees/reviews-<goalId>/<taskId>-r<n>`. The reviewer session
+Cross-CLI review: `goal_review_task {taskId, memberId?, focus?}` (operate-class,
+per-call approval or the `pm_dispatch` grant) has a team member with the
+`reviewer` role review one task. The reviewer's CLI must support programmatic
+submit and differ from the CLI of the task's dispatched session
+(`COPILOT_GOAL_REVIEWER_UNAVAILABLE` when none qualifies). The gateway
+snapshots the task's tree (its own worktree, else the shared fleet tree diffed
+against the fleet base) into a dangling commit built in a throwaway index, so
+no branch, index or working tree moves, and checks it out detached at
+`<state>/goal-worktrees/reviews-<fleetId>/<taskId>-r<n>`. The reviewer session
 starts there with the task description, the lead's `focus`, and the diff
 (`FORGEBADGER_REVIEW.diff`); it gets nothing of the writer's conversation. It
 answers by writing `FORGEBADGER_REVIEW.json`
 (`{verdict, summary, findings: [{file, line, severity, message}]}`, severity
 `critical|high|medium|low`), which is parsed leniently, redacted and capped
-(50 findings, 256 KiB). The goal driver waits (`awaiting_review`) until the
-turn-end hook, the session ending or a 30 minute timeout settles the attempt;
-the reviewer session is then stopped and the checkout deleted. A task gets at
-most 2 reported rounds and 4 started attempts (`COPILOT_GOAL_REVIEW_LIMIT`);
+(50 findings, 256 KiB). The turn-end hook, the session ending or a 30 minute
+timeout settles the attempt (waking the flagship with `review_settled`); the
+reviewer session is then stopped and the checkout deleted. A task gets at most
+2 reported rounds and 4 started attempts (`COPILOT_GOAL_REVIEW_LIMIT`);
 running reviews count against `maxParallelWriters` together with dispatches.
-Refused on copy workspaces, while the task's CLI turn runs, and when there is
-no diff. An attempt whose instructions could not be confirmed as delivered
-stays on the record as `ended`. A file named `FORGEBADGER_REVIEW.json` inside
-the reviewed tree is removed from the checkout before the reviewer starts. A
-cancelled or completed goal stops its running reviews at the next evaluation. `goal_get_review {taskId}` (read) returns every attempt with its
-findings. Review state is a JSON file `reviews-<goalId>/<taskId>.json` in the
-state directory (no schema yet); an unreadable file refuses further reviews.
-A review is evidence only: it never touches a task's status, verify record or
-evidence, never satisfies `verify_command`, and never integrates or merges.
-
-`GET /goals/:id/team` (owner only, 404 otherwise) is the goal page's read of
-team work: `{members: [{id, name, title, adapter, roles}], maxParallelWriters,
-tasks: [{taskId, worker: {adapter, memberId, memberName, sessionId} | null,
-workspace: "own"|"shared", integrated: boolean | null, review: {rounds,
-roundsLeft, attempts: [{attempt, status, reviewer, sessionId, startedAt,
-settledAt, verdict, summary, findings, droppedFindings}]} | null}]}`. `members`
-are the enabled roster entries. `worker.memberId` is matched from the dispatched
-session's name and CLI (the member is not stored with the task yet) and is
-`null` when no member matches. `integrated` is `null` for the shared goal tree
-or when the worktree could not be inspected. It runs git per task worktree, so
-it is separate from `GET /goals/:id`.
+Refused while the task's CLI turn runs and when there is no diff. An attempt
+whose instructions could not be confirmed as delivered stays on the record as
+`ended`. A file named `FORGEBADGER_REVIEW.json` inside the reviewed tree is
+removed from the checkout before the reviewer starts. `goal_get_review
+{taskId}` (read) returns every attempt with its findings. Review state is a
+JSON file `reviews-<fleetId>/<taskId>.json` in the state directory (no schema
+yet); an unreadable file refuses further reviews. A review is evidence only: it
+never touches a task's status, verify record or evidence, never satisfies
+`verify_command`, and never integrates or merges.
 
 ### Fleets
 
 A fleet is a standing agent team for one personal git project (one fleet per
 user and project): a flagship (lead) Copilot run on the fleet's own
 conversation, woken by events, plus the `copilot_team` roster members. It
-reuses the goal execution machinery through the scope seam: a lead run carries
-the fleet id in `copilot_runs.goal_id`, so `goal_add_tasks`,
-`goal_dispatch_task`, `goal_run_checks`, `goal_review_task`,
-`goal_integrate_task`, `goal_update_task`, `goal_write_journal` and the
-sandbox tools work on the fleet board. Integration branch
-`forgebadger/fleet-<fleetId>` in `goal-worktrees/<fleetId>/`. All routes live
+is the only long-running Copilot mode (Goals were merged into fleets on
+2026-11-27). A lead run carries the fleet id in `copilot_runs.goal_id`, so the
+`goal_*` execution tools (see "Fleet execution tools, grants, delegation and
+dispatch") work on the fleet board. Integration branch
+`forgebadger/fleet-<fleetId>` in `goal-worktrees/<fleetId>/`.
+
+Hand-off: a confirmed plan (`action: "fleet"`) and an accepted mode proposal
+(`target: "fleet"`) call the same hand-off. It creates the project's fleet when
+missing (personal git project; 409 `FLEET_GIT_REQUIRED` otherwise), adds the
+plan's TODOs as owner tasks (`task_added`), queues the plan or spec text as an
+`owner_message` and wakes the flagship, all in the caller's transaction; a
+paused fleet keeps the work until resumed. Migration `0160` dropped
+`copilot_goals`, `copilot_goal_tasks` and `copilot_goal_journal` without
+migrating data; goal runs that were still active were stopped with
+`stop_reason: "goal_removed"` and their pending approvals expired. The
+`/api/v1/copilot/goals*` routes no longer exist.
+
+All routes live
 under `/api/v1/fleets`, require JWT, and answer 404 for another user's fleet.
 Times are epoch ms.
 
@@ -3315,22 +3167,22 @@ Times are epoch ms.
 | `GET /fleets` | - | `{fleets: [{id, projectId, projectName, title, status, pausedReason, taskTotal, taskDone, taskHeld, taskRunning, updatedAt}]}` |
 | `POST /fleets` | `{projectId, title?, instructions?, grants?}` | 201 `{fleet}`; creates the lead conversation. 409 `FLEET_EXISTS`, 409 `FLEET_GIT_REQUIRED`, 403 `COPILOT_GOAL_SHARED_PROJECT`, 404 unknown project |
 | `GET /fleets/:id` | - | `{fleet, tasks, journal (latest 30: {id, runId, taskId, note, createdAt}), timers (pending: {id, taskId, dueAt, note}), pendingEvents, leadActive}` |
-| `GET /fleets/:id/team` | - | same shape as `GET /copilot/goals/:id/team`; `worker.memberId` prefers the stored `member_id` |
+| `GET /fleets/:id/team` | - | owner's read of team work: `{members: [{id, name, title, adapter, roles}], maxParallelWriters, tasks: [{taskId, worker: {adapter, memberId, memberName, sessionId} \| null, workspace: "own"\|"shared", integrated: boolean \| null, review: {rounds, roundsLeft, attempts: [{attempt, status, reviewer, sessionId, startedAt, settledAt, verdict, summary, findings, droppedFindings}]} \| null}]}`. `members` are the enabled roster entries; `worker.memberId` prefers the stored `member_id`, else is matched from the session name and CLI (`null` when none matches). `integrated` is `null` for the shared fleet tree or when the worktree could not be inspected. It runs git per task worktree, so it is separate from `GET /fleets/:id` |
 | `PATCH /fleets/:id` | `{title?, instructions?, grants?}` | `{fleet}` |
 | `POST /fleets/:id/pause` / `resume` | - | `{fleet}`; resume enqueues `fleet_resumed` |
 | `POST /fleets/:id/tasks` | `{description, details?, verifyCommand?, fileScope?, workItemId?}` | 201 `{task}`; enqueues `task_added` |
 | `POST /fleets/:id/tasks/:taskId/answer` | `{answer}` | `{task}`; clears the hold, appends Q/A to the task note and journal, enqueues `hold_answered`; 409 `FLEET_TASK_NOT_HELD` without an open hold |
 | `POST /fleets/:id/tasks/:taskId/cancel` | - | `{task}`; final, enqueues `task_cancelled`; a running member session is not stopped |
 | `POST /fleets/:id/messages` | `{text}` | `{accepted: true}`; enqueues `owner_message`. A copy of a message that is still pending is not queued again: `{accepted: true, duplicate: true}` |
-| `GET /fleets/:id/diff` | - | `{files, truncated, unintegratedTasks: [{taskId, description}]}` |
-| `POST /fleets/:id/merge` | - | goal merge result plus `cleanedTaskWorktrees`; enqueues `merge_done` |
+| `GET /fleets/:id/diff` | - | `{files, truncated, unintegratedTasks: [{taskId, description}]}`; `files:[{path,status: added\|modified\|deleted,diff,truncated}]` is a per-file unified diff of the fleet branch against the recorded base commit (committed, working-tree and untracked changes; CLI hook files excluded), capped at 512 KiB per response (binary files appear as `(binary file omitted)`). `unintegratedTasks` lists non-cancelled tasks whose worktree work is not in the fleet branch. No workspace yields `{files:[],truncated:false,unintegratedTasks:[]}` |
+| `POST /fleets/:id/merge` | - | `{merged, deleted, kept, commit, cleanedTaskWorktrees}`; enqueues `merge_done`. Commits pending edits on the fleet branch (author `ForgeBadger Goal`, CLI hook files excluded), merges a project branch that moved since the base into the fleet branch and fast-forwards the project branch, then advances the recorded base. Refused (409 `COPILOT_GOAL_MERGE_CONFLICT`, both trees untouched) when the project switched branches, the merge conflicts (paths listed; the fleet-branch merge is aborted), uncommitted project edits overlap incoming paths, or fleet-branch commits touch CLI hook files; 409 `COPILOT_GOAL_STATE` also lists `unintegratedTasks`. Known limits: git clean/smudge filters are disabled for fleet commits (LFS-tracked files are committed raw) and fleet-created files matching `.gitignore` are neither diffed nor merged. Task worktrees whose work is fully in the fleet branch (no uncommitted edits besides CLI hook files) are removed with their task branch after a successful merge, stopping a member session still inside one first; `cleanedTaskWorktrees` is the count. Anything else stays on disk |
 | `GET /fleets/:id/approvals` | - | `{approvals: [{id, runId, tool, input, taskId, status, createdAt, decidedAt}]}` (open first, at most 20); `status` ∈ `pending` · `approved` (waiting for the next lead run) · `rejected` · `executed` · `expired` |
 | `PATCH /fleets/:id/approvals/:actionId` | `{status: "approved"\|"rejected"}` | `{approval}`; enqueues `approval_decided`. 409 `FLEET_APPROVAL_STATE` when already decided, expired (24 h, changed input) or the fleet is not active; 404 for an unknown action |
 
 `fleet` = `{id, projectId, projectName, title, instructions, status
 ("active"|"paused"), pausedReason ("owner" | "run_rate_limit" | "no_progress" | null), grants,
 workspace: {kind, branch, baseCommit, targetBranch} | null, createdAt,
-updatedAt}`. A task is the goal task DTO (`goalId` = fleet id; `boardStatus`
+updatedAt}`. A task is the stored task row DTO (`goalId` = fleet id; `boardStatus`
 is the linked work item's status, else null) plus `details, memberId,
 fileScope: string[], hold: {question, askedAt} | null, note` (task note
 clipped to 600 chars, or null) and `createdBy` ("owner"|"lead"). Invalid input
@@ -3402,18 +3254,19 @@ layer hides and refuses at execution every `mcp_*` tool and the owner-only
 tools (`takeover_session`, `submit_development_task`,
 `cancel_development_task`, `accept_development_task`).
 
-Differences from goals: no goal status machine (no completed/blocked, no
-stagnation or failure cooldown); the lead dispatches and ends its run instead of
-waiting for members; `goal_ask_user` is hidden (per-task hold instead);
-`goal_add_tasks` creates no project board work items (an optional
-`workItemId` link is kept) and tasks may carry `details` and `fileScope`; a
+Fleet semantics: there is no completion or blocked status machine (no
+stagnation or failure cooldown); the lead dispatches and ends its run instead
+of waiting for members; `goal_ask_user` does not exist (per-task hold
+instead); `goal_add_tasks` creates no project board work items (an optional
+`workItemId` link adopts one) and tasks may carry `details` and `fileScope`; a
 held task cannot change status (`FLEET_TASK_HELD`) and `goal_delegate`,
 `goal_dispatch_task`, `goal_integrate_task` and `goal_review_task` refuse held
-and cancelled tasks; a work item is linked to at most one unresolved goal or
-fleet task; `goal_dispatch_task` records the member, refuses a `parallel: true` dispatch whose `fileScope` overlaps a
-running dispatch (`COPILOT_GOAL_SCOPE_OVERLAP`, path-segment prefix; tasks
-without a scope are not checked), and appends the member note (first 1500
-chars) and the file scope to the member's instructions. Notifications are type
+and cancelled tasks; a work item is linked to at most one unresolved fleet
+task; `goal_dispatch_task` records the member, refuses a `parallel: true`
+dispatch whose `fileScope` overlaps a running dispatch
+(`COPILOT_GOAL_SCOPE_OVERLAP`, path-segment prefix; tasks without a scope are
+not checked), and appends the member note (first 1500 chars) and the file
+scope to the member's instructions. Notifications are type
 `copilot_fleet`: task held (once per hold cycle), events given up, run-rate or
 no-progress pause, and one digest
 when every non-cancelled task passes.

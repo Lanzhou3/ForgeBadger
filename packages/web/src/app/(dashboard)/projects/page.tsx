@@ -53,7 +53,6 @@ import {
   type Session,
 } from "@/lib/api";
 import { collaborationApi } from "@/lib/collaboration-api";
-import { listGoals } from "@/lib/copilot-api";
 import { listFleets } from "@/lib/fleet-api";
 import { getProjectOverview } from "@/lib/platform-actions-api";
 import { toast } from "@/lib/toast";
@@ -78,7 +77,6 @@ interface ProjectRowView {
   taskDone: number;
   taskTotal: number;
   activeFleetCount: number;
-  activeGoalCount: number;
 }
 
 function isLiveStatus(status: string): boolean {
@@ -160,14 +158,6 @@ export default function ProjectsPage() {
     retry: false,
   });
 
-  const goalsQuery = useQuery({
-    queryKey: ["copilot-goals", user?.id],
-    enabled: !!user,
-    staleTime: 30_000,
-    queryFn: () => listGoals(),
-    retry: false,
-  });
-
   const rows = useMemo<ProjectRowView[]>(() => {
     const owned = data?.projects ?? [];
     const sharedProjects = sharedQuery.data?.projects ?? [];
@@ -190,17 +180,6 @@ export default function ProjectsPage() {
         fleetCountByProject.set(
           fleet.projectId,
           (fleetCountByProject.get(fleet.projectId) ?? 0) + 1,
-        );
-      }
-    }
-
-    const goalCountByProject = new Map<string, number>();
-    for (const goal of goalsQuery.data?.goals ?? []) {
-      if (!goal.projectId) continue;
-      if (goal.status === "active" || goal.status === "blocked") {
-        goalCountByProject.set(
-          goal.projectId,
-          (goalCountByProject.get(goal.projectId) ?? 0) + 1,
         );
       }
     }
@@ -228,7 +207,6 @@ export default function ProjectsPage() {
         taskDone: overview?.counts.done ?? 0,
         taskTotal: overview?.counts.total ?? 0,
         activeFleetCount: fleetCountByProject.get(id) ?? 0,
-        activeGoalCount: goalCountByProject.get(id) ?? 0,
       };
     };
 
@@ -261,7 +239,6 @@ export default function ProjectsPage() {
     data?.projects,
     fleetsQuery.data?.fleets,
     gitSummariesQuery.data?.summaries,
-    goalsQuery.data?.goals,
     overviewQuery.data?.projects,
     sessionsQuery.data?.sessions,
     sharedQuery.data?.projects,
@@ -273,8 +250,7 @@ export default function ProjectsPage() {
       if (filter === "running") {
         if (
           row.runningSessions === 0 &&
-          row.activeFleetCount === 0 &&
-          row.activeGoalCount === 0
+          row.activeFleetCount === 0
         ) {
           return false;
         }
@@ -491,12 +467,6 @@ export default function ProjectsPage() {
                     <Badge variant="secondary" className="rounded-full text-[11px]">
                       <Bot className="mr-1 size-3" />
                       Fleet ×{project.activeFleetCount}
-                    </Badge>
-                  )}
-
-                  {project.activeGoalCount > 0 && (
-                    <Badge variant="secondary" className="rounded-full text-[11px]">
-                      Goal ×{project.activeGoalCount}
                     </Badge>
                   )}
 

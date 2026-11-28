@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,8 +16,6 @@ import { ModelProviderRepository } from "../src/db/repositories/model-provider-r
 import { CopilotPreferencesRepository } from "../src/db/repositories/copilot-preferences-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 import { CopilotFollowups } from "../src/services/agent/followups.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
-import { ensureGoalSandbox, goalSandboxDir } from "../src/services/agent/goal-sandbox.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient } from "../src/services/agent/orchestrator-types.js";
 import { parseSlashInput, resolveLocalCommandReply, suggestCommands, listSlashCommands, helpText } from "../src/services/agent/slash-commands.js";
@@ -48,7 +45,6 @@ interface CommandFixture {
   db: Database.Database;
   userId: string;
   conversationId: string;
-  store: CopilotGoalStore;
   log: CopilotConversationLog;
   run(userText: string): Promise<string>;
 }
@@ -66,7 +62,7 @@ function createFixture(): CommandFixture {
   });
   return {
     db, userId: user.id, conversationId: conversation.id,
-    store: new CopilotGoalStore(db, user.id), log,
+    log,
     async run(userText: string) {
       const runId = await orchestrator.runTurn({ userId: user.id, conversationId: conversation.id, userText });
       const messages = log.listMessages(conversation.id).filter(message => message.runId === runId && message.role === "assistant");
@@ -77,7 +73,7 @@ function createFixture(): CommandFixture {
 
 describe("slash command registry parsing and matching", () => {
   it("parses line-start /name case-insensitively and keeps the rest as args", () => {
-    assert.deepEqual(parseSlashInput("/GOAL do the thing"), { name: "goal", args: "do the thing" });
+    assert.deepEqual(parseSlashInput("/MODEL do the thing"), { name: "model", args: "do the thing" });
     assert.deepEqual(parseSlashInput("  /status \t"), { name: "status", args: "" });
     assert.deepEqual(parseSlashInput("/"), { name: "", args: "" });
     assert.equal(parseSlashInput("look /status"), undefined);
@@ -86,21 +82,22 @@ describe("slash command registry parsing and matching", () => {
 
   it("suggests close commands by edit distance or subsequence", () => {
     assert.deepEqual(suggestCommands("skillz"), ["/skills"]);
-    assert.ok(suggestCommands("goals").includes("/goals"));
+    assert.ok(suggestCommands("statu").includes("/status"));
     assert.deepEqual(suggestCommands(""), []);
     assert.deepEqual(suggestCommands("zzzz"), []);
   });
 
   it("unknown commands reply with suggestions instead of hitting the model", () => {
-    const reply = resolveLocalCommandReply("/goel do x", () => []);
+    const reply = resolveLocalCommandReply("/statuz do x", () => []);
     assert.match(reply ?? "", /未知命令/);
-    assert.match(reply ?? "", /\/goal/);
+    assert.match(reply ?? "", /\/status/);
     assert.match(reply ?? "", /\/help/);
   });
 
   it("help text groups every command by category", () => {
     const text = helpText();
-    for (const category of ["goal", "session", "model", "info"]) assert.match(text, new RegExp(`\\[${category}\\]`));
+    for (const category of ["session", "model", "info"]) assert.match(text, new RegExp(`\\[${category}\\]`));
+    assert.doesNotMatch(text, /\[goal\]/);
     for (const command of listSlashCommands()) assert.ok(text.includes(command.usage), `${command.usage} missing from /help`);
   });
 });
@@ -111,115 +108,13 @@ describe("slash commands end to end", () => {
 
   after(() => { for (const db of dbs) if (db.open) db.close(); fs.rmSync(stateRoot, { recursive: true, force: true }); });
 
-  it("/goal creates the goal and binds it to the current run without short-circuiting", async () => {
+  it("/status reports run and model without goals or retired metering", async () => {
     const fixture = tracked();
-    const spec = "把 README 翻译成英文并补充示例";
-    const reply = await fixture.run(`/goal ${spec}`);
-    assert.equal(reply, "model reply");
-    const goal = fixture.store.listGoals(fixture.conversationId)[0]!;
-    assert.ok(goal);
-    assert.equal(goal.title, spec.slice(0, 50));
-    assert.equal(goal.status, "active");
-    const run = fixture.log.listRuns(fixture.conversationId)[0]!;
-    assert.equal((run as { goalId?: string }).goalId ?? (fixture.db.prepare("SELECT goal_id FROM copilot_runs WHERE id=?").get(run.id) as { goal_id: string | null }).goal_id, goal.id);
-    const stored = JSON.parse((fixture.db.prepare("SELECT input_json FROM copilot_runs WHERE id=?").get(run.id) as { input_json: string }).input_json) as { goalId?: string };
-    assert.equal(stored.goalId, goal.id);
-  });
-
-  it("/goal without spec replies with usage and creates nothing", async () => {
-    const fixture = tracked();
-    const reply = await fixture.run("/goal");
-    assert.match(reply, /用法/);
-    assert.equal(fixture.store.listGoals().length, 0);
-  });
-
-  it("/goals lists goals with status, progress and links", async () => {
-    const fixture = tracked();
-    const first = fixture.store.createGoal({ conversationId: fixture.conversationId, title: "First goal", spec: "s1" });
-    fixture.store.createGoal({ conversationId: fixture.conversationId, title: "Second goal", spec: "s2" });
-    const [task] = fixture.store.addTasks(first.id, ["t1"]);
-    fixture.store.updateTask(first.id, task.id, "passes", "done");
-    const reply = await fixture.run("/goals");
-    assert.match(reply, /First goal/);
-    assert.match(reply, /Second goal/);
-    assert.match(reply, /任务 1\/1/);
-    assert.match(reply, new RegExp(`/copilot/goals/${first.id}`));
-  });
-
-  it("/goal pause|resume|cancel drives the latest non-terminal goal", async () => {
-    const fixture = tracked();
-    fixture.store.createGoal({ conversationId: fixture.conversationId, title: "Lifecycle goal", spec: "s" });
-    assert.match(await fixture.run("/goal pause"), /已暂停/);
-    assert.equal(fixture.store.listGoals()[0]!.status, "paused");
-    assert.match(await fixture.run("/GOAL RESUME"), /已恢复/);
-    assert.equal(fixture.store.listGoals()[0]!.status, "active");
-    assert.match(await fixture.run("/goal cancel"), /已取消/);
-    assert.equal(fixture.store.listGoals()[0]!.status, "cancelled");
-    const empty = tracked();
-    assert.match(await empty.run("/goal pause"), /没有进行中的 Goal/);
-  });
-
-  it("/diff summarizes sandbox changes and guides when no sandbox exists", async () => {
-    const fixture = tracked();
-    assert.match(await fixture.run("/diff"), /没有可用的沙箱 diff/);
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-slash-project-"));
-    fs.writeFileSync(path.join(projectDir, "a.txt"), "original\n");
-    const projectId = randomUUID();
-    fixture.db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-      .run(projectId, fixture.userId, "p", projectDir, "claude", "active");
-    const goal = fixture.store.createGoal({ conversationId: fixture.conversationId, projectId, title: "Diff goal", spec: "s" });
-    const sandbox = goalSandboxDir(fixture.db, goal.id);
-    ensureGoalSandbox(projectDir, sandbox);
-    fs.writeFileSync(path.join(sandbox, "b.txt"), "added\n");
-    const reply = await fixture.run("/diff");
-    assert.match(reply, /Diff goal/);
-    assert.match(reply, /added 1/);
-    assert.match(reply, /b\.txt/);
-    assert.match(reply, new RegExp(`/copilot/goals/${goal.id}`));
-  });
-
-  it("/merge refuses active goals and merges completed ones with a journal entry", async () => {
-    const fixture = tracked();
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-slash-merge-project-"));
-    fs.writeFileSync(path.join(projectDir, "a.txt"), "original\n");
-    const projectId = randomUUID();
-    fixture.db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-      .run(projectId, fixture.userId, "p", projectDir, "claude", "active");
-    const goal = fixture.store.createGoal({ conversationId: fixture.conversationId, projectId, title: "Merge goal", spec: "s" });
-    const sandbox = goalSandboxDir(fixture.db, goal.id);
-    ensureGoalSandbox(projectDir, sandbox);
-    fs.writeFileSync(path.join(sandbox, "a.txt"), "rewritten\n");
-    assert.match(await fixture.run("/merge"), /暂不能合并/);
-    fixture.store.setStatus(goal.id, "completed");
-    const reply = await fixture.run("/merge");
-    assert.match(reply, /已合并/);
-    assert.match(reply, /a\.txt/);
-    assert.equal(fs.readFileSync(path.join(projectDir, "a.txt"), "utf8"), "rewritten\n");
-    assert.ok(fixture.store.recentJournal(goal.id).some(entry => entry.note.includes("Merged sandbox")));
-  });
-
-  it("/answer resumes an awaiting_user goal and journals the answer", async () => {
-    const fixture = tracked();
-    assert.match(await fixture.run("/answer 方案A"), /没有等待答复/);
-    const goal = fixture.store.createGoal({ conversationId: fixture.conversationId, title: "Asked goal", spec: "s" });
-    fixture.store.setStatus(goal.id, "blocked", "awaiting_user");
-    fixture.store.setPendingQuestion(goal.id, "Which one?");
-    const reply = await fixture.run("/answer 方案A，选最小的改动");
-    assert.match(reply, /已答复/);
-    const updated = fixture.store.getGoal(goal.id)!;
-    assert.equal(updated.status, "active");
-    assert.equal(updated.pending_question, null);
-    assert.ok(fixture.store.recentJournal(goal.id).some(entry => entry.note.includes("方案A，选最小的改动")));
-  });
-
-  it("/status reports run, model and active goals without retired metering", async () => {
-    const fixture = tracked();
-    fixture.store.createGoal({ conversationId: fixture.conversationId, title: "Status goal", spec: "s" });
     const reply = await fixture.run("/status");
     assert.match(reply, /活跃 run/);
     assert.match(reply, /当前模型/);
     assert.doesNotMatch(reply, /token 用量/);
-    assert.match(reply, /活跃 Goal：1 个/);
+    assert.doesNotMatch(reply, /Goal/);
   });
 
   it("/stop cancels queued follow-ups", async () => {
@@ -230,12 +125,20 @@ describe("slash commands end to end", () => {
     assert.equal(new CopilotFollowups(fixture.db, fixture.userId).list(fixture.conversationId)[0]!.status, "cancelled");
   });
 
+  it("retired /goal, /goals, /diff, /merge and /answer return unknown-command replies and create nothing", async () => {
+    const fixture = tracked();
+    for (const command of ["/goal ship it", "/goals", "/diff", "/merge", "/answer yes"]) {
+      const reply = await fixture.run(command);
+      assert.match(reply, new RegExp(`未知命令：${command.split(" ")[0]!.replace("/", "\\/")}`), command);
+    }
+    assert.equal(fixture.db.prepare("SELECT count(*) AS n FROM fleets").pluck().get(), 0);
+  });
+
   it("retired /usage returns an unknown-command reply", async () => {
     const fixture = tracked();
-    fixture.store.createGoal({ conversationId: fixture.conversationId, title: "Usage goal", spec: "s" });
     const reply = await fixture.run("/usage");
     assert.match(reply, /未知命令：\/usage/);
-    assert.doesNotMatch(reply, /token 消耗|Usage goal/);
+    assert.doesNotMatch(reply, /token 消耗/);
   });
 
   it("/model reports, lists and switches the persisted preference", async () => {
@@ -253,35 +156,6 @@ describe("slash commands end to end", () => {
     assert.match(await fixture.run("/model nope"), /没有找到模型/);
   });
 
-  it("/goal with extra words after a lifecycle keyword creates a goal, not a lifecycle action (P2-8)", async () => {
-    const fixture = tracked();
-    const reply = await fixture.run("/goal cancel the legacy endpoint");
-    assert.equal(reply, "model reply"); // not short-circuited
-    const goal = fixture.store.listGoals(fixture.conversationId)[0]!;
-    assert.equal(goal.title, "cancel the legacy endpoint");
-    assert.equal(goal.status, "active");
-    // Exact lifecycle forms still work.
-    assert.match(await fixture.run("/goal cancel"), /已取消/);
-  });
-
-  it("/answer without content replies with usage instead of erroring (P2-14)", async () => {
-    const fixture = tracked();
-    const reply = await fixture.run("/answer");
-    assert.match(reply, /用法：\/answer <内容>/);
-  });
-
-  it("/goal caps the spec at 20000 chars and truncates the title at 200 (P2-11)", async () => {
-    const fixture = tracked();
-    const longSpec = "x".repeat(20_001);
-    const usage = await fixture.run(`/goal ${longSpec}`);
-    assert.match(usage, /Goal spec 过长/);
-    assert.equal(fixture.store.listGoals().length, 0);
-    const spec200 = "题".repeat(300);
-    await fixture.run(`/goal ${spec200}`);
-    const goal = fixture.store.listGoals()[0]!;
-    assert.equal(Array.from(goal.title).length, 200);
-  });
-
   it("a throwing command handler answers with a failure reply instead of killing the run (P2-12)", async () => {
     const broken = createTestDb();
     const user = new UserRepository(broken).create("slash-broken@example.com", "hash");
@@ -289,32 +163,9 @@ describe("slash commands end to end", () => {
     broken.close(); // every store query in the handler now fails
     const reply = await resolveLocalCommandReply("/status", () => [], {
       db: broken, masterKey: "k", userId: user.id, conversationId: conversation.id, runId: "run-1",
-      args: "", listPlaybooks: () => [], continueGoal: () => undefined
+      args: "", listPlaybooks: () => []
     });
     assert.match(reply ?? "", /命令执行失败/);
-  });
-
-  it("/merge refuses while the goal has an active run (P1-7a slash alignment)", async () => {
-    const fixture = tracked();
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-slash-merge-active-"));
-    fs.writeFileSync(path.join(projectDir, "a.txt"), "original\n");
-    const projectId = randomUUID();
-    fixture.db.prepare("INSERT INTO projects(id,user_id,name,path,ai_tool,status) VALUES(?,?,?,?,?,?)")
-      .run(projectId, fixture.userId, "p", projectDir, "claude", "active");
-    const goal = fixture.store.createGoal({ conversationId: fixture.conversationId, projectId, title: "Merge gate", spec: "s" });
-    const { ensureGoalSandbox, goalSandboxDir } = await import("../src/services/agent/goal-sandbox.js");
-    ensureGoalSandbox(projectDir, goalSandboxDir(fixture.db, goal.id));
-    // A delegate-style child run: active under the goal but in its own
-    // conversation, so the slash turn itself can still be admitted.
-    const childConversation = new CopilotConversationLog(fixture.db, fixture.userId).createConversation();
-    fixture.db.prepare(`INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at)
-      VALUES(?,?,?,'running',?,1,'{}',?,?)`).run(randomUUID(), fixture.userId, childConversation.id, goal.id, Date.now(), Date.now());
-    const reply = await fixture.run("/merge");
-    assert.match(reply, /有活跃 run/);
-    fixture.db.prepare("UPDATE copilot_runs SET status='completed', completed_at=? WHERE user_id=? AND goal_id=?")
-      .run(Date.now(), fixture.userId, goal.id);
-    fixture.store.setStatus(goal.id, "completed");
-    assert.match(await fixture.run("/merge"), /已合并/);
   });
 
   it("/playbook loads content on hit and lists candidates on miss", async () => {
@@ -371,10 +222,12 @@ describe("GET /api/v1/copilot/commands", () => {
     assert.equal(body.code, 0);
     const names = body.data.commands.map(command => command.name);
     assert.ok(!names.includes("usage"), "retired metering must not be advertised");
-    for (const expected of ["help", "goal", "goals", "diff", "merge", "answer", "model", "status", "stop", "new", "playbook", "playbooks", "skills"])
+    for (const retired of ["goal", "goals", "diff", "merge", "answer"])
+      assert.ok(!names.includes(retired), `${retired} must not be advertised`);
+    for (const expected of ["help", "model", "status", "stop", "new", "playbook", "playbooks", "skills"])
       assert.ok(names.includes(expected), `${expected} missing from /commands`);
     for (const command of body.data.commands) {
-      assert.ok(["goal", "session", "model", "info"].includes(command.category), `bad category ${command.category}`);
+      assert.ok(["session", "model", "info"].includes(command.category), `bad category ${command.category}`);
       assert.ok(command.usage.startsWith(`/${command.name}`), `usage mismatch for ${command.name}`);
       assert.ok(command.description.length > 0);
     }

@@ -12,7 +12,6 @@ import { encryptSecret } from '../src/crypto/secret-box.js';
 import { CompanionService } from '../src/services/companion/companion-service.js';
 import { CompanionCommandService, companionPayloadDigest } from '../src/services/companion/command-service.js';
 import { generateCompanionIdentity } from '../src/services/companion/keys.js';
-import { CopilotGoalStore } from '../src/services/agent/goal-store.js';
 import { CopilotConversationLog } from '../src/services/agent/conversation-log.js';
 import { ForgeBadgerEventBus } from '../src/services/event-bus.js';
 import type { InMemorySessionManager } from '../src/services/session-manager.js';
@@ -34,7 +33,7 @@ function fixture() {
     .run('command-project', owner.id, 'Command project', '/private/tmp/command-project', '', 'active', 0, now, now);
   const issued = companion.createPairing(owner.id, {
     projectIds: ['command-project'],
-    capabilities: ['status.read', 'goals.read', 'goals.create', 'goals.answer', 'goals.control', 'approvals.decide', 'runs.stop']
+    capabilities: ['status.read', 'approvals.decide', 'runs.stop']
   });
   const identity = generateCompanionIdentity();
   const claimed = companion.claimPairing({
@@ -50,8 +49,7 @@ function fixture() {
     db, masterKey, eventBus, sessionManager: {} as InMemorySessionManager
   });
   const conversation = new CopilotConversationLog(db, owner.id).createConversation('Command conversation');
-  const goals = new CopilotGoalStore(db, owner.id);
-  return { db, admin, owner, other, companion, commands, conversation, goals, device };
+  return { db, admin, owner, other, companion, commands, conversation, device };
 }
 
 function command(f: ReturnType<typeof fixture>, type: string, payload: unknown, commandId = randomUUID()) {
@@ -69,50 +67,42 @@ function command(f: ReturnType<typeof fixture>, type: string, payload: unknown, 
   };
 }
 
-it('answers a Goal exactly once and rejects conflicting command-id reuse', async () => {
+function scopedRun(f: ReturnType<typeof fixture>, projectId = 'command-project') {
+  const log = new CopilotConversationLog(f.db, f.owner.id);
+  const run = log.createRun(f.conversation.id, {});
+  f.db.prepare('UPDATE copilot_runs SET input_json=? WHERE id=?').run(JSON.stringify({ projectId }), run.id);
+  return { log, run };
+}
+
+it('stops a run exactly once and rejects conflicting command-id reuse', async () => {
   const f = fixture();
   try {
-    const goal = f.goals.createGoal({ conversationId: f.conversation.id, projectId: 'command-project', title: 'Answer goal', spec: 'Answer spec' });
-    f.goals.setPendingQuestion(goal.id, 'Continue?');
-    f.goals.setStatus(goal.id, 'blocked', 'awaiting_user');
+    const { log, run } = scopedRun(f);
     const id = randomUUID();
-    const first = await f.commands.execute(command(f, 'goal.answer', { goalId: goal.id, answer: 'Ship it' }, id));
-    const second = await f.commands.execute(command(f, 'goal.answer', { goalId: goal.id, answer: 'Ship it' }, id));
-    assert.equal(first.status, 'succeeded');
+    const first = await f.commands.execute(command(f, 'run.stop', { runId: run.id }, id));
+    const second = await f.commands.execute(command(f, 'run.stop', { runId: run.id }, id));
+    assert.equal(first.status, 'succeeded', first.errorCode ?? undefined);
     assert.equal(second.status, 'succeeded');
     assert.equal(second.updatedAt, first.updatedAt);
-    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM copilot_goal_journal WHERE note=?').get('Owner answer: Ship it').n, 1);
-    assert.equal(f.goals.getGoal(goal.id)?.status, 'active');
-    await assert.rejects(() => f.commands.execute(command(f, 'goal.answer', { goalId: goal.id, answer: 'Different' }, id)), /COMPANION_COMMAND_CONFLICT/);
+    assert.equal(log.getRun(run.id)?.status, 'cancelled');
+    await assert.rejects(() => f.commands.execute(command(f, 'run.stop', { runId: randomUUID() }, id)), /COMPANION_COMMAND_CONFLICT/);
     assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM companion_commands').get().n, 1);
   } finally { f.db.close(); }
 });
 
-it('creates Goals without autonomous grants and applies lifecycle and run-stop commands', async () => {
+it('refuses run-stop outside paired projects and retired goal.* command types', async () => {
   const f = fixture();
   try {
-    const created = await f.commands.execute(command(f, 'goal.create', {
-      projectId: 'command-project', title: 'Remote goal', spec: 'Implement one focused task'
-    }));
-    assert.equal(created.status, 'succeeded', created.errorCode ?? undefined);
-    const goal = f.goals.getGoal(created.resultReference!);
-    assert.equal(goal?.grants_json, '[]');
-    assert.equal(goal?.project_id, 'command-project');
-    assert.notEqual(goal?.conversation_id, f.conversation.id);
-
-    const paused = await f.commands.execute(command(f, 'goal.pause', { goalId: goal!.id }));
-    assert.equal(paused.status, 'succeeded');
-    assert.equal(f.goals.getGoal(goal!.id)?.status, 'paused');
-    await f.commands.execute(command(f, 'goal.resume', { goalId: goal!.id }));
-    assert.equal(f.goals.getGoal(goal!.id)?.status, 'active');
-    await f.commands.execute(command(f, 'goal.cancel', { goalId: goal!.id }));
-    assert.equal(f.goals.getGoal(goal!.id)?.status, 'cancelled');
-
-    const run = new CopilotConversationLog(f.db, f.owner.id).createRun(f.conversation.id, {});
-    f.db.prepare('UPDATE copilot_runs SET input_json=? WHERE id=?').run(JSON.stringify({ projectId: 'command-project' }), run.id);
-    const stopped = await f.commands.execute(command(f, 'run.stop', { runId: run.id }));
-    assert.equal(stopped.status, 'succeeded');
-    assert.equal(new CopilotConversationLog(f.db, f.owner.id).getRun(run.id)?.status, 'cancelled');
+    const { log, run } = scopedRun(f, 'other-project');
+    const outOfScope = await f.commands.execute(command(f, 'run.stop', { runId: run.id }));
+    assert.equal(outOfScope.status, 'failed');
+    assert.equal(outOfScope.errorCode, 'COMPANION_AUTHORITY_REJECTED');
+    assert.notEqual(log.getRun(run.id)?.status, 'cancelled');
+    const goalId = randomUUID();
+    for (const type of ['goal.create', 'goal.answer', 'goal.pause', 'goal.resume', 'goal.cancel']) {
+      await assert.rejects(() => f.commands.execute(command(f, type, { goalId })));
+    }
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM companion_commands').get().n, 1);
   } finally { f.db.close(); }
 });
 
@@ -121,10 +111,9 @@ it('requires exact approval scope and input digest before recording a decision',
   try {
     const log = new CopilotConversationLog(f.db, f.owner.id);
     const run = log.createRun(f.conversation.id, {});
-    const approvalGoal = f.goals.createGoal({ conversationId: f.conversation.id, projectId: 'command-project', title: 'Approval goal', spec: 'Approval spec' });
     log.updateRun(run.id, { status: 'awaiting_approval' });
     f.db.prepare('UPDATE copilot_runs SET input_json=? WHERE id=?').run(JSON.stringify({
-      userId: f.owner.id, conversationId: f.conversation.id, projectId: 'command-project', goalId: approvalGoal.id, source: 'user', userText: 'test'
+      userId: f.owner.id, conversationId: f.conversation.id, projectId: 'command-project', source: 'user', userText: 'test'
     }), run.id);
     const inputJson = JSON.stringify({ path: 'note.txt', content: 'test' });
     const inputDigest = createHash('sha256').update(inputJson).digest('hex');
@@ -161,32 +150,26 @@ it('requires exact approval scope and input digest before recording a decision',
 it('reconciles proven effects during recovery without replaying uncertain commands', () => {
   const f = fixture();
   try {
-    const goal = f.goals.createGoal({ conversationId: f.conversation.id, projectId: 'command-project', title: 'Recover goal', spec: 'Recover spec' });
+    const log = new CopilotConversationLog(f.db, f.owner.id);
+    const stoppedRun = log.createRun(f.conversation.id, {});
+    log.updateRun(stoppedRun.id, { status: 'cancelled' });
+    const liveRun = log.createRun(f.conversation.id, {});
     const repository = new CompanionCommandRepository(f.db, f.owner.id);
     const now = Date.now();
-    const paused = repository.create({
-      id: randomUUID(), deviceId: f.device.id, type: 'goal.pause',
-      payloadEncrypted: JSON.stringify(encryptSecret(JSON.stringify({ goalId: goal.id }), { key: masterKey })),
-      payloadDigest: companionPayloadDigest({ goalId: goal.id }), authorityRevision: 1,
-      resultReference: goal.id, now
+    const create = (type: string, payload: Record<string, string>, resultReference: string) => repository.create({
+      id: randomUUID(), deviceId: f.device.id, type,
+      payloadEncrypted: JSON.stringify(encryptSecret(JSON.stringify(payload), { key: masterKey })),
+      payloadDigest: companionPayloadDigest(payload), authorityRevision: 1, resultReference, now
     });
-    f.goals.setStatus(goal.id, 'paused');
-
-    const answerGoal = f.goals.createGoal({ conversationId: f.conversation.id, projectId: 'command-project', title: 'Uncertain goal', spec: 'Uncertain spec' });
-    f.goals.setPendingQuestion(answerGoal.id, 'Continue?');
-    f.goals.setStatus(answerGoal.id, 'blocked', 'awaiting_user');
-    const uncertain = repository.create({
-      id: randomUUID(), deviceId: f.device.id, type: 'goal.answer',
-      payloadEncrypted: JSON.stringify(encryptSecret(JSON.stringify({ goalId: answerGoal.id, answer: 'Do not replay' }), { key: masterKey })),
-      payloadDigest: companionPayloadDigest({ goalId: answerGoal.id, answer: 'Do not replay' }), authorityRevision: 1,
-      resultReference: answerGoal.id, now
-    });
+    const proven = create('run.stop', { runId: stoppedRun.id }, stoppedRun.id);
+    const uncertain = create('run.stop', { runId: liveRun.id }, liveRun.id);
+    const retired = create('goal.pause', { goalId: randomUUID() }, randomUUID());
 
     f.commands.recoverCommands();
-    assert.equal(repository.get(f.device.id, paused.id)?.status, 'succeeded');
+    assert.equal(repository.get(f.device.id, proven.id)?.status, 'succeeded');
     assert.equal(repository.get(f.device.id, uncertain.id)?.status, 'unknown');
-    assert.equal(f.goals.getGoal(answerGoal.id)?.status, 'blocked');
-    assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM copilot_goal_journal WHERE note=?').get('Owner answer: Do not replay').n, 0);
+    assert.equal(repository.get(f.device.id, retired.id)?.status, 'unknown');
+    assert.notEqual(log.getRun(liveRun.id)?.status, 'cancelled');
   } finally { f.db.close(); }
 });
 
@@ -198,10 +181,9 @@ it('keeps approving an unsandboxed goal check off the phone, in the snapshot and
   try {
     const log = new CopilotConversationLog(f.db, f.owner.id);
     const run = log.createRun(f.conversation.id, {});
-    const goal = f.goals.createGoal({ conversationId: f.conversation.id, projectId: 'command-project', title: 'Check goal', spec: 'spec' });
     log.updateRun(run.id, { status: 'awaiting_approval' });
     f.db.prepare('UPDATE copilot_runs SET input_json=? WHERE id=?').run(JSON.stringify({
-      userId: f.owner.id, conversationId: f.conversation.id, projectId: 'command-project', goalId: goal.id, source: 'user', userText: 'test'
+      userId: f.owner.id, conversationId: f.conversation.id, projectId: 'command-project', source: 'user', userText: 'test'
     }), run.id);
     const inputJson = JSON.stringify({ command: 'pnpm install', unsandboxed: true });
     const inputDigest = createHash('sha256').update(inputJson).digest('hex');

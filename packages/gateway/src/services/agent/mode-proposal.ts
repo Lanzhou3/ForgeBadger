@@ -1,12 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CopilotModeProposalRepository, type ModeProposalRow } from "../../db/repositories/copilot-plan-repository.js";
-import { ProjectRepository } from "../../db/repositories/project-repository.js";
 import type { Database } from "../../db/types.js";
 import { CopilotConversationLog } from "./conversation-log.js";
-import { CopilotGoalStore } from "./goal-store.js";
-import { assertGoalProjectWritable } from "./goal-workspace.js";
-import type { TurnInput } from "./run-ledger.js";
+import { handToFleet } from "../fleet/fleet-handoff.js";
+import { ACTIVE_RUN_STATES, type TurnInput } from "./run-ledger.js";
 import { modeProposalSchema, type ModeProposal } from "./tools/mode.js";
 import { AgentError, type AgentMessage } from "./types.js";
 
@@ -17,7 +14,7 @@ export interface ModeReceipt {
   decision: ModeDecision;
   target: ModeProposal["target"];
   mode?: "plan" | "execute";
-  goalId?: string;
+  fleetId?: string;
   runId?: string;
 }
 
@@ -62,8 +59,7 @@ function acceptProposal(db: Database, userId: string, conversationId: string, ro
   // Same rule as plan confirmation: a proposal made for one project never acts on another.
   if ((conversation.project_id ?? null) !== (row.project_id ?? null))
     throw new AgentError("COPILOT_PLAN_PROJECT_CHANGED", "The conversation no longer uses the proposal's original project context");
-  const goals = new CopilotGoalStore(db, userId);
-  if (goals.hasActiveRun(conversationId))
+  if (new CopilotConversationLog(db, userId).listRuns(conversationId).some(run => ACTIVE_RUN_STATES.includes(run.status)))
     throw new AgentError("COPILOT_CONVERSATION_BUSY", "Conversation already has an active run");
   const base = { userId, conversationId, source: "user" as const,
     ...(conversation.project_id ? { projectId: conversation.project_id } : {}),
@@ -77,14 +73,10 @@ function acceptProposal(db: Database, userId: string, conversationId: string, ro
     return { decision: "accept", target: "execute", mode: "execute", runId };
   }
   if (!conversation.project_id || !proposal.title || !proposal.spec)
-    throw new AgentError("COPILOT_PLAN_PROJECT_REQUIRED", "A goal needs a project, title and spec");
-  const project = new ProjectRepository(db, userId).getById(conversation.project_id);
-  if (!project) throw new AgentError("COPILOT_NOT_FOUND", "Project not found");
-  assertGoalProjectWritable(db, userId, conversation.project_id, project.path);
-  const goal = goals.createGoal({
-    conversationId, projectId: conversation.project_id, title: proposal.title, spec: proposal.spec });
-  const runId = enqueue({ ...base, goalId: goal.id, userText: proposal.spec, clientRequestId: randomUUID() });
-  return { decision: "accept", target: "goal", mode: conversation.mode, goalId: goal.id, runId };
+    throw new AgentError("COPILOT_PLAN_PROJECT_REQUIRED", "Handing work to a fleet needs a project, title and spec");
+  const fleet = handToFleet(db, userId, conversation.project_id, {
+    title: proposal.title, message: `${proposal.title}\n\n${proposal.spec}` });
+  return { decision: "accept", target: "fleet", mode: conversation.mode, fleetId: fleet.id };
 }
 
 /** Owner decision on a model-proposed mode switch; idempotent per step, atomic with the run it enqueues. */

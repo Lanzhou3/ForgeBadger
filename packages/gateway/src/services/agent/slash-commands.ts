@@ -3,22 +3,16 @@
  * platform state. A command short-circuits the regular conversation flow
  * before any history projection or model call; the orchestrator persists the
  * reply as an ordinary assistant turn so clients render it exactly like a
- * normal answer. `/goal <spec>` is the exception: it binds the freshly created
- * goal to the current run and deliberately does NOT short-circuit, so the
- * user's spec drives the initializer model turn (see bindGoalCommand).
+ * normal answer.
  */
-import { existsSync } from "node:fs";
 import type { Database } from "../../db/types.js";
 import { CopilotPreferencesRepository } from "../../db/repositories/copilot-preferences-repository.js";
 import { ModelProviderRepository } from "../../db/repositories/model-provider-repository.js";
 import { CopilotFollowups } from "./followups.js";
-import { diffGoalWorkspace, existingGoalWorkspace, mergeGoalWorkspace, type GoalWorkspace } from "./goal-workspace.js";
-import { CopilotGoalStore, type GoalRow } from "./goal-store.js";
 import type { CopilotPlaybookSummary } from "./skills/skill-queries.js";
 import { listCopilotPlaybooks } from "./skills/skill-queries.js";
-import { AgentError } from "./types.js";
 
-export type SlashCommandCategory = "goal" | "session" | "model" | "info";
+export type SlashCommandCategory = "session" | "model" | "info";
 
 export interface SlashCommandContext {
   db: Database;
@@ -31,8 +25,6 @@ export interface SlashCommandContext {
   args: string;
   /** Lazy playbook summaries, byte-identical to the list_playbooks tool. */
   listPlaybooks: () => readonly CopilotPlaybookSummary[];
-  /** Enqueue a goal continuation run (wraps the GoalDriver evaluation). */
-  continueGoal: (goalId: string, userText?: string) => void;
 }
 
 export interface SlashCommand {
@@ -42,46 +34,6 @@ export interface SlashCommand {
   description: string;
   category: SlashCommandCategory;
   handler(context: SlashCommandContext): string | Promise<string>;
-}
-
-const GOAL_LIFECYCLE_ARGS = new Set(["pause", "resume", "cancel"]);
-const GOAL_SPEC_MAX_CHARS = 20_000;
-const GOAL_TITLE_MAX_CHARS = 200;
-
-/** Whole-args exact lifecycle form: "/goal cancel the legacy endpoint" is a create, not a cancel. */
-function isLifecycleArgs(args: string): boolean {
-  return GOAL_LIFECYCLE_ARGS.has(args.trim().toLowerCase());
-}
-
-function goalStore(context: SlashCommandContext): CopilotGoalStore {
-  return new CopilotGoalStore(context.db, context.userId);
-}
-
-/** Latest goal of the conversation, optionally filtered. */
-function latestGoal(context: SlashCommandContext, where = ""): GoalRow | undefined {
-  return context.db.prepare(`SELECT * FROM copilot_goals WHERE user_id=? AND conversation_id=? ${where} ORDER BY created_at DESC, rowid DESC LIMIT 1`)
-    .get(context.userId, context.conversationId) as GoalRow | undefined;
-}
-
-function goalSandbox(context: SlashCommandContext, goal: GoalRow): GoalWorkspace | undefined {
-  if (!goal.project_id) return undefined;
-  const workspace = existingGoalWorkspace(context.db, goal);
-  return workspace && existsSync(workspace.path) ? workspace : undefined;
-}
-
-function latestSandboxGoal(context: SlashCommandContext): { goal: GoalRow; workspace: GoalWorkspace } | undefined {
-  const candidates = context.db.prepare("SELECT * FROM copilot_goals WHERE user_id=? AND conversation_id=? AND project_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 5")
-    .all(context.userId, context.conversationId) as GoalRow[];
-  for (const goal of candidates) {
-    const workspace = goalSandbox(context, goal);
-    if (workspace) return { goal, workspace };
-  }
-  return undefined;
-}
-
-function formatGoalLine(goal: GoalRow & { task_total?: number; task_passes?: number }): string {
-  const progress = goal.task_total !== undefined ? ` (任务 ${goal.task_passes}/${goal.task_total})` : "";
-  return `- [${goal.status}] ${goal.title}${progress} — /copilot/goals/${goal.id}`;
 }
 
 function currentModelLabel(context: SlashCommandContext): string {
@@ -115,84 +67,6 @@ function switchModel(context: SlashCommandContext, query: string): string {
   return `已切换模型到 ${match.name}（${match.providerName}，id: ${match.id}）。该偏好对该账号所有新会话生效；显式指定模型的运行不受影响。`;
 }
 
-async function diffReport(context: SlashCommandContext): Promise<string> {
-  const target = latestSandboxGoal(context);
-  if (!target) return "当前对话没有可用的沙箱 diff（Goal 尚无项目沙箱）。Goal 首次写文件后会自动创建沙箱。";
-  const project = context.db.prepare("SELECT path FROM projects WHERE user_id=? AND id=?").get(context.userId, target.goal.project_id!) as { path: string } | undefined;
-  if (!project) return "Goal 绑定的项目已不存在，无法生成 diff。";
-  const { files } = await diffGoalWorkspace(target.workspace, project.path);
-  if (!files.length) return `Goal「${target.goal.title}」的沙箱与项目一致，没有变更。详情：/copilot/goals/${target.goal.id}`;
-  const counts = { added: 0, modified: 0, deleted: 0 };
-  for (const file of files) counts[file.status] += 1;
-  const lines = [`Goal「${target.goal.title}」沙箱变更：added ${counts.added} / modified ${counts.modified} / deleted ${counts.deleted}（共 ${files.length} 个文件）`];
-  for (const file of files.slice(0, 3)) {
-    lines.push(`--- ${file.path} (${file.status})`);
-    lines.push(file.diff.split("\n").slice(0, 8).join("\n"));
-  }
-  if (files.length > 3) lines.push(`… 其余 ${files.length - 3} 个文件见详情页`);
-  lines.push(`详细 diff 与合入：/copilot/goals/${target.goal.id}`);
-  return lines.join("\n");
-}
-
-async function mergeLatestSandbox(context: SlashCommandContext): Promise<string> {
-  const target = latestSandboxGoal(context);
-  if (!target) return "没有可合并的沙箱（Goal 尚无项目沙箱或沙箱不存在）。先用 Goal 完成写操作，或在详情页查看。";
-  const gate = goalMergeGate(context, target.goal);
-  if (gate) return gate;
-  const project = context.db.prepare("SELECT id,path FROM projects WHERE user_id=? AND id=?").get(context.userId, target.goal.project_id!) as { id: string; path: string } | undefined;
-  if (!project) return "Goal 绑定的项目已不存在，无法合并。";
-  try {
-    const result = await mergeGoalWorkspace(context.db, context.userId, target.goal, target.workspace, project);
-    const store = goalStore(context);
-    const listing = [...result.merged, ...result.deleted.map(path => `${path} (deleted)`), ...result.kept.map(path => `${path} (kept)`)]
-      .slice(0, 20).join(", ");
-    store.appendJournal(target.goal.id, null, `Merged sandbox into project (slash command): ${listing || "(no changes)"}.`);
-    return `已合并 Goal「${target.goal.title}」的${target.workspace.kind === "worktree" ? `分支 ${target.workspace.branch}` : "沙箱"}到项目${result.commit ? `（提交 ${result.commit.slice(0, 12)}）` : ""}：${listing || "（无变更）"}。`;
-  } catch (error) {
-    if (error instanceof AgentError && ["COPILOT_GOAL_MERGE_CONFLICT", "COPILOT_GOAL_SHARED_PROJECT", "COPILOT_GOAL_SANDBOX_MISSING"].includes(error.code)) return `合并被拒绝：${error.message}`;
-    throw error;
-  }
-}
-
-/** Shared merge gate (slash + HTTP route): active goal run or unsettled goal status. */
-export function goalMergeGate(context: SlashCommandContext, goal: GoalRow): string | null {
-  const active = context.db.prepare(`SELECT 1 FROM copilot_runs WHERE user_id=? AND goal_id=? AND status IN ('pending','running','awaiting_approval') LIMIT 1`)
-    .get(context.userId, goal.id);
-  if (active) return `Goal「${goal.title}」有活跃 run，暂不能合并。请先停止或等待其结束。`;
-  if (goal.status !== "completed" && goal.status !== "blocked")
-    return `Goal「${goal.title}」仍在 ${goal.status}，暂不能合并。请等待完成/阻塞后再合并（或到 /copilot/goals/${goal.id} 查看进度）。`;
-  return null;
-}
-
-function answerGoal(context: SlashCommandContext): string {
-  if (!context.args.trim()) return "用法：/answer <内容> — 答复等待决策的 Goal。";
-  const goal = latestGoal(context, "AND status='blocked' AND blocked_reason='awaiting_user'");
-  if (!goal?.pending_question) return "当前没有等待答复的 Goal（awaiting_user）。";
-  goalStore(context).applyAnswer(goal.id, context.args, null);
-  context.continueGoal(goal.id, `[Goal 用户答复] ${context.args}`);
-  return `已答复 Goal「${goal.title}」，goal 已恢复执行。`;
-}
-
-function lifecycleGoal(context: SlashCommandContext): string {
-  const action = context.args.trim().split(/\s+/u)[0]?.toLowerCase() ?? "";
-  const goal = latestGoal(context, "AND status IN ('active','paused')");
-  if (!goal) return "当前对话没有进行中的 Goal。用 /goal <spec> 创建一个。";
-  const store = goalStore(context);
-  if (action === "pause") {
-    if (goal.status !== "active") return `Goal「${goal.title}」当前为 ${goal.status}，只有 active 才能暂停。`;
-    store.setStatus(goal.id, "paused");
-    return `Goal「${goal.title}」已暂停。`;
-  }
-  if (action === "resume") {
-    if (goal.status !== "paused") return `Goal「${goal.title}」当前为 ${goal.status}，只有 paused 才能恢复。`;
-    store.resume(goal.id);
-    context.continueGoal(goal.id);
-    return `Goal「${goal.title}」已恢复。`;
-  }
-  store.setStatus(goal.id, "cancelled");
-  return `Goal「${goal.title}」已取消。`;
-}
-
 function playbooksListing(context: SlashCommandContext): string {
   const summaries = context.listPlaybooks();
   return [
@@ -213,21 +87,12 @@ function playbookContent(context: SlashCommandContext): string {
   return `Playbook「${match.name}」全文：\n${match.content.slice(0, 20_000)}`;
 }
 
-function goalsListing(context: SlashCommandContext): string {
-  const goals = goalStore(context).listGoals(context.conversationId);
-  if (!goals.length) return "当前对话还没有 Goal。用 /goal <spec> 创建。";
-  return ["当前对话的 Goals：", ...goals.map(formatGoalLine)].join("\n");
-}
-
 function statusReport(context: SlashCommandContext): string {
   const activeRun = context.db.prepare(`SELECT status,steps FROM copilot_runs WHERE user_id=? AND conversation_id=? AND status IN ('pending','running','awaiting_approval') ORDER BY created_at DESC LIMIT 1`)
     .get(context.userId, context.conversationId) as { status: string; steps: number } | undefined;
-  const activeGoals = (context.db.prepare("SELECT count(*) AS count FROM copilot_goals WHERE user_id=? AND conversation_id=? AND status='active'")
-    .get(context.userId, context.conversationId) as { count: number }).count;
   return [
     `活跃 run：${activeRun ? `${activeRun.status}（${activeRun.steps} 步）` : "无"}（本条 /status 即其命令回合）`,
-    `当前模型：${currentModelLabel(context)}`,
-    `活跃 Goal：${activeGoals} 个`
+    `当前模型：${currentModelLabel(context)}`
   ].join("\n");
 }
 
@@ -245,11 +110,6 @@ function stopWork(context: SlashCommandContext): string {
 export function createSlashCommands(): SlashCommand[] {
   return [
     { name: "help", usage: "/help", description: "按类别列出全部命令与用法", category: "info", handler: () => helpText() },
-    { name: "goal", usage: "/goal <spec>", description: "创建 Goal 并以当前 run 作为 initializer（/goal pause|resume|cancel 管理最近 Goal）", category: "goal", handler: lifecycleGoal },
-    { name: "goals", usage: "/goals", description: "当前对话的 Goal 列表", category: "goal", handler: goalsListing },
-    { name: "diff", usage: "/diff", description: "最近有沙箱 Goal 的变更摘要", category: "goal", handler: diffReport },
-    { name: "merge", usage: "/merge", description: "把最近 Goal 的沙箱合并回项目", category: "goal", handler: mergeLatestSandbox },
-    { name: "answer", usage: "/answer <内容>", description: "答复等待决策的 Goal", category: "goal", handler: answerGoal },
     { name: "model", usage: "/model [list|<id>]", description: "查看或切换模型（保存为服务端偏好）", category: "model", handler: (context) => {
       const args = context.args.trim();
       if (!args) return `当前模型：${currentModelLabel(context)}\n用 /model list 列出全部模型；/model <id> 切换（保存为服务端偏好）。`;
@@ -259,7 +119,7 @@ export function createSlashCommands(): SlashCommand[] {
       }
       return switchModel(context, args);
     } },
-    { name: "status", usage: "/status", description: "当前对话状态：run、模型、Goal", category: "info", handler: statusReport },
+    { name: "status", usage: "/status", description: "当前对话状态：run、模型", category: "info", handler: statusReport },
     { name: "stop", usage: "/stop", description: "取消排队 follow-up 并停止当前工作", category: "session", handler: stopWork },
     { name: "new", usage: "/new", description: "如何开始一个新对话", category: "session", handler: () => "在 Web 控制台点击新建对话即可开始新会话（/copilot）。命令无法替你切换页面。" },
     { name: "playbook", usage: "/playbook <name>", description: "把指定 playbook 全文载入对话", category: "info", handler: playbookContent },
@@ -276,7 +136,7 @@ export function listSlashCommands(): SlashCommand[] {
 
 export function helpText(): string {
   const lines: string[] = ["可用命令："];
-  for (const category of ["goal", "session", "model", "info"] as const) {
+  for (const category of ["session", "model", "info"] as const) {
     lines.push(`[${category}]`);
     for (const command of listSlashCommands().filter(entry => entry.category === category))
       lines.push(`  ${command.usage} — ${command.description}`);
@@ -285,7 +145,7 @@ export function helpText(): string {
 }
 
 // ---------------------------------------------------------------------------
-// Parsing, suggestions, and the /goal bind path
+// Parsing and suggestions
 // ---------------------------------------------------------------------------
 
 export interface ParsedSlashInput { name: string; args: string }
@@ -342,9 +202,7 @@ function unknownCommandReply(userText: string, parsed: ParsedSlashInput): string
  * or null when the input must go through the regular model flow. Matching is
  * case-insensitive, tolerates surrounding whitespace, and passes everything
  * after the command name as args. `/` alone or an unknown command replies
- * with suggestions instead of hitting the model. `/goal <spec>` returns null
- * by design — the orchestrator binds the new goal to the current run first
- * (bindGoalCommand) and lets the spec drive the initializer model turn.
+ * with suggestions instead of hitting the model.
  */
 export function resolveLocalCommandReply(
   userText: string,
@@ -353,7 +211,6 @@ export function resolveLocalCommandReply(
 ): string | Promise<string> | null {
   const parsed = parseSlashInput(userText);
   if (!parsed) return null;
-  if (parsed.name === "goal" && !isLifecycleArgs(parsed.args)) return null;
   const command = listSlashCommands().find(entry => entry.name === parsed.name);
   if (!command) return unknownCommandReply(userText, parsed);
   const runHandler = () => command.handler({ ...(context ?? EMPTY_CONTEXT), args: parsed.args, listPlaybooks });
@@ -370,34 +227,5 @@ export function resolveLocalCommandReply(
 /** Context-free commands keep working for pure parsing callers. */
 const EMPTY_CONTEXT: SlashCommandContext = {
   db: undefined as never, masterKey: "", userId: "", conversationId: "", runId: "",
-  args: "", listPlaybooks: () => [], continueGoal: () => undefined
+  args: "", listPlaybooks: () => []
 };
-
-export interface GoalCommandBind { goalId?: string; reply?: string }
-
-/**
- * Bind path for `/goal <spec>`: creates the goal and returns its id so the
- * orchestrator can attach it to the CURRENT run (goal_id + input_json) and
- * keep driving the model with the spec as the initializer turn. Lifecycle
- * forms (`/goal pause|resume|cancel`) return undefined so the registry
- * handler answers them; missing spec returns a usage reply.
- */
-export function bindGoalCommand(userText: string, context: SlashCommandContext): GoalCommandBind | undefined {
-  const parsed = parseSlashInput(userText);
-  if (!parsed || parsed.name !== "goal") return undefined;
-  if (isLifecycleArgs(parsed.args)) return undefined; // registry lifecycle handler answers these
-  if (!parsed.args) return { reply: "用法：/goal <spec> — 创建 Goal 并以当前 run 作为 initializer 开始执行。也可以 /goal pause|resume|cancel 管理最近 Goal。" };
-  if (Array.from(parsed.args).length > GOAL_SPEC_MAX_CHARS)
-    return { reply: `Goal spec 过长（上限 ${GOAL_SPEC_MAX_CHARS} 字符）。` };
-  try {
-    const goal = goalStore(context).createGoal({
-      conversationId: context.conversationId,
-      ...(context.projectId ? { projectId: context.projectId } : {}),
-      title: Array.from(parsed.args).slice(0, GOAL_TITLE_MAX_CHARS).join(""),
-      spec: parsed.args
-    });
-    return { goalId: goal.id };
-  } catch (error) {
-    return { reply: `创建 Goal 失败：${error instanceof AgentError ? error.message : "未知错误"}` };
-  }
-}

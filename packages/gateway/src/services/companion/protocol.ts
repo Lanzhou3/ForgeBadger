@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
 export const COMPANION_PROTOCOL_VERSION = 1;
+/**
+ * The goals.* capabilities are legacy (goals were merged into fleets): kept so
+ * devices paired before the merge still parse, and they grant nothing.
+ */
 export const companionCapabilities = [
   'status.read',
   'goals.read',
@@ -11,11 +15,6 @@ export const companionCapabilities = [
   'runs.stop'
 ] as const;
 export const companionCommandTypes = [
-  'goal.create',
-  'goal.answer',
-  'goal.pause',
-  'goal.resume',
-  'goal.cancel',
   'approval.decide',
   'run.stop'
 ] as const;

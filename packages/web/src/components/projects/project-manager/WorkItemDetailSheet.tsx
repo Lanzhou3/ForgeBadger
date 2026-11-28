@@ -56,7 +56,6 @@ import { EvidenceAttachForm } from "./EvidenceAttachForm";
 import { LedgerDatum, NativeSelect } from "./shared";
 
 interface ProjectManagerWorkItemDetailSheetProps {
-  goalLink?: { goalId: string; goalTitle: string; taskStatus: string } | null;
   isTaskPacketLoading: boolean;
   isTaskPacketStarting: boolean;
   item: ProjectManagerWorkItem | null;
@@ -90,7 +89,6 @@ interface ProjectManagerWorkItemDetailSheetProps {
  * and minimal owner sign-off actions without heavy manual Jira forms.
  */
 export function ProjectManagerWorkItemDetailSheet({
-  goalLink = null,
   isTaskPacketLoading,
   isTaskPacketStarting,
   item,
@@ -240,15 +238,6 @@ export function ProjectManagerWorkItemDetailSheet({
               <Badge variant="secondary" className="rounded-full text-[11px] font-normal">
                 {stageName}
               </Badge>
-            )}
-            {goalLink && (
-              <Link
-                href={`/copilot/goals/${encodeURIComponent(goalLink.goalId)}`}
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/60 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary"
-              >
-                <Sparkles className="size-3 text-brand" />
-                {t("projects.projectManagerViewCopilotGoal")}
-              </Link>
             )}
           </div>
           <SheetDescription>{t("projects.projectManagerWorkItemDetail")}</SheetDescription>

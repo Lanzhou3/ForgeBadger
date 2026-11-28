@@ -257,7 +257,7 @@ export interface CheckSandboxInput {
 }
 
 const UNAVAILABLE_HELP = 'Goal check isolation is on: every check needs an isolated run and never falls back to the host. '
-  + 'Retry with unsandboxed: true (the owner approves each such call) or ask the owner with goal_ask_user.';
+  + 'Retry with unsandboxed: true (the owner approves each such call) or hold the task for the owner with fleet_hold_task.';
 
 /**
  * Build the `sandbox-exec` invocation for one check. Throws

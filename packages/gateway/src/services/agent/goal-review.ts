@@ -194,7 +194,7 @@ function assertReviewable(goal: GoalRow, task: GoalTaskRow, state: ReviewState):
   if (task.dispatch_status === 'running') throw notReady('The task\'s CLI turn is still running; wait for it to finish before reviewing');
   if (runningAttempt(state)) throw notReady('A review of this task is already running; wait for it to finish');
   if (reportedRounds(state) >= MAX_REVIEW_ROUNDS)
-    throw new AgentError('COPILOT_GOAL_REVIEW_LIMIT', `This task already had ${MAX_REVIEW_ROUNDS} review rounds; decide on the remaining findings yourself (verify_command stays the pass signal) or use goal_ask_user`);
+    throw new AgentError('COPILOT_GOAL_REVIEW_LIMIT', `This task already had ${MAX_REVIEW_ROUNDS} review rounds; decide on the remaining findings yourself (verify_command stays the pass signal) or hold the task with fleet_hold_task`);
   if (state.attempts.length >= MAX_REVIEW_ATTEMPTS)
     throw new AgentError('COPILOT_GOAL_REVIEW_LIMIT', `${MAX_REVIEW_ATTEMPTS} review attempts were already started for this task; no further review can be started`);
 }
@@ -430,13 +430,12 @@ export function settleGoalReviewFromHook(db: Database, event: ForgeBadgerEvent, 
 }
 
 /**
- * Goal driver side: true while a reviewer turn is still running. A review
+ * Fleet sweep side: true while a reviewer turn is still running. A review
  * whose session stopped, vanished or stayed silent past the timeout settles
  * (with its report when the file is there). Leftover checkouts of settled
- * attempts are removed. `abandon` settles every running review at once: the
- * goal is over (cancelled or completed) and nobody will read the findings.
+ * attempts are removed.
  */
-export function awaitingReviews(db: Database, deps: ReviewCleanupDeps, userId: string, goalId: string, now: number, options: { abandon?: boolean } = {}): boolean {
+export function awaitingReviews(db: Database, deps: ReviewCleanupDeps, userId: string, goalId: string, now: number): boolean {
   const sessions = new SessionRepository(db, userId);
   const root = reviewsRoot(db, goalId);
   if (!root || !fs.existsSync(root)) return false;
@@ -445,7 +444,7 @@ export function awaitingReviews(db: Database, deps: ReviewCleanupDeps, userId: s
     for (const attempt of safeReviewState(db, goalId, task.id)?.attempts ?? []) {
       if (attempt.status === 'running') {
         const alive = sessions.getById(attempt.sessionId)?.status === 'running';
-        if (!options.abandon && alive && now - attempt.startedAt < REVIEW_REPORT_TIMEOUT_MS) { waiting = true; continue; }
+        if (alive && now - attempt.startedAt < REVIEW_REPORT_TIMEOUT_MS) { waiting = true; continue; }
         const settled = settleAttempt(db, userId, goalId, task.id, attempt.attempt, 'ended');
         if (settled) void cleanupReview(db, deps, userId, goalId, task.id, settled);
       } else if (fs.existsSync(path.join(root, checkoutName(task.id, attempt.attempt)))) {

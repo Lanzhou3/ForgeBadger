@@ -1,23 +1,19 @@
 import { z } from 'zod';
 import type { Database } from '../../../db/types.js';
 import { AgentError } from '../types.js';
-import { notifyGoalStatus } from '../goal-notify.js';
-import { CopilotGoalStore } from '../goal-store.js';
-import { isFleetStore, workStore, type WorkStore } from '../work-store.js';
+import { workStore, type WorkStore } from '../work-store.js';
 import { normalizeFileScope } from '../../fleet/fleet-store.js';
 import { taskWorkspaceStatus } from '../goal-task-workspace.js';
 import { linkGoalTasksToBoard, mirrorGoalTaskToBoard } from '../goal-board.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
- * Goal self-management tools for the Copilot harness. They mutate only
- * Copilot-owned goal state (tasks and the handover journal), so they execute
- * without owner approval. They are meaningful only inside a run that belongs
- * to a goal: the goal id is resolved from the current run row, and calls
- * outside a goal context fail with a guidance error.
+ * Board self-management tools of a fleet lead run. They mutate only
+ * Copilot-owned fleet state (tasks and the handover journal), so they execute
+ * without owner approval. The fleet id is resolved from the current run row
+ * (copilot_runs.goal_id); calls outside a fleet run fail with a guidance error.
  */
 
-/** Fleet scope only: goal scopes refuse these fields (fleetTaskFields). */
 const fleetTaskFields = {
   details: z.string().trim().min(1).max(8000).optional(),
   fileScope: z.array(z.string().min(1).max(200)).min(1).max(20).optional()
@@ -44,10 +40,6 @@ const writeJournalInput = z.object({
   note: z.string().trim().min(1).max(8000)
 }).strict();
 
-const askUserInput = z.object({
-  question: z.string().trim().min(1).max(4000)
-}).strict();
-
 /** A task with its own worktree (directory or kept branch) may only pass once that work is in the goal branch; otherwise the owner would merge a goal branch missing it. */
 async function assertTaskIntegrated(db: Database, store: WorkStore, goalId: string, taskId: string): Promise<void> {
   const goal = store.getGoal(goalId);
@@ -72,21 +64,15 @@ export function goalIdForRun(context: AgentToolContext): string {
   return row.goal_id;
 }
 
-/** The run's scope store: a goal or a fleet (execution tools work on both). */
 function scopeStore(context: AgentToolContext, scopeId: string): WorkStore {
   return workStore(context.db as Database, context.userId, scopeId);
-}
-
-/** Goal lifecycle (ask/answer): goals only; a fleet id is not found here. */
-function goalStore(context: AgentToolContext): CopilotGoalStore {
-  return new CopilotGoalStore(context.db as Database, context.userId);
 }
 
 export function createGoalTools(): AgentTool[] {
   return [
     {
       name: 'goal_add_tasks',
-      description: 'Add tasks to the current goal checklist during initialization or replanning. Each task gets the next sequence number; a task may carry verifyCommand, which must exit 0 via goal_run_checks before the task can pass. On a personal project every task is backed by a project board work item: new tasks create one, and {workItemId} adopts an existing open item (read it with pm_get_plan). In a fleet run tasks may also carry details and fileScope (repository-relative path prefixes the task may change; parallel dispatches with overlapping scopes are refused) and no work items are created. 向当前 Goal 添加任务清单（可带校验命令；个人项目自动关联看板任务）。',
+      description: 'Add tasks to the fleet board. Each task gets the next sequence number; a task may carry verifyCommand, which must exit 0 via goal_run_checks before the task can pass, details, and fileScope (repository-relative path prefixes the task may change; parallel dispatches with overlapping scopes are refused). {workItemId} adopts an existing open project board work item (read it with pm_get_plan); no new work items are created. 向舰队看板添加任务。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: addTasksInput,
@@ -95,11 +81,9 @@ export function createGoalTools(): AgentTool[] {
         const goalId = goalIdForRun(context);
         const store = scopeStore(context, goalId);
         const goal = store.getGoal(goalId);
-        if (!goal) throw new AgentError('COPILOT_NOT_FOUND', 'Goal not found');
+        if (!goal) throw new AgentError('COPILOT_NOT_FOUND', 'Fleet not found');
         const drafts = addTasksInput.parse(input).descriptions.map(entry => typeof entry === 'string' ? { description: entry } : entry);
-        if (!isFleetStore(store) && drafts.some(draft => 'details' in draft || 'fileScope' in draft))
-          throw new AgentError('COPILOT_GOAL_INPUT_INVALID', 'details and fileScope are fleet task fields; goal tasks take description, verifyCommand and workItemId');
-        if (isFleetStore(store)) for (const draft of drafts) if ('fileScope' in draft) normalizeFileScope(draft.fileScope);
+        for (const draft of drafts) if ('fileScope' in draft) normalizeFileScope(draft.fileScope);
         // Board items and goal tasks are created together or not at all.
         const tasks = db.transaction(() => store.addTasks(goalId, linkGoalTasksToBoard(db, context.userId, goal, drafts))).immediate();
         return { tasks };
@@ -134,26 +118,6 @@ export function createGoalTools(): AgentTool[] {
         const note = writeJournalInput.parse(input).note;
         const journal = scopeStore(context, goalId).appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null, note);
         return { journal };
-      }
-    },
-    {
-      name: 'goal_ask_user',
-      description: 'Interrupt the goal with a decision point: the goal becomes blocked (awaiting_user), the owner is notified, and the goal resumes only after the owner answers in the console. Use for genuinely owner-only decisions (approach trade-offs, ambiguous requirements), not for questions you can resolve yourself. 向用户提问并暂停 Goal 等待答复。',
-      risk: 'read',
-      requiresApproval: false,
-      inputSchema: askUserInput,
-      async execute(input, context) {
-        const goalId = goalIdForRun(context);
-        const store = goalStore(context);
-        const goal = store.getGoal(goalId);
-        if (!goal || goal.status !== 'active')
-          throw new AgentError('COPILOT_GOAL_STATE', 'goal_ask_user requires an active goal');
-        const { question } = askUserInput.parse(input);
-        store.setStatus(goalId, 'blocked', 'awaiting_user');
-        store.setPendingQuestion(goalId, question);
-        store.appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null, `Decision required from owner: ${question}`);
-        notifyGoalStatus(context.db as Database, context.userId, store.getGoal(goalId)!);
-        return { status: 'blocked', blockedReason: 'awaiting_user', question };
       }
     }
   ];

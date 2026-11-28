@@ -108,18 +108,6 @@ export async function taskWorkspaceState(db: Database, goal: GoalRow, taskId: st
   catch (error) { throw goalGitError(error, 'COPILOT_GOAL_WORKSPACE_FAILED', 'Could not inspect the task branch'); }
 }
 
-/** Sync best-effort variant for the board sync path: true unless the task provably has no directory and no branch. */
-export function taskWorkspaceMayExist(goal: GoalRow, taskId: string): boolean {
-  if (goal.workspace_kind !== 'worktree' || !goal.workspace_path || !UUID.test(taskId)) return false;
-  if (taskWorktreeDirFor(goal, taskId)) return true;
-  try {
-    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'rev-parse', '-q', '--verify', `refs/heads/${goalTaskBranchName(taskId)}^{commit}`], {
-      cwd: goal.workspace_path, stdio: 'ignore', timeout: 5000,
-      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' }
-    });
-    return true;
-  } catch (error) { return (error as { status?: number }).status !== 1; }
-}
 
 /** Running dispatches whose CLI session works in the shared goal tree (one writer allowed there). */
 export function sharedTreeWriters(db: Database, goal: GoalRow): GoalTaskRow[] {
@@ -317,50 +305,4 @@ export async function cleanupIntegratedTaskWorkspaces(db: Database, deps: { sess
     } catch { result.kept.push(task.id); }
   }
   return result;
-}
-
-// --- Owner acceptance on the project board ---------------------------------
-
-const boardAcceptances = new Map<string, Promise<void>>();
-const lastBoardNote = new Map<string, string>();
-
-export function boardIntegrationInFlight(goalId: string): boolean {
-  for (const key of boardAcceptances.keys()) if (key.startsWith(`${goalId}:`)) return true;
-  return false;
-}
-
-async function acceptTaskFromBoard(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow, item: { id: string; title: string }): Promise<boolean> {
-  const store = workStore(db, userId, goal.id);
-  const fresh = store.getGoal(goal.id);
-  const current = store.listTasks(goal.id).find(entry => entry.id === task.id);
-  if (!fresh || !current || current.status === 'passes' || current.status === 'cancelled') return false;
-  // Waiting states: a CLI still writing, or this task's own turn running. The next evaluation retries.
-  if (current.dispatch_status === 'running' || sharedTreeWriters(db, fresh).length) return false;
-  try {
-    await integrateTaskWorkspace(db, userId, fresh, task.id);
-  } catch (error) {
-    const reason = error instanceof AgentError ? error.message : 'integration failed';
-    const note = `Owner accepted work item "${item.title}" on the board, but task '${task.id}' was not marked passes: its task worktree could not be integrated (${reason}).`;
-    if (lastBoardNote.get(task.id) !== note) { lastBoardNote.set(task.id, note); store.appendJournal(goal.id, null, note); }
-    return false;
-  }
-  lastBoardNote.delete(task.id);
-  const settled = store.settleFromBoard(goal.id, task.id, 'passes', `Accepted on the project board (work item ${item.id}); task worktree integrated.`);
-  if (settled) store.appendJournal(goal.id, null, `Owner accepted work item "${item.title}" on the board; its task worktree was integrated and task '${task.id}' passes.`);
-  return !!settled;
-}
-
-/**
- * Board `done` for a task that owns a worktree: integrate it first (the
- * verify record does not apply; owner acceptance is stronger) and only then
- * settle `passes`. Conflicts leave the task as it is. Fire-and-forget and
- * single-flight per task; `onSettled` lets the goal driver re-evaluate.
- */
-export function startBoardAcceptance(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow, item: { id: string; title: string }, onSettled?: () => void): void {
-  const key = `${goal.id}:${task.id}`;
-  if (boardAcceptances.has(key)) return;
-  const run = acceptTaskFromBoard(db, userId, goal, task, item)
-    .catch(() => false)
-    .then(settled => { boardAcceptances.delete(key); if (settled) onSettled?.(); });
-  boardAcceptances.set(key, run);
 }

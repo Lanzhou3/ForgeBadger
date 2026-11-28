@@ -41,7 +41,6 @@ import {
   type ProjectManagerTaskPacket,
   type Session,
 } from "@/lib/api";
-import { listGoals } from "@/lib/copilot-api";
 import { listFleets } from "@/lib/fleet-api";
 import { normalizeSessionStatus } from "@/lib/session-status";
 import { toast } from "@/lib/toast";
@@ -87,7 +86,7 @@ function isSessionLive(status: string): boolean {
 /**
  * Focused Vibe Coding Command Center overview for a project:
  * unifies project goal/context, live & recent CLI sessions, active Copilot
- * Goals & Fleets, task progress, and a compact engineering snapshot sidebar.
+ * Fleets, task progress, and a compact engineering snapshot sidebar.
  */
 export function ProjectOverviewPanel({
   project,
@@ -130,12 +129,6 @@ export function ProjectOverviewPanel({
   const graphOverviewQuery = useQuery({
     queryKey: ["project-graph", "overview", project.id],
     queryFn: () => getProjectGraphOverview(project.id),
-    retry: false,
-  });
-
-  const copilotGoalsQuery = useQuery({
-    queryKey: ["copilot-goals"],
-    queryFn: () => listGoals(),
     retry: false,
   });
 
@@ -186,11 +179,6 @@ export function ProjectOverviewPanel({
   const visibleSessions = showAllSessions
     ? orderedSessions
     : orderedSessions.slice(0, INITIAL_SESSION_LIMIT);
-
-  const projectGoals = useMemo(
-    () => (copilotGoalsQuery.data?.goals ?? []).filter((g) => g.projectId === project.id),
-    [copilotGoalsQuery.data?.goals, project.id],
-  );
 
   const projectFleets = useMemo(
     () => (fleetsQuery.data?.fleets ?? []).filter((f) => f.projectId === project.id),
@@ -423,8 +411,8 @@ export function ProjectOverviewPanel({
           )}
         </section>
 
-        {/* 3. Autonomous Copilot Goals & Fleet */}
-        {(projectGoals.length > 0 || projectFleets.length > 0) && (
+        {/* 3. Fleet */}
+        {projectFleets.length > 0 && (
           <section className="space-y-3 rounded-lg border bg-card p-5 shadow-card">
             <div className="flex items-center gap-2">
               <Bot className="size-4 text-brand" />
@@ -450,28 +438,6 @@ export function ProjectOverviewPanel({
                   </p>
                   <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                     {fleet.taskDone}/{fleet.taskTotal}
-                  </p>
-                </Link>
-              ))}
-              {projectGoals.map((cGoal) => (
-                <Link
-                  key={cGoal.id}
-                  href={`/copilot/goals/${cGoal.id}`}
-                  className="group rounded-md border border-border/70 p-3 transition-colors hover:border-brand/40 hover:bg-muted/30"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <Badge variant="outline" className="rounded-full text-[10px]">
-                      {t("projects.activeGoalBadge")
-                        .replace("{passes}", String(cGoal.taskPasses))
-                        .replace("{total}", String(cGoal.taskTotal))}
-                    </Badge>
-                    <span className="text-[11px] text-muted-foreground">{cGoal.status}</span>
-                  </div>
-                  <p className="mt-1.5 truncate text-sm font-medium group-hover:underline">
-                    {cGoal.title}
-                  </p>
-                  <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                    {cGoal.taskPasses}/{cGoal.taskTotal}
                   </p>
                 </Link>
               ))}

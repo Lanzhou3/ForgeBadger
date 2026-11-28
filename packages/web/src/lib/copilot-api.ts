@@ -212,13 +212,14 @@ export interface CopilotMessageOptions {
   mode?: CopilotChatMode;
 }
 
-export type CopilotPlanAction = "execute" | "goal" | "save";
+export type CopilotPlanAction = "execute" | "fleet" | "save";
 
 export interface CopilotPlanConfirmation {
-  action: CopilotPlanAction;
+  /** "goal" only appears on receipts stored before goals merged into fleets. */
+  action: CopilotPlanAction | "goal";
   todoIndexes: number[];
   runId?: string;
-  goalId?: string;
+  fleetId?: string;
 }
 
 export function confirmCopilotPlan(conversationId: string, stepId: string,
@@ -229,14 +230,15 @@ export function confirmCopilotPlan(conversationId: string, stepId: string,
   );
 }
 
-export type CopilotModeTarget = "execute" | "goal";
+/** "goal" only appears on receipts stored before goals merged into fleets. */
+export type CopilotModeTarget = "execute" | "fleet" | "goal";
 export type CopilotModeDecision = "accept" | "dismiss";
 
 export interface CopilotModeReceipt {
   decision: CopilotModeDecision;
   target: CopilotModeTarget;
   mode?: CopilotChatMode;
-  goalId?: string;
+  fleetId?: string;
   runId?: string;
 }
 
@@ -516,8 +518,8 @@ export function cancelFollowup(id: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Copilot Goal mode: long-running, budget-bounded objectives executed as a
-// sequence of verifiable tasks. Contract: POST/GET /api/v1/copilot/goals*.
+// Goal/task shapes shared with the fleet board (lib/fleet-api.ts). The
+// /api/v1/copilot/goals* endpoints were removed when goals merged into fleets.
 // ---------------------------------------------------------------------------
 
 export type CopilotGoalStatus =
@@ -601,60 +603,6 @@ export interface CopilotGoalTask {
   updatedAt: number;
 }
 
-export interface CopilotGoalJournalEntry {
-  id: string;
-  goalId: string;
-  runId?: string | null;
-  note: string;
-  /** Epoch milliseconds. */
-  createdAt: number;
-}
-
-export interface CopilotGoalListItem {
-  id: string;
-  title: string;
-  status: CopilotGoalStatus;
-  projectId?: string | null;
-  conversationId: string;
-  grants: CopilotGoalGrant[];
-  /** Epoch milliseconds. */
-  createdAt: number;
-  taskTotal: number;
-  taskPasses: number;
-}
-
-export function createGoal(input: {
-  conversationId: string;
-  projectId?: string;
-  title: string;
-  spec: string;
-  grants?: CopilotGoalGrant[];
-}) {
-  return fetchJson<{ goalId: string; runId: string }>("/api/v1/copilot/goals", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function listGoals(conversationId?: string) {
-  const search = conversationId
-    ? `?conversationId=${encodeURIComponent(conversationId)}`
-    : "";
-  return fetchJson<{ goals: CopilotGoalListItem[] }>(
-    `/api/v1/copilot/goals${search}`
-  );
-}
-
-export function getGoal(id: string) {
-  return fetchJson<{
-    goal: CopilotGoal;
-    tasks: CopilotGoalTask[];
-    journal: CopilotGoalJournalEntry[];
-    /** Agent question awaiting a user answer; non-null only while blockedReason === "awaiting_user". */
-    pendingQuestion: string | null;
-  }>(`/api/v1/copilot/goals/${encodeURIComponent(id)}`);
-}
-
 export type CopilotGoalReviewSeverity = "critical" | "high" | "medium" | "low";
 
 export interface CopilotGoalReviewFinding {
@@ -703,18 +651,6 @@ export interface CopilotGoalTeam {
   tasks: CopilotGoalTaskTeam[];
 }
 
-export function getGoalTeam(id: string) {
-  return fetchJson<CopilotGoalTeam>(`/api/v1/copilot/goals/${encodeURIComponent(id)}/team`);
-}
-
-/** Answer a pending agent question; the server rejects (409) unless the goal awaits the user. */
-export function answerGoal(id: string, answer: string) {
-  return fetchJson<{ goal: CopilotGoal }>(
-    `/api/v1/copilot/goals/${encodeURIComponent(id)}/answer`,
-    { method: "POST", body: JSON.stringify({ answer }) }
-  );
-}
-
 export interface CopilotGoalDiffFile {
   path: string;
   status: "added" | "modified" | "deleted";
@@ -722,50 +658,12 @@ export interface CopilotGoalDiffFile {
   truncated: boolean;
 }
 
-/** Sandbox diff for the goal's changes; files is empty when no sandbox exists.
- * Top-level truncated mirrors the 512 KiB server cap. */
-export function getGoalDiff(id: string) {
-  return fetchJson<{ files: CopilotGoalDiffFile[]; truncated: boolean }>(
-    `/api/v1/copilot/goals/${encodeURIComponent(id)}/diff`
-  );
-}
-
-/** Merge the goal's sandbox changes back into the project root. 409 while a
- * goal run is active or without a sandbox. */
-export function mergeGoal(id: string) {
-  return fetchJson<{ merged: string[]; deleted: string[]; kept: string[]; commit?: string }>(
-    `/api/v1/copilot/goals/${encodeURIComponent(id)}/merge`,
-    { method: "POST" }
-  );
-}
-
-export function pauseGoal(id: string) {
-  return fetchJson<{ goal: CopilotGoal }>(
-    `/api/v1/copilot/goals/${encodeURIComponent(id)}/pause`,
-    { method: "POST" }
-  );
-}
-
-export function resumeGoal(id: string) {
-  return fetchJson<{ goal: CopilotGoal }>(
-    `/api/v1/copilot/goals/${encodeURIComponent(id)}/resume`,
-    { method: "POST" }
-  );
-}
-
-export function cancelGoal(id: string) {
-  return fetchJson<{ goal: CopilotGoal }>(
-    `/api/v1/copilot/goals/${encodeURIComponent(id)}/cancel`,
-    { method: "POST" }
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Copilot slash commands: the palette above the chat composer. Names carry no
 // leading slash; the server list is the source of truth (never hardcode).
 // ---------------------------------------------------------------------------
 
-export type CopilotCommandCategory = "goal" | "session" | "model" | "info";
+export type CopilotCommandCategory = "session" | "model" | "info";
 
 export interface CopilotCommandInfo {
   /** Command name without the leading slash (e.g. "goal"). */

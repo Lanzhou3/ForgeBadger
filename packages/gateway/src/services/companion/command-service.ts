@@ -1,5 +1,5 @@
 import { isUnsandboxedCheckRequest } from '../agent/command-sandbox.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Database } from '../../db/types.js';
 import { decryptSecret, encryptSecret, type EncryptedSecret } from '../../crypto/secret-box.js';
@@ -7,20 +7,12 @@ import { CompanionCommandRepository, type CompanionCommandRecord } from '../../d
 import { CompanionError, CompanionService } from './companion-service.js';
 import { companionCommandTypes } from './protocol.js';
 import { canonicalCompanionJson } from './transport-crypto.js';
-import { CopilotGoalStore } from '../agent/goal-store.js';
 import { CopilotConversationLog } from '../agent/conversation-log.js';
-import { applyGoalTransition } from '../agent/goal-lifecycle.js';
-import { clearGoalFailureCooldown, evaluateGoalContinuation } from '../agent/goal-driver.js';
 import { buildAgentStack, type AgentStackDeps } from '../agent/agent-stack.js';
 import { AgentError } from '../agent/types.js';
 import { AuditLogRepository } from '../../db/repositories/audit-log-repository.js';
 
 const commandSchemas = {
-  'goal.create': z.object({ projectId: z.string().max(128), title: z.string().trim().min(1).max(200), spec: z.string().trim().min(1).max(20_000) }).strict(),
-  'goal.answer': z.object({ goalId: z.string().uuid(), answer: z.string().trim().min(1).max(4000) }).strict(),
-  'goal.pause': z.object({ goalId: z.string().uuid() }).strict(),
-  'goal.resume': z.object({ goalId: z.string().uuid() }).strict(),
-  'goal.cancel': z.object({ goalId: z.string().uuid() }).strict(),
   'approval.decide': z.object({
     runId: z.string().uuid(), actionId: z.string().uuid(), approved: z.boolean(),
     inputDigest: z.string().regex(/^[a-f0-9]{64}$/)
@@ -29,11 +21,6 @@ const commandSchemas = {
 } as const;
 
 const capabilities = {
-  'goal.create': 'goals.create',
-  'goal.answer': 'goals.answer',
-  'goal.pause': 'goals.control',
-  'goal.resume': 'goals.control',
-  'goal.cancel': 'goals.control',
   'approval.decide': 'approvals.decide',
   'run.stop': 'runs.stop'
 } as const;
@@ -84,9 +71,7 @@ export class CompanionCommandService {
       return existing;
     }
     const payload = commandSchemas[input.type].parse(input.payload);
-    const resultReference = input.type === 'goal.create' ? randomUUID()
-      : input.type === 'run.stop' || input.type === 'approval.decide' ? (payload as { runId: string }).runId
-      : (payload as { goalId: string }).goalId;
+    const resultReference = (payload as { runId: string }).runId;
     const accepted = repository.create({
       id: input.commandId,
       deviceId: device.id,
@@ -100,7 +85,7 @@ export class CompanionCommandService {
     repository.update(accepted, { status: 'running', effectStatus: 'unknown', now: this.now() });
     try {
       this.companion.authorizeDevice(input.deviceId, input.authorityRevision);
-      await this.apply(userId, device.projectIds, input.type, payload, resultReference);
+      await this.apply(userId, device.projectIds, input.type, payload);
       this.audit(userId, input.type, input.commandId);
       return repository.update(accepted, { status: 'succeeded', effectStatus: 'confirmed', now: this.now() });
     } catch (error) {
@@ -141,7 +126,6 @@ export class CompanionCommandService {
   private effectProven(userId: string, command: CompanionCommandRecord, payload: any): boolean {
     const targetId = command.resultReference;
     if (!targetId) return false;
-    if (command.type === 'goal.create') return Boolean(new CopilotGoalStore(this.db, userId).getGoal(targetId));
     if (command.type === 'run.stop') {
       return new CopilotConversationLog(this.db, userId).getRun(targetId)?.status === 'cancelled';
     }
@@ -149,44 +133,11 @@ export class CompanionCommandService {
       const expected = payload.approved ? 'approved' : 'rejected';
       return new CopilotConversationLog(this.db, userId).getPendingAction(payload.actionId)?.status === expected;
     }
-    const goal = new CopilotGoalStore(this.db, userId).getGoal(targetId);
-    if (!goal) return false;
-    if (command.type === 'goal.answer') {
-      return goal.status === 'active' && Boolean(this.db.prepare('SELECT 1 FROM copilot_goal_journal WHERE user_id=? AND goal_id=? AND note=?')
-        .get(userId, targetId, `Owner answer: ${payload.answer}`));
-    }
-    const expected = command.type === 'goal.pause' ? 'paused' : command.type === 'goal.resume' ? 'active' : 'cancelled';
-    return goal.status === expected;
+    // Commands of retired types (goal.*) cannot be proven any more.
+    return false;
   }
 
-  private async apply(userId: string, projectIds: string[], type: string, payload: any, resultReference: string): Promise<void> {
-    if (type === 'goal.create') {
-      if (!projectIds.includes(payload.projectId)) throw new CompanionError('COMPANION_AUTHORITY_REJECTED');
-      const conversation = new CopilotConversationLog(this.db, userId).createConversation('Companion Goal', payload.projectId);
-      const goals = new CopilotGoalStore(this.db, userId);
-      const goal = goals.createGoal({
-        id: resultReference,
-        conversationId: conversation.id,
-        projectId: payload.projectId,
-        title: payload.title,
-        spec: payload.spec,
-        grants: []
-      });
-      try {
-        buildAgentStack(this.agentDeps, userId).orchestrator.enqueue({
-          userId,
-          conversationId: conversation.id,
-          goalId: goal.id,
-          userText: payload.spec,
-          source: 'user',
-          clientRequestId: randomUUID()
-        });
-      } catch {
-        goals.setStatus(goal.id, 'cancelled');
-        throw new CompanionError('COMPANION_COMMAND_UNKNOWN');
-      }
-      return;
-    }
+  private async apply(userId: string, projectIds: string[], type: string, payload: any): Promise<void> {
     if (type === 'approval.decide') {
       const run = this.db.prepare(`SELECT json_extract(input_json,'$.projectId') AS projectId FROM copilot_runs
         WHERE user_id=? AND id=?`).get(userId, payload.runId) as { projectId: string | null } | undefined;
@@ -216,31 +167,7 @@ export class CompanionCommandService {
       await buildAgentStack(this.agentDeps, userId).orchestrator.cancelRun({ userId, runId: payload.runId });
       return;
     }
-    const goals = new CopilotGoalStore(this.db, userId);
-    const goal = goals.getGoal(payload.goalId);
-    if (!goal || !goal.project_id || !projectIds.includes(goal.project_id)) throw new CompanionError('COMPANION_AUTHORITY_REJECTED');
-    if (type === 'goal.answer') {
-      if (goal.status !== 'blocked' || goal.blocked_reason !== 'awaiting_user' || !goal.pending_question) {
-        throw new AgentError('COPILOT_GOAL_STATE', 'Goal is not awaiting an owner answer');
-      }
-      goals.applyAnswer(goal.id, payload.answer, null);
-      clearGoalFailureCooldown(goal.id);
-      this.continueGoal(userId, goal.id, `[Goal 用户答复] ${payload.answer}`);
-      return;
-    }
-    const updated = applyGoalTransition(goals, goal, type.slice(5) as 'pause' | 'resume' | 'cancel');
-    if (type === 'goal.resume' && updated.status === 'active') {
-      clearGoalFailureCooldown(goal.id);
-      this.continueGoal(userId, goal.id);
-    }
-  }
-
-  private continueGoal(userId: string, goalId: string, userText?: string): void {
-    try {
-      evaluateGoalContinuation(this.agentDeps, userId, goalId, undefined, userText ? { userText } : {});
-    } catch {
-      // The canonical Goal mutation already succeeded; the recovery sweep can continue it later.
-    }
+    throw new CompanionError('COMPANION_AUTHORITY_REJECTED');
   }
 
   private audit(userId: string, type: string, commandId: string): void {

@@ -627,7 +627,6 @@ export default function ProjectDetailPage({
       } else if (type.includes("project_manager") || type.includes("work_item")) {
         void queryClient.invalidateQueries({ queryKey: ["project-manager", id] });
       } else if (type.includes("goal")) {
-        void queryClient.invalidateQueries({ queryKey: ["copilot-goals"] });
         void queryClient.invalidateQueries({ queryKey: ["project-manager", id] });
       } else if (type.includes("fleet")) {
         void queryClient.invalidateQueries({ queryKey: ["fleets"] });

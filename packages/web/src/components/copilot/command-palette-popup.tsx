@@ -43,7 +43,7 @@ function matchScore(name: string, query: string): number | null {
   return 2 + firstIndex / 100 + name.length / 10000;
 }
 
-const CATEGORY_ORDER = ["goal", "session", "model", "info"] as const;
+const CATEGORY_ORDER = ["session", "model", "info"] as const;
 
 export interface CommandPaletteItem {
   name: string;

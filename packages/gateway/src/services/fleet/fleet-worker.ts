@@ -3,10 +3,9 @@ import type { Database } from '../../db/types.js';
 import { SessionRepository } from '../../db/repositories/session-repository.js';
 import type { ForgeBadgerEvent } from '../event-bus.js';
 import { buildAgentStack, type AgentStackDeps } from '../agent/agent-stack.js';
-import { DISPATCH_REPORT_TIMEOUT_MS } from '../agent/goal-driver.js';
 import { buildEndedReportSuffix, buildHookReportSuffix, listTaskChangedPaths } from '../agent/goal-dispatch-report.js';
 import { CopilotConversationLog } from '../agent/conversation-log.js';
-import { awaitingReviews, readReviewState, reviewTaskIdsOnDisk } from '../agent/goal-review.js';
+import { awaitingReviews, readReviewState, reviewTaskIdsOnDisk, settleGoalReviewFromHook } from '../agent/goal-review.js';
 import type { TurnInput } from '../agent/run-ledger.js';
 import { scopeKind } from '../agent/work-store.js';
 import { findOutOfScopePaths } from './fleet-dispatch.js';
@@ -20,6 +19,9 @@ import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseFileScope, type FleetRow, type 
 import { FleetTimers } from './fleet-timers.js';
 import { approvalEventLine, approvedFleetActions, expireStaleFleetApprovals, seedApprovedActions } from './fleet-approvals.js';
 import { CopilotRunLedger } from '../agent/run-ledger.js';
+
+/** A running dispatch with no turn-end report this long stops holding its task (adapters without hooks, lost reports). */
+export const DISPATCH_REPORT_TIMEOUT_MS = 60 * 60_000;
 
 /**
  * Fleet worker (spec §3.1): turns inbox rows into lead runs.
@@ -469,6 +471,9 @@ export function attachFleetWorker(deps: AgentStackDeps, options: FleetWorkerOpti
     if (event.type === 'session_notification') {
       try { settleFleetDispatchFromHook(deps.db, event); }
       catch (error) { logFleetError('dispatch-hook', event.userId, error); }
+      try {
+        for (const target of settleGoalReviewFromHook(deps.db, event, deps)) enqueueSettledFleetReviews(deps.db, target.userId, target.goalId);
+      } catch (error) { logFleetError('review-hook', event.userId, error); }
       return;
     }
     if (event.type === 'copilot_run_updated' && event.status === 'awaiting_approval') {

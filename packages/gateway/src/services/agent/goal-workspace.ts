@@ -8,22 +8,17 @@ import {
 import { CollaborationError } from '../collaboration/types.js';
 import { FORGEBADGER_OPENCODE_PLUGIN_RELATIVE } from '../opencode-notification-settings.js';
 import { governedProject } from '../project-manager/access.js';
-import {
-  diffGoalSandbox, ensureGoalSandbox, goalSandboxBase, goalSandboxDir, isBinary, mergeGoalSandbox, unifiedDiff,
-  type GoalFileChange, type GoalMergeResult
-} from './goal-sandbox.js';
+import { goalSandboxBase, isBinary, unifiedDiff, type GoalFileChange, type GoalMergeResult } from './goal-sandbox.js';
 import type { GoalRow, GoalWorkspaceRecord } from './goal-store.js';
-import { scopeKind, workStore } from './work-store.js';
+import { workStore } from './work-store.js';
 import { AgentError } from './types.js';
 
 /**
- * Goal workspace: where every goal edit lands before the owner merges it.
- * Git-backed projects get a managed worktree on `forgebadger/goal-<goalId>`
- * (`forgebadger/fleet-<fleetId>` for a fleet scope)
- * so sandbox file tools, verify commands and dispatched CLI sessions all work
- * on one tree; non-git projects keep the copy sandbox. Legacy goals that
- * already own a copy sandbox stay on it. Shared/team projects are refused:
- * they must go through the delivery workflow.
+ * Fleet workspace: where every fleet edit lands before the owner merges it.
+ * A managed git worktree on `forgebadger/fleet-<fleetId>`, so sandbox file
+ * tools, verify commands and dispatched CLI sessions all work on one tree.
+ * Fleets require a git project; shared/team projects are refused: they must
+ * go through the delivery workflow.
  */
 
 export type GoalWorkspace = GoalWorkspaceRecord;
@@ -32,17 +27,14 @@ export type GoalWorkspace = GoalWorkspaceRecord;
 export const GOAL_MANAGED_PATHS: readonly string[] = [
   '.claude/settings.local.json', '.codex/hooks.json', '.codex/hooks/forgebadger-notify.mjs', FORGEBADGER_OPENCODE_PLUGIN_RELATIVE
 ];
-/** Integration branch namespace of a scope: goals and fleets share the worktree base but not the branch name. */
-function scopeBranchPrefix(db: Database, userId: string, scopeId: string): 'forgebadger/goal-' | 'forgebadger/fleet-' {
-  return scopeKind(db, userId, scopeId) === 'fleet' ? 'forgebadger/fleet-' : 'forgebadger/goal-';
-}
+const BRANCH_PREFIX = 'forgebadger/fleet-';
 const MAX_DIFF_RESPONSE_BYTES = 512 * 1024;
 const MAX_UNTRACKED_DIFF_BYTES = 512 * 1024;
 
 const worktreeBases = new WeakMap<Database, string>();
 const provisioning = new Map<string, Promise<GoalWorkspace>>();
 
-/** Sibling of the copy-sandbox root: `<state>/goal-worktrees` (0700, canonical). */
+/** `<state>/goal-worktrees` (0700, canonical), next to the sandbox state root. */
 export function goalWorktreeBase(db: Database): string {
   const existing = worktreeBases.get(db);
   if (existing) return existing;
@@ -60,18 +52,15 @@ export function assertGoalProjectWritable(db: Database, userId: string, projectI
     throw new AgentError('COPILOT_GOAL_SHARED_PROJECT', 'Goal workspaces are limited to personal projects; shared projects use the team delivery workflow');
 }
 
-/** The goal's recorded (or legacy copy) workspace, without creating one. */
-export function existingGoalWorkspace(db: Database, goal: GoalRow): GoalWorkspace | undefined {
-  if (goal.workspace_kind && goal.workspace_path) {
-    return {
-      kind: goal.workspace_kind, path: goal.workspace_path,
-      ...(goal.workspace_branch ? { branch: goal.workspace_branch } : {}),
-      ...(goal.workspace_base_commit ? { baseCommit: goal.workspace_base_commit } : {}),
-      ...(goal.workspace_target_branch ? { targetBranch: goal.workspace_target_branch } : {})
-    };
-  }
-  const legacy = goalSandboxDir(db, goal.id);
-  return fs.existsSync(legacy) ? { kind: 'copy', path: legacy } : undefined;
+/** The scope's recorded workspace, without creating one. */
+export function existingGoalWorkspace(_db: Database, goal: GoalRow): GoalWorkspace | undefined {
+  if (!goal.workspace_kind || !goal.workspace_path) return undefined;
+  return {
+    kind: goal.workspace_kind, path: goal.workspace_path,
+    ...(goal.workspace_branch ? { branch: goal.workspace_branch } : {}),
+    ...(goal.workspace_base_commit ? { baseCommit: goal.workspace_base_commit } : {}),
+    ...(goal.workspace_target_branch ? { targetBranch: goal.workspace_target_branch } : {})
+  };
 }
 
 function assertPresent(workspace: GoalWorkspace): GoalWorkspace {
@@ -87,13 +76,10 @@ function isGitRoot(projectRoot: string): boolean {
 async function provisionGoalWorkspace(db: Database, userId: string, goal: GoalRow, projectRoot: string): Promise<GoalWorkspace> {
   const store = workStore(db, userId, goal.id);
   const source = fs.realpathSync(projectRoot);
-  if (!isGitRoot(source)) {
-    const directory = ensureGoalSandbox(source, goalSandboxDir(db, goal.id));
-    return existingGoalWorkspace(db, store.setWorkspace(goal.id, { kind: 'copy', path: directory }))!;
-  }
+  if (!isGitRoot(source)) throw new AgentError('FLEET_GIT_REQUIRED', 'A fleet needs a git project: members work in git worktrees of it');
   const workspacesRoot = goalWorktreeBase(db);
   const target = path.join(workspacesRoot, goal.id);
-  const branchPrefix = scopeBranchPrefix(db, userId, goal.id);
+  const branchPrefix = BRANCH_PREFIX;
   const branch = `${branchPrefix}${goal.id}`;
   try {
     let record: GoalWorkspaceRecord;
@@ -118,10 +104,7 @@ async function provisionGoalWorkspace(db: Database, userId: string, goal: GoalRo
  */
 export async function ensureGoalWorkspace(db: Database, userId: string, goal: GoalRow, project: { id: string; path: string }): Promise<GoalWorkspace> {
   const existing = existingGoalWorkspace(db, goal);
-  if (existing) {
-    if (!goal.workspace_kind) workStore(db, userId, goal.id).setWorkspace(goal.id, existing);
-    return assertPresent(existing);
-  }
+  if (existing) return assertPresent(existing);
   assertGoalProjectWritable(db, userId, project.id, project.path);
   const key = `${userId}:${goal.id}`;
   const inflight = provisioning.get(key);
@@ -157,8 +140,7 @@ function untrackedDiff(workspace: GoalWorkspace, relative: string): string {
 }
 
 /** What an owner merge would apply, per file, capped at 512 KiB per response. */
-export async function diffGoalWorkspace(workspace: GoalWorkspace, projectRoot: string): Promise<{ files: GoalFileChange[]; truncated: boolean }> {
-  if (workspace.kind === 'copy') return diffGoalSandbox(workspace.path, projectRoot);
+export async function diffGoalWorkspace(workspace: GoalWorkspace): Promise<{ files: GoalFileChange[]; truncated: boolean }> {
   const { baseCommit } = worktreeParts(assertPresent(workspace));
   try {
     const changes = await listGoalWorktreeChanges({ path: workspace.path, baseCommit, excludePaths: GOAL_MANAGED_PATHS });
@@ -187,14 +169,12 @@ function commitMessage(goal: GoalRow): string {
 }
 
 /**
- * Owner merge. Copy sandboxes keep the three-way file merge; worktrees commit
- * pending edits on the goal branch and fast-forward the project branch (see
- * integrateGoalWorktree), then advance the recorded merge base.
+ * Owner merge: commit pending edits on the fleet branch and fast-forward the
+ * project branch (see integrateGoalWorktree), then advance the recorded merge base.
  */
 export async function mergeGoalWorkspace(db: Database, userId: string, goal: GoalRow, workspace: GoalWorkspace, project: { id: string; path: string }): Promise<GoalWorkspaceMergeResult> {
   assertGoalProjectWritable(db, userId, project.id, project.path);
   assertPresent(workspace);
-  if (workspace.kind === 'copy') return mergeGoalSandbox(workspace.path, project.path);
   const { branch, targetBranch } = worktreeParts(workspace);
   try {
     await commitGoalWorktree({ path: workspace.path, branch, message: commitMessage(goal), excludePaths: GOAL_MANAGED_PATHS });

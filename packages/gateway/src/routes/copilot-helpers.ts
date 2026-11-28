@@ -46,7 +46,7 @@ export function domainError(res: Response, error: unknown): void {
     res.status(400).json({ code: 1, message: error.message, details: { code: error.code } });
     return;
   }
-  if (error instanceof AgentError && ["COPILOT_RUN_BUSY","COPILOT_CONVERSATION_BUSY","COPILOT_REQUEST_CONFLICT","COPILOT_PLAN_PROJECT_CHANGED","COPILOT_PLAN_SUPERSEDED","COPILOT_GOAL_STATE","COPILOT_GOAL_SANDBOX_MISSING","COPILOT_GOAL_MERGE_CONFLICT","COPILOT_GOAL_WORKSPACE_FAILED","COPILOT_FLEET_CONVERSATION"].includes(error.code)) {
+  if (error instanceof AgentError && ["COPILOT_RUN_BUSY","COPILOT_CONVERSATION_BUSY","COPILOT_REQUEST_CONFLICT","COPILOT_PLAN_PROJECT_CHANGED","COPILOT_PLAN_SUPERSEDED","COPILOT_GOAL_STATE","COPILOT_GOAL_SANDBOX_MISSING","COPILOT_GOAL_MERGE_CONFLICT","COPILOT_GOAL_WORKSPACE_FAILED","COPILOT_FLEET_CONVERSATION","FLEET_GIT_REQUIRED"].includes(error.code)) {
     res.status(409).json({ code: 1, message: error.message, details: { code: error.code } });
     return;
   }
@@ -57,7 +57,7 @@ export function domainError(res: Response, error: unknown): void {
   if(error instanceof AgentError && error.code === "COPILOT_NOT_FOUND")return notFound(res);
   // Goal-series errors surface their own message; everything else keeps the
   // fixed generic text so arbitrary provider/SQL text never leaks.
-  if (error instanceof AgentError && error.code.startsWith("COPILOT_GOAL_")) {
+  if (error instanceof AgentError && (error.code.startsWith("COPILOT_GOAL_") || error.code === "FLEET_INPUT_INVALID")) {
     res.status(400).json({ code: 1, message: error.message, details: { code: error.code } });
     return;
   }

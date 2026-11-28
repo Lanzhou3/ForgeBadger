@@ -293,17 +293,6 @@ export class CompanionService {
           WHERE user_id=? AND project_id=? ORDER BY updated_at DESC LIMIT 20`).all(userId, projectId) as SessionProjectionRow[];
         return rows;
       });
-      const goals = device.capabilities.includes('goals.read') ? device.projectIds.flatMap(projectId => {
-        const rows = this.db.prepare(`SELECT id,project_id AS projectId,title,status,blocked_reason AS blockedReason,
-          pending_question AS pendingQuestion,updated_at AS updatedAt FROM copilot_goals
-          WHERE user_id=? AND project_id=? ORDER BY updated_at DESC LIMIT 20`).all(userId, projectId) as GoalProjectionRow[];
-        return rows.map(row => {
-          const counts = this.db.prepare(`SELECT COUNT(*) AS total,
-            COALESCE(SUM(CASE WHEN status='passes' THEN 1 ELSE 0 END),0) AS passes
-            FROM copilot_goal_tasks WHERE user_id=? AND goal_id=?`).get(userId, row.id) as { total: number; passes: number };
-          return { ...row, taskTotal: counts.total, taskPasses: counts.passes };
-        });
-      }) : [];
       const attentionRows = this.db.prepare(`SELECT id,type,category,session_id AS sessionId,payload,
         created_at AS createdAt FROM notifications WHERE user_id=? AND is_read=0
         ORDER BY created_at DESC LIMIT 500`).all(userId) as NotificationProjectionRow[];
@@ -344,7 +333,6 @@ export class CompanionService {
         device: this.deviceDto(device),
         projects,
         sessions,
-        goals,
         attention,
         approvals,
         commands,
@@ -493,15 +481,6 @@ interface SessionProjectionRow {
   aiTool: string;
   status: string;
   lastActive: number | null;
-  updatedAt: number;
-}
-interface GoalProjectionRow {
-  id: string;
-  projectId: string;
-  title: string;
-  status: string;
-  blockedReason: string | null;
-  pendingQuestion: string | null;
   updatedAt: number;
 }
 interface NotificationProjectionRow {

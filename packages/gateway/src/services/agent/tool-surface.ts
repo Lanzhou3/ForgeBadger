@@ -26,8 +26,8 @@ export const LOCAL_MACHINE_ROOT_TOOLS = new Set(['machine_search', 'read_machine
 export const MACHINE_ROOT_DEPENDENT_TOOLS = new Set(['machine_search', 'read_machine_file', 'machine_tree',
   'verify_retrieval_evidence', 'unregister_machine_root']);
 export const SESSION_RUNTIME_TOOLS = new Set(['takeover_session', 'get_session_writer', 'get_session_output', 'start_session', 'stop_session', 'dispatch_task_to_session', 'create_session', 'pm_execute_task_packet', 'terminal_run', 'terminal_open', 'terminal_close']);
-/** Goal self-management and sandbox tools are only visible to runs carrying a goal (or a coding sub-run). */
-export const GOAL_TOOLS = new Set(['goal_add_tasks', 'goal_update_task', 'goal_write_journal', 'goal_ask_user',
+/** Fleet board and workspace tools (goal_* names predate the merge into fleets): only runs carrying a fleet scope (or a coding sub-run) see them. */
+export const GOAL_TOOLS = new Set(['goal_add_tasks', 'goal_update_task', 'goal_write_journal',
   'goal_file_read', 'goal_file_write', 'goal_file_edit', 'goal_run_checks', 'goal_delegate', 'goal_dispatch_task', 'goal_integrate_task',
   'goal_review_task', 'goal_get_review']);
 /**
@@ -42,8 +42,6 @@ export const FLEET_TOOLS: ReadonlySet<string> = new Set<string>(['fleet_hold_tas
  * sub-runs, Plan Mode and scheduled automations do not see them.
  */
 export const FOLLOWUP_TOOLS: ReadonlySet<string> = new Set(['set_followup', 'cancel_followup']);
-/** Goal tools a fleet run does not see: a fleet holds one task (fleet_hold_task), never the whole scope. */
-export const FLEET_HIDDEN_GOAL_TOOLS: ReadonlySet<string> = new Set(['goal_ask_user']);
 /** Read-only project task catalog (research sub-runs). */
 export const PROJECT_READS = new Set(['get_project_git_status', 'read_project_diff', 'read_tool_result', 'get_project', 'list_project_files', 'read_project_file', 'search_project_files', 'machine_search', 'read_machine_file', 'machine_tree', 'list_machine_roots', 'verify_retrieval_evidence',
   'project_graph_search', 'project_graph_symbol_detail', 'project_graph_impact', 'project_graph_affected_paths',
@@ -52,7 +50,7 @@ export const PROJECT_READS = new Set(['get_project_git_status', 'read_project_di
  * Coding sub-run surface: the goal sandbox/self tools named by the delegate
  * contract, plus goal_delegate itself (a nested delegate attempt is refused
  * at admission with COPILOT_RESTRICTED_ORIGIN — the parent-chain depth rule).
- * goal_add_tasks / goal_ask_user / goal_dispatch_task / goal_review_task stay parent-only.
+ * goal_add_tasks / goal_dispatch_task / goal_review_task stay parent-only.
  */
 export const CODING_READS: ReadonlySet<string> = new Set([...PROJECT_READS,
   'goal_file_read', 'goal_file_write', 'goal_file_edit', 'goal_run_checks', 'goal_update_task', 'goal_write_journal', 'goal_delegate']);
@@ -107,7 +105,7 @@ export const MODE_TOOLS: ReadonlySet<string> = new Set(['enter_plan_mode', 'prop
 function modeToolAvailable(input: ToolSurfaceInput, name: string): boolean {
   if ((input.source ?? 'user') !== 'user' || input.channelScope || input.executionMode || input.goalId || input.fleet) return false;
   if (name === 'enter_plan_mode') return input.mode !== 'plan';
-  // target "execute" is for plan mode; target "goal" needs a selected project in execute mode.
+  // target "execute" is for plan mode; target "fleet" needs a selected project in execute mode.
   return input.mode === 'plan' || !!input.projectId;
 }
 const PLAN_BOARD_READS = new Set(['pm_get_plan', 'pm_get_handoff']);
@@ -144,7 +142,6 @@ function exclusionReasons(input: ToolSurfaceInput, context: ToolSurfaceContext, 
   if (BOARD_PLANNING_TOOLS.has(name) && !input.goalId && !(input.mode === 'plan' && name === 'pm_get_plan'))
     verdicts.push({ layer: 'goal-catalog', reason: 'GOAL_CATALOG' });
   if (FLEET_TOOLS.has(name) && !(input.goalId && input.fleet)) verdicts.push({ layer: 'goal-catalog', reason: 'FLEET_CATALOG' });
-  if (FLEET_HIDDEN_GOAL_TOOLS.has(name) && input.fleet) verdicts.push({ layer: 'goal-catalog', reason: 'FLEET_CATALOG' });
   if (FOLLOWUP_TOOLS.has(name) && (scheduled || input.channelScope || input.executionMode || input.goalId || input.fleet || input.mode === 'plan'))
     verdicts.push({ layer: 'context-catalog', reason: 'FOLLOWUP_CONTEXT' });
   if (context.hasMachineRoots === false && MACHINE_ROOT_DEPENDENT_TOOLS.has(name)) verdicts.push({ layer: 'context-catalog', reason: 'NO_MACHINE_ROOT' });

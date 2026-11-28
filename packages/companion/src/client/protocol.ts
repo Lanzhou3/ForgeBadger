@@ -3,6 +3,8 @@ import { z } from 'zod';
 const id = z.string().uuid();
 const key = z.string().regex(/^[A-Za-z0-9_-]+$/).max(128);
 const timestamp = z.number().int().nonnegative();
+// goals.* are legacy (goals merged into fleets): still parsed for devices paired
+// before the merge, but they grant nothing and the app never requests them.
 const capabilities = z.array(z.enum([
   'status.read', 'goals.read', 'goals.create', 'goals.answer',
   'goals.control', 'approvals.decide', 'runs.stop'
@@ -45,12 +47,6 @@ export const companionSnapshotSchema = z.object({
     id: z.string().max(128), projectId: z.string().max(128), name: z.string().max(200),
     aiTool: z.string().max(40), status: z.string().max(40),
     lastActive: timestamp.nullable(), updatedAt: timestamp
-  }).strict()).max(2000),
-  goals: z.array(z.object({
-    id: z.string().max(128), projectId: z.string().max(128), title: z.string().max(200),
-    status: z.string().max(40), blockedReason: z.string().max(200).nullable(),
-    pendingQuestion: z.string().max(4000).nullable(), updatedAt: timestamp,
-    taskTotal: z.number().int().nonnegative(), taskPasses: z.number().int().nonnegative()
   }).strict()).max(2000),
   attention: z.array(z.object({
     id: z.string().max(128), type: z.string().max(80), category: z.string().max(80),

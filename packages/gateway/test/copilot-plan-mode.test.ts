@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
@@ -11,7 +15,7 @@ import { ProjectManagerRepository } from "../src/db/repositories/project-manager
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { createCopilotRoutes } from "../src/routes/copilot.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
-import { CopilotGoalStore } from "../src/services/agent/goal-store.js";
+import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { CopilotRunLedger } from "../src/services/agent/run-ledger.js";
 import { parseRunInput } from "../src/services/agent/run-authorization.js";
 import { createAgentToolRegistry, executeAgentTool } from "../src/services/agent/tool-registry.js";
@@ -55,7 +59,7 @@ it("offers project reads and proposals in Plan Mode and excludes operate, sessio
   assert.ok(fleetPlan.visible.some(tool => tool.name === "pm_get_handoff"));
 });
 
-it("validates and returns a structured proposal without writing goals or tasks", async () => {
+it("validates and returns a structured proposal without writing board goals or tasks", async () => {
   const { db, userId, conversationId } = fixture();
   try {
     const tool = registry.tools.get("submit_plan")!;
@@ -104,9 +108,9 @@ it("enforces Plan Mode at execution, including hidden tools and mutating slash c
     assert.deepEqual(JSON.parse(receipts.find(message => message.toolCallId === "plan")!.content), parsedPlan);
     assert.deepEqual(ledger.log.listPendingActions(runId), []);
 
-    await orchestrator.runTurn({ userId, conversationId, mode: "plan", userText: "/goal Write documentation" });
+    await orchestrator.runTurn({ userId, conversationId, mode: "plan", userText: "/stop" });
     assert.match(ledger.log.listMessages(conversationId).at(-1)!.content, /Switch to Execute Mode/);
-    assert.deepEqual(db.prepare("SELECT count(*) AS total FROM copilot_goals").get(), { total: 0 });
+    assert.deepEqual(db.prepare("SELECT count(*) AS total FROM fleets").get(), { total: 0 });
     assert.equal(modelCalls, 2);
   } finally { db.close(); }
 });
@@ -124,7 +128,12 @@ it("binds the run request key to its mode", () => {
 it("confirms a stored plan once, keeps its project binding, and preserves the existing board goal", async () => {
   const { db, userId, ledger, conversationId } = fixture();
   const projects = new ProjectRepository(db, userId);
-  const projectId = projects.create({ name: "Original project", path: "/tmp/plan-original", aiTool: "" }).id;
+  const gitDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-plan-mode-git-")));
+  fs.writeFileSync(path.join(gitDir, "README.md"), "# Plan\n");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Owner", "-c", "user.email=owner@example.com", ...args],
+    { cwd: gitDir, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-q", "-m", "initial");
+  const projectId = projects.create({ name: "Original project", path: gitDir, aiTool: "" }).id;
   const otherProjectId = projects.create({ name: "Different project", path: "/tmp/plan-other", aiTool: "" }).id;
   const repo = new ProjectManagerRepository(db, userId);
   const originalGoal = repo.upsertGoal(projectId, { summary: "Existing milestone", status: "paused" });
@@ -177,8 +186,7 @@ it("confirms a stored plan once, keeps its project binding, and preserves the ex
     const activeId = ledger.admit({ userId, conversationId, userText: "Another request" }, 16);
     assert.equal((await confirm({ action: "execute", todoIndexes: [0] })).status, 409);
     assert.equal(repo.listWorkItems(projectId).length, 0);
-    assert.equal((await confirm({ action: "goal", todoIndexes: [0] })).status, 409);
-    assert.equal(db.prepare("SELECT count(*) AS total FROM copilot_goals").pluck().get(), 0);
+    // Handing the plan to the fleet admits no run, so an active run does not block it.
     await orchestrator.cancelRun({ userId, runId: activeId });
 
     const [first, retry] = await Promise.all([confirm(input), confirm(input)]);
@@ -203,8 +211,8 @@ it("confirms a stored plan once, keeps its project binding, and preserves the ex
     assert.equal(execution.mode, "execute");
     assert.equal(execution.projectId, projectId);
     assert.equal(execution.modelId, "selected-model");
-    assert.equal(execution.goalId, executionReceipt.goalId);
-    assert.equal(new CopilotGoalStore(db, userId).getGoal(executionReceipt.goalId)?.auto_continue, 0);
+    assert.equal(execution.goalId, undefined);
+    assert.equal(executionReceipt.goalId, undefined);
     assert.equal(db.prepare("SELECT max_steps FROM copilot_runs WHERE id=?").pluck().get(executionReceipt.runId), 20);
     assert.match(execution.userText, /Unselected work/);
     assert.doesNotMatch(execution.userText, /Write examples/);
@@ -212,24 +220,41 @@ it("confirms a stored plan once, keeps its project binding, and preserves the ex
     assert.equal((await execute({ ...executionInput, modelId: "changed-model" })).status, 409);
     await orchestrator.cancelRun({ userId, runId: executionReceipt.runId });
 
-    const startGoal = await draftPlan();
-    const autonomous = await startGoal({ action: "goal", todoIndexes: [0] });
-    assert.equal(autonomous.status, 200);
-    const goalReceipt = (await autonomous.json()).data.confirmation;
-    const store = new CopilotGoalStore(db, userId);
-    assert.equal(store.getGoal(goalReceipt.goalId)?.project_id, projectId);
-    const [task] = store.listTasks(goalReceipt.goalId);
-    assert.equal(store.listTasks(goalReceipt.goalId).length, 1);
+    const handToFleet = await draftPlan();
+    const fleetInput = { action: "fleet", todoIndexes: [0] };
+    const handed = await handToFleet(fleetInput);
+    assert.equal(handed.status, 200);
+    const fleetReceipt = (await handed.json()).data.confirmation;
+    assert.equal(fleetReceipt.runId, undefined);
+    const fleets = new FleetStore(db, userId);
+    const fleet = fleets.getFleetByProject(projectId)!;
+    assert.equal(fleetReceipt.fleetId, fleet.id);
+    const [task] = fleets.listTasks(fleet.id);
+    assert.equal(fleets.listTasks(fleet.id).length, 1);
     assert.equal(task?.description, "Write examples");
     assert.equal(task?.verify_command, "pnpm test");
     assert.equal(repo.getWorkItem(projectId, task!.work_item_id!)?.title, "Write examples");
-    assert.deepEqual((await (await startGoal({ action: "goal", todoIndexes: [0] })).json()).data.confirmation, goalReceipt);
-    assert.equal(store.listGoals(conversationId).length, 2);
+    assert.deepEqual((await (await handToFleet(fleetInput)).json()).data.confirmation, fleetReceipt);
+    assert.equal(fleets.listTasks(fleet.id).length, 1);
     assert.equal(repo.listWorkItems(projectId).length, 3);
     assert.deepEqual(repo.getGoal(projectId), originalGoal);
-    await orchestrator.cancelRun({ userId, runId: goalReceipt.runId });
+
+    // A project without git cannot host a fleet; the refusal leaves no board items behind.
+    const plainDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-plan-mode-plain-")));
+    const plainId = projects.create({ name: "Plain project", path: plainDir, aiTool: "" }).id;
+    assert.ok(ledger.log.setConversationProject(conversationId, plainId));
+    proposed = false;
+    const plainRun = await orchestrator.runTurn({ userId, conversationId, projectId: plainId, mode: "plan", userText: "Plan plain" });
+    const plainStep = ledger.steps(plainRun).find(step => step.tool_name === "submit_plan")!.id;
+    const refused = await fetch(`${base}/plans/${plainStep}/confirm`, { method: "POST", headers, body: JSON.stringify(fleetInput) });
+    assert.equal(refused.status >= 400, true);
+    assert.equal((await refused.json()).code !== 0, true);
+    assert.equal(repo.listWorkItems(plainId).length, 0);
+    assert.equal(fleets.getFleetByProject(plainId), undefined);
+    fs.rmSync(plainDir, { recursive: true, force: true });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     db.close();
+    fs.rmSync(gitDir, { recursive: true, force: true });
   }
 });

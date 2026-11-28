@@ -4,7 +4,6 @@ const zh = {
   paletteLabel: "斜杠命令",
   noMatch: "无匹配命令，Enter 将原样发送。",
   categories: {
-    goal: "目标",
     session: "对话",
     model: "模型",
     info: "信息",
@@ -13,11 +12,6 @@ const zh = {
   // fall back to the server-provided English description.
   descriptions: {
     help: "查看可用命令与用法",
-    goal: "创建长期目标：描述完成标准，自动拆分任务并逐步推进",
-    goals: "查看全部目标及进度",
-    diff: "查看当前目标的沙箱变更",
-    merge: "把当前目标的沙箱变更合并回项目",
-    answer: "答复目标中 agent 的提问并继续",
     model: "查看或切换当前模型",
     status: "查看当前对话与运行状态",
     stop: "停止当前运行的任务",
@@ -33,18 +27,12 @@ const en: typeof zh = {
   paletteLabel: "Slash commands",
   noMatch: "No matching commands; Enter sends the text as-is.",
   categories: {
-    goal: "Goal",
     session: "Conversation",
     model: "Model",
     info: "Info",
   },
   descriptions: {
     help: "Show available commands and usage",
-    goal: "Create a long-running goal: describe the completion criteria; tasks are split and advanced automatically",
-    goals: "List all goals and their progress",
-    diff: "Show the current goal's sandbox changes",
-    merge: "Merge the current goal's sandbox changes back into the project",
-    answer: "Answer the agent's pending question and continue the goal",
     model: "Show or switch the active model",
     status: "Show the current conversation and run status",
     stop: "Stop the currently running task",
@@ -60,18 +48,12 @@ const zhTW: typeof zh = {
   paletteLabel: "斜槓命令",
   noMatch: "無匹配命令，Enter 將原樣傳送。",
   categories: {
-    goal: "目標",
     session: "對話",
     model: "模型",
     info: "資訊",
   },
   descriptions: {
     help: "檢視可用命令與用法",
-    goal: "建立長期目標：描述完成標準，自動拆分任務並逐步推進",
-    goals: "檢視全部目標及進度",
-    diff: "檢視目前目標的沙箱變更",
-    merge: "把目前目標的沙箱變更合併回專案",
-    answer: "答覆目標中 agent 的提問並繼續",
     model: "檢視或切換目前模型",
     status: "檢視目前對話與執行狀態",
     stop: "停止目前執行的任務",

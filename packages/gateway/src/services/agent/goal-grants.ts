@@ -34,10 +34,9 @@ export function parseGoalGrants(value: string | null | undefined): GoalGrant[] {
   }
 }
 
-/** First grant of the scope (goal or fleet) that covers the tool, or null (approval required). Active scopes only. */
+/** First grant of the active fleet that covers the tool, or null (approval required). */
 export function goalGrantForTool(db: Database, userId: string, goalId: string, toolName: string): GoalGrant | null {
-  const row = (db.prepare("SELECT grants_json FROM copilot_goals WHERE user_id=? AND id=? AND status='active'").get(userId, goalId)
-    ?? db.prepare("SELECT grants_json FROM fleets WHERE user_id=? AND id=? AND status='active'").get(userId, goalId)) as { grants_json: string } | undefined;
+  const row = db.prepare("SELECT grants_json FROM fleets WHERE user_id=? AND id=? AND status='active'").get(userId, goalId) as { grants_json: string } | undefined;
   if (!row) return null;
   for (const grant of parseGoalGrants(row.grants_json))
     if ((GOAL_GRANT_TOOLS[grant] as readonly string[]).includes(toolName)) return grant;
