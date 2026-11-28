@@ -77,7 +77,18 @@ export interface AgentLlmProviderResolution {
   allowPrivateNetworks?: boolean;
 }
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+/**
+ * Model request deadlines. A streaming reply is cut only when the provider
+ * stops sending data, never because it is long:
+ * - firstByteMs: connect + provider queue + silent reasoning until the first body chunk
+ * - idleMs: the longest gap between two body chunks once the stream started
+ * - totalMs: a backstop against a stream that trickles forever
+ */
+export interface LlmDeadlines { firstByteMs: number; idleMs: number; totalMs: number }
+const DEFAULT_DEADLINES: LlmDeadlines = { firstByteMs: 180_000, idleMs: 120_000, totalMs: 15 * 60_000 };
+/** Anthropic requires max_tokens; providers that reject this ask get one retry at the legacy cap. */
+const ANTHROPIC_MAX_OUTPUT_TOKENS = 16_384;
+const LEGACY_ANTHROPIC_MAX_OUTPUT_TOKENS = 8_192;
 
 export type AgentFetch = typeof fetch;
 
@@ -85,7 +96,7 @@ export function createAgentLlmClient(input: {
   modelProviderRepository: ModelProviderRepository;
   fetchImpl?: AgentFetch;
   resolveHost?: (hostname: string, options: { all: true }) => Promise<Array<{ address: string; family: number }>>;
-  timeoutMs?: number;
+  deadlines?: Partial<LlmDeadlines>;
   /**
    * The user's Copilot preferences (model + thinking strength). When a
    * request carries no explicit modelId, the preferred model is the first
@@ -94,7 +105,7 @@ export function createAgentLlmClient(input: {
   preferences?: { get(): CopilotPreferences } | undefined;
 }) {
   const resolveHost = input.resolveHost ?? lookup;
-  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadlines: LlmDeadlines = { ...DEFAULT_DEADLINES, ...input.deadlines };
   /** Resolve a model profile to a concrete provider resolution. */
   function resolveProvider(modelId?: string): AgentLlmProviderResolution {
     const repo = input.modelProviderRepository;
@@ -168,7 +179,7 @@ export function createAgentLlmClient(input: {
     const controller = new AbortController();
     const startedAt = Date.now();
     let connectionProgress: ConnectionProgress | undefined;
-    const timeout = setTimeout(() => controller.abort(new DOMException('Model request deadline exceeded', 'TimeoutError')), timeoutMs);
+    const watchdog = startWatchdog(controller, deadlines);
     const outer = request.signal;
     if (outer?.aborted) controller.abort(outer.reason);
     const abort = () => controller.abort(outer?.reason);
@@ -184,19 +195,23 @@ export function createAgentLlmClient(input: {
           throw new AgentError("AGENT_HOST_BLOCKED", "Provider endpoint failed public-network validation");
         }
       }
-      const fetchImpl = input.fetchImpl ?? createAgentPublicFetch({ onProgress: progress => { connectionProgress = progress; }, resolveHost, allowPlaintextHttp: resolution.allowPlaintextHttp ?? false, allowPrivateNetworks: resolution.allowPrivateNetworks ?? false });
-      const invoke = (effort: ThinkingEffort | null) => resolution.apiFormat === "anthropic"
-        ? streamAnthropic(resolution, request, fetchImpl, controller.signal, effort)
+      const transport = input.fetchImpl ?? createAgentPublicFetch({ onProgress: progress => { connectionProgress = progress; }, resolveHost, allowPlaintextHttp: resolution.allowPlaintextHttp ?? false, allowPrivateNetworks: resolution.allowPrivateNetworks ?? false });
+      const fetchImpl: AgentFetch = async (url, init) => watchBody(await transport(url, init), watchdog.touch);
+      const anthropic = resolution.apiFormat === "anthropic";
+      const invoke = (effort: ThinkingEffort | null, outputCap: number) => anthropic
+        ? streamAnthropic(resolution, request, fetchImpl, controller.signal, effort, outputCap)
         : streamOpenAi(resolution, request, fetchImpl, controller.signal, effort);
+      const thinking = thinkingEffort !== null && thinkingEffort !== "off";
+      const raisedCap = anthropic && request.maxOutputTokens === undefined;
       let result: LlmResult;
-      try { result = await invoke(thinkingEffort); }
+      try { result = await invoke(thinkingEffort, ANTHROPIC_MAX_OUTPUT_TOKENS); }
       catch (error) {
-        // A rejected request may retry without thinking, using the SAME resolved
-        // provider/model/credentials and deadline as the metered logical call.
-        if (thinkingEffort === null || thinkingEffort === "off" || !(error instanceof AgentError)
+        // A rejected request may retry once in the legacy shape (no thinking, legacy
+        // output cap), using the SAME resolved provider/model/credentials and deadline.
+        if (!(thinking || raisedCap) || !(error instanceof AgentError)
           || error.code !== "AGENT_HTTP_ERROR" || !error.message.includes("HTTP 400")) throw error;
         controller.signal.throwIfAborted();
-        result = await invoke(null);
+        result = await invoke(null, LEGACY_ANTHROPIC_MAX_OUTPUT_TOKENS);
       }
       if (result.assistant) {
         result.assistant.providerReplay ??= { format: resolution.apiFormat === 'anthropic' ? 'anthropic' : 'openai' };
@@ -214,7 +229,7 @@ export function createAgentLlmClient(input: {
       if (error instanceof AgentError) throw error;
       throw new AgentError("AGENT_LLM_FAILED", redactAgentErrorMessage(error instanceof Error ? error.message : "LLM request failed"));
     } finally {
-      clearTimeout(timeout);
+      watchdog.stop();
       outer?.removeEventListener("abort", abort);
     }
   }
@@ -298,12 +313,12 @@ const THINKING_BUDGET_TOKENS: Record<Exclude<ThinkingEffort, "off">, number> = {
  * block plus a `max_tokens` large enough to cover the budget (thinking tokens
  * count against `max_tokens`).
  */
-function applyThinkingPreference(body: Record<string, unknown>, format: "openai" | "anthropic", effort: ThinkingEffort | null): void {
+function applyThinkingPreference(body: Record<string, unknown>, format: "openai" | "anthropic", effort: ThinkingEffort | null, outputCap = LEGACY_ANTHROPIC_MAX_OUTPUT_TOKENS): void {
   if (effort === null || effort === "off") return;
   if (format === "anthropic") {
     const budgetTokens = THINKING_BUDGET_TOKENS[effort];
     body.thinking = { type: "enabled", budget_tokens: budgetTokens };
-    body.max_tokens = budgetTokens + 8192;
+    body.max_tokens = budgetTokens + outputCap;
     return;
   }
   body.reasoning_effort = effort;
@@ -322,7 +337,8 @@ async function streamAnthropic(
   request: AgentLlmRequest,
   fetchImpl: AgentFetch,
   signal: AbortSignal,
-  thinkingEffort: ThinkingEffort | null
+  thinkingEffort: ThinkingEffort | null,
+  outputCap: number
 ): Promise<LlmResult> {
   const system = request.system ?? SYSTEM_PROMPT;
   const apiMessages: Array<{ role: "user" | "assistant"; content: Array<Record<string, unknown>> }> = [];
@@ -347,12 +363,12 @@ async function streamAnthropic(
   const body: Record<string, unknown> = {
     model: resolution.modelId,
     stream: true,
-    max_tokens: 8192,
+    max_tokens: outputCap,
     system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
     messages: apiMessages,
     tools: request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }))
   };
-  applyThinkingPreference(body, "anthropic", thinkingEffort);
+  applyThinkingPreference(body, "anthropic", thinkingEffort, outputCap);
   if(request.maxOutputTokens!==undefined)body.max_tokens=checkedOutputLimit(request.maxOutputTokens);
 
   const response = await withAbort(fetchModelWithRetry(fetchImpl, `${resolution.baseUrl}/v1/messages`, {
@@ -470,6 +486,32 @@ const SYSTEM_PROMPT = [
   "Never claim a write happened until",
   "the tool result confirms it."
 ].join("\n");
+
+/** Arm the request deadlines; `touch` marks one body chunk received. */
+function startWatchdog(controller: AbortController, deadlines: LlmDeadlines) {
+  const expire = (reason: string) => () => controller.abort(new DOMException(reason, "TimeoutError"));
+  const total = setTimeout(expire("Model request total deadline exceeded"), deadlines.totalMs);
+  let idle = setTimeout(expire("Model response did not start in time"), deadlines.firstByteMs);
+  let streaming = false;
+  return {
+    touch() {
+      if (streaming) { idle.refresh(); return; }
+      streaming = true;
+      clearTimeout(idle);
+      idle = setTimeout(expire("Model response stream stalled"), deadlines.idleMs);
+    },
+    stop() { clearTimeout(total); clearTimeout(idle); }
+  };
+}
+
+/** Pass the body through unchanged, reporting each chunk to the watchdog. */
+function watchBody(response: Response, touch: () => void): Response {
+  if (!response.body || [101, 204, 205, 304].includes(response.status)) return response;
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, sink) { touch(); sink.enqueue(chunk); }
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
 
 /** Final wire guard: provider envelopes and JSON escaping can exceed projection estimates. */
 function serializeProviderRequest(body: Record<string, unknown>, budget: number): string {

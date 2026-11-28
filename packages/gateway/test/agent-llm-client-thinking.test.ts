@@ -258,11 +258,11 @@ describe("copilot llm preferences", () => {
       preferences.set({ thinkingEffort: "low" });
       await client.stream({ messages: [{ role: "user", content: "think" }], tools: [], onEvent: () => {} });
       assert.deepEqual(calls[0]!.body.thinking, { type: "enabled", budget_tokens: 2048 });
-      assert.equal(calls[0]!.body.max_tokens, 10240);
+      assert.equal(calls[0]!.body.max_tokens, 2048 + 16384);
       preferences.set({ thinkingEffort: "high" });
       await client.stream({ messages: [{ role: "user", content: "think harder" }], tools: [], onEvent: () => {} });
       assert.deepEqual(calls[1]!.body.thinking, { type: "enabled", budget_tokens: 8192 });
-      assert.equal(calls[1]!.body.max_tokens, 16384);
+      assert.equal(calls[1]!.body.max_tokens, 8192 + 16384);
     } finally {
       db.close();
     }

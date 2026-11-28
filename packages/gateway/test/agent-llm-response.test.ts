@@ -6,12 +6,12 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { ModelProviderRepository, type ProviderApiFormat } from "../src/db/repositories/model-provider-repository.js";
 import { UserRepository } from "../src/db/repositories/user-repository.js";
-import { createAgentLlmClient, type AgentLlmStreamEvent } from "../src/services/agent/llm-client.js";
+import { createAgentLlmClient, type AgentLlmStreamEvent, type LlmDeadlines } from "../src/services/agent/llm-client.js";
 import { buildCompressedContext, MAX_CONTEXT_TOKENS } from "../src/services/agent/context.js";
 import { estimateJsonTokens } from "../src/services/agent/token-estimate.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 
-function setup(t: TestContext, format: ProviderApiFormat, response: Response, timeoutMs?: number) {
+function setup(t: TestContext, format: ProviderApiFormat, response: Response | (() => Response), deadlines?: Partial<LlmDeadlines>) {
   const db = new Database(":memory:");
   t.after(() => db.close());
   migrate(drizzle(db), { migrationsFolder: fileURLToPath(new URL("../src/db/migrations", import.meta.url)) });
@@ -24,8 +24,8 @@ function setup(t: TestContext, format: ProviderApiFormat, response: Response, ti
   const events: AgentLlmStreamEvent[] = [];
   const client = createAgentLlmClient({ modelProviderRepository: repo,
     resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    fetchImpl: async (_url, init) => { requests.push(init!); return response; }
+    ...(deadlines === undefined ? {} : { deadlines }),
+    fetchImpl: async (_url, init) => { requests.push(init!); return typeof response === "function" ? response() : response; }
   });
   const run = (signal?: AbortSignal) => client.stream({ messages: [{ role: "user", content: "hello" }], tools: [], ...(signal ? { signal } : {}), onEvent: e => events.push(e) });
   return { run, requests, events, client, db, user };
@@ -160,10 +160,67 @@ it("bounds the entire response before JSON parsing", async t => {
 it("enforces the deadline through a stalled SSE body and cleans up", async t => {
   let cancelled = false;
   const response = new Response(new ReadableStream({ cancel() { cancelled = true; } }), { headers: { "content-type": "text/event-stream" } });
-  const { run, events } = setup(t, "openai-compatible", response, 10);
+  const { run, events } = setup(t, "openai-compatible", response, { firstByteMs: 10, idleMs: 10, totalMs: 10 });
   await assert.rejects(run(), { code: "AGENT_LLM_TIMEOUT" });
   assert.equal(cancelled, true);
   assert.equal(events.length, 0);
+});
+
+/** An SSE body that sends `frames` one per `gapMs`, then optionally hangs open. */
+function paced(frames: string[], gapMs: number, hang = false) {
+  const encoder = new TextEncoder();
+  let timer: NodeJS.Timeout | undefined;
+  return new Response(new ReadableStream({
+    start(controller) {
+      let index = 0;
+      const next = () => {
+        if (index < frames.length) { controller.enqueue(encoder.encode(frames[index++]!)); timer = setTimeout(next, gapMs); }
+        else if (!hang) controller.close();
+      };
+      timer = setTimeout(next, gapMs);
+    },
+    cancel() { clearTimeout(timer); }
+  }), { headers: { "content-type": "text/event-stream" } });
+}
+
+it("keeps a long but steadily streaming reply alive past the idle deadline", async t => {
+  const pieces = Array.from({ length: 8 }, (_, i) => frame(choice({ content: `p${i} ` })));
+  const response = paced([...pieces, frame(choice({}, "stop")), "data: [DONE]\n\n"], 30);
+  const { run, events } = setup(t, "openai-compatible", response, { firstByteMs: 200, idleMs: 100, totalMs: 5_000 });
+  const result = await run();
+  assert.equal(result.message, "p0 p1 p2 p3 p4 p5 p6 p7 ");
+  assert.equal(events.at(-1)?.type, "done");
+});
+
+it("times out a stream that stalls after it started", async t => {
+  const response = paced([frame(choice({ content: "partial" }))], 10, true);
+  const { run } = setup(t, "openai-compatible", response, { firstByteMs: 1_000, idleMs: 50, totalMs: 5_000 });
+  const started = Date.now();
+  await assert.rejects(run(), { code: "AGENT_LLM_TIMEOUT" });
+  assert.ok(Date.now() - started < 900, "the idle deadline, not the first-byte deadline, ends a started stream");
+});
+
+it("times out a stream that trickles past the total deadline", async t => {
+  const response = paced(Array.from({ length: 50 }, () => frame(choice({ content: "x" }))), 20);
+  const { run } = setup(t, "openai-compatible", response, { firstByteMs: 1_000, idleMs: 1_000, totalMs: 150 });
+  await assert.rejects(run(), { code: "AGENT_LLM_TIMEOUT" });
+});
+
+it("asks Anthropic for the raised output cap and retries a 400 once at the legacy cap", async t => {
+  let calls = 0;
+  const { run, requests } = setup(t, "anthropic", () => ++calls === 1
+    ? new Response("{}", { status: 400 })
+    : Response.json({ content: [{ type: "text", text: "okay" }], stop_reason: "end_turn" }));
+  const result = await run();
+  assert.equal(result.message, "okay");
+  const bodies = requests.map(r => JSON.parse(r.body as string) as { max_tokens: number });
+  assert.deepEqual(bodies.map(b => b.max_tokens), [16_384, 8_192]);
+});
+
+it("does not retry a 400 when the caller set the Anthropic output limit", async t => {
+  const { client, requests } = setup(t, "anthropic", () => new Response("{}", { status: 400 }));
+  await assert.rejects(client.stream({ messages: [{ role: "user", content: "hello" }], tools: [], maxOutputTokens: 1_000, onEvent: () => {} }), { code: "AGENT_HTTP_ERROR" });
+  assert.equal(requests.length, 1);
 });
 
 it("does not expose provider error bodies", async t => {
