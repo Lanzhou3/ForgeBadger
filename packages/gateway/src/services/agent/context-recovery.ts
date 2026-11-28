@@ -6,7 +6,7 @@ import { estimateJsonTokens } from './token-estimate.js';
 
 export async function streamWithContextRecovery(input: {
   llm: AgentLlmClient; ledger: CopilotRunLedger; claim: Claim; step: RunStep;
-  modelId?: string; signal: AbortSignal; live: () => boolean; tools: AgentLlmToolSchema[];
+  modelId?: string; system?: string; signal: AbortSignal; live: () => boolean; tools: AgentLlmToolSchema[];
   buildContext: (recoveryBudget?: number) => Promise<CompressedContext>;
   onEvent: (event: AgentLlmStreamEvent) => void;
 }) {
@@ -16,7 +16,7 @@ export async function streamWithContextRecovery(input: {
     input.signal.throwIfAborted();
     if (!input.live()) throw new AgentError('COPILOT_LEASE_LOST','Execution ownership changed');
     return input.llm.stream({messages:context.messages, tools:input.tools, signal:input.signal,
-      ...(input.modelId ? {modelId:input.modelId} : {}), onEvent: event => {
+      ...(input.modelId ? {modelId:input.modelId} : {}), ...(input.system ? {system:input.system} : {}), onEvent: event => {
         if (event.type === 'tool_call' || (event.type === 'text_delta' && event.text)) acceptedOutput = true;
         input.onEvent(event);
       }});

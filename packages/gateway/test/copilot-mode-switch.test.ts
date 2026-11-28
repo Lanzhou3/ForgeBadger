@@ -102,7 +102,7 @@ it("switches the current run into Plan Mode durably after enter_plan_mode", asyn
     const seen: Array<{ tools: string[]; planPrompt: boolean }> = [];
     const orchestrator = orchestratorFor(db, (call, request) => {
       seen.push({ tools: request.tools.map(tool => tool.name),
-        planPrompt: request.messages.some(message => message.content?.includes("Active mode: PLAN MODE")) });
+        planPrompt: !!request.system?.includes("Role: planner (Plan Mode, read-only)") });
       if (call === 0) toolCall(request, "enter", "enter_plan_mode", { reason: "Large refactor" });
       if (call === 1) toolCall(request, "forged", "write_memory", {});
       if (call === 1) toolCall(request, "nested", "enter_plan_mode", { reason: "again" });

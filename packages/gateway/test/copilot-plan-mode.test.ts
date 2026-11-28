@@ -89,7 +89,7 @@ it("enforces Plan Mode at execution, including hidden tools and mutating slash c
       db, masterKey: "a".repeat(32), eventBus: new ForgeBadgerEventBus(), toolRegistry: registry,
       llm: {
         async stream(request) {
-          assert.ok(request.messages.some(message => message.content?.includes("Active mode: PLAN MODE")));
+          assert.ok(request.system?.includes("Role: planner (Plan Mode, read-only)"));
           assert.ok(request.tools.some(tool => tool.name === "submit_plan"));
           assert.ok(!request.tools.some(tool => tool.name === "write_memory"));
           if (modelCalls++ === 0) {

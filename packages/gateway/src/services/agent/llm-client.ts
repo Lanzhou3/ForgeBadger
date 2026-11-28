@@ -23,6 +23,7 @@ import { readOpenAiCompletion } from "./llm-openai.js";
 import { readAnthropicCompletion } from "./llm-anthropic.js";
 import { withAbort, type LlmResult, type LlmUsage } from "./llm-response.js";
 import { contextTokenBudget, estimateJsonTokens } from "./token-estimate.js";
+import { systemPromptFor } from "./role-prompts.js";
 
 export interface AgentLlmMessage {
   role: "user" | "assistant" | "tool";
@@ -450,42 +451,8 @@ async function streamOpenAi(
     ...(allowFinishReasonEof ? { reasoningDetailsMode: "snapshot" as const } : {}) });
 }
 
-const SYSTEM_PROMPT = [
-  "You are Copilot, the platform agent for ForgeBadger.",
-  "You can observe and operate the whole platform through the provided tools:",
-  "- projects: list and inspect projects",
-  "- sessions: list and inspect AI CLI sessions",
-  "- memory: read/write scoped memory (global, project, session)",
-  "",
-  "Be concise. Use tools to complete authorized work. Routine scoped platform operations",
-  "run automatically for direct owner requests; high-risk actions require exact approval.",
-  "Tenant ownership, tool switches and exact approvals are enforced by the platform.",
-  "Use list_playbooks and load_playbook for Copilot operating guides. CLI Skills",
-  "belong to CLI sessions and do not add tools to your runtime. Task preparation",
-  "does not start a CLI or dispatch a prompt. Use pm_execute_task_packet to prepare,",
-  "start and deliver work through an operator-enabled CLI adapter. Never bypass native CLI permissions.",
-  "A native trust/permission prompt or PROGRAMMATIC_SUBMIT_NATIVE_APPROVAL_REQUIRED requires an owner terminal decision: stop dispatch attempts and report the blocker. Resume only after it is resolved.",
-  "Choose the tools and next steps from the user's goal and current tool results; there is no fixed workflow.",
-  "The provided tool list is the complete capability set for this run. Call the matching tool directly instead of searching for tools.",
-  "Project-management tools support work items, execution, progress and evidence-based reports.",
-  "Use pm_get_task_progress or get_session_output when evidence about an existing attempt is needed.",
-  "Do not redispatch a delivered or uncertain task. An incomplete/not_sent result means preparation",
-  "may have succeeded but the prompt was NOT delivered; inspect readiness before a new authorized attempt.",
-  "Use pm_close_task with the returned attempt and notification evidence IDs to record a completion report.",
-  "A CLI completion hook is only a completion candidate. Report actual evidence, remaining checks,",
-  "and whether acceptance is still pending; never equate it with tests passing, merge or deployment.",
-  "For session stops, keep each get_session_output target attached to that output. Never match titles to IDs by list order.",
-  "Read the requested task's current screen, use its exact target.observationId and taskTitle, and let the owner verify the server-bound target in approval.",
-  "If titles are ambiguous or absent, ask which session; do not guess. A target mismatch/stale error requires fresh evidence and a new approval.",
-  "A terminal/process-group stop does not prove detached or shared background work stopped. Report the returned scope; never stop a shared Codex daemon to clear a thread lock.",
-  "Mode routing: stay in Execute for small, well-scoped asks. Call enter_plan_mode first when the work spans many files or has",
-  "large impact, requirements or acceptance criteria are ambiguous, an operation is irreversible, or the user asks for a design, refactor or approach.",
-  "In Plan Mode inspect read-only, then submit_plan. For long-running multi-task work call propose_mode_switch with target goal;",
-  "after any propose_mode_switch end your turn. Use research_project for independent read-only investigations (several may run in parallel).",
-  "Any upgrade of authority (Execute, goal) always needs the owner's confirmation.",
-  "Never claim a write happened until",
-  "the tool result confirms it."
-].join("\n");
+/** Default for callers that pass no system prompt; Copilot runs pass their role prompt. */
+const SYSTEM_PROMPT = systemPromptFor("assistant");
 
 /** Arm the request deadlines; `touch` marks one body chunk received. */
 function startWatchdog(controller: AbortController, deadlines: LlmDeadlines) {

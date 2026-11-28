@@ -118,7 +118,7 @@ it('runs at most four investigations together and returns durable reports and fa
     const transcript = request.messages.map(message => message.content).join('\n');
     assert.match(transcript, /Where is config loaded\?/);
     assert.match(transcript, /Inspect startup only/);
-    assert.match(transcript, /submit_research_report/);
+    assert.match(request.system ?? '', /submit_research_report/);
     if (transcript.includes('research_report_submitted')) return { message: 'Report submitted' };
     running++;
     peak = Math.max(peak, running);
