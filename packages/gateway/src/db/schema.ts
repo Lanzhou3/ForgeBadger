@@ -645,6 +645,10 @@ export const sessions = sqliteTable(
     /** Native CLI session id (claude/opencode/kimi/pi/codex) for resume on relaunch. */
     nativeSessionId: text("native_session_id"),
     workingDir: text("working_dir").notNull(),
+    workspaceKind: text("workspace_kind").notNull().default("project"),
+    workspaceBranch: text("workspace_branch"),
+    workspaceBaseCommit: text("workspace_base_commit"),
+    workspaceTargetBranch: text("workspace_target_branch"),
     credentialMode: text("credential_mode").notNull().default("host_environment"),
     lastPrompt: text("last_prompt"),
     apiKeyId: text("api_key_id").references(() => apiKeys.id),

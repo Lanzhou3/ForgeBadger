@@ -293,6 +293,10 @@ export interface Session {
   runtimeSessionName?: string | null;
   /** Native CLI session id; when present, relaunch resumes that conversation. */
   nativeSessionId?: string | null;
+  workspaceKind?: "project" | "worktree";
+  workspaceBranch?: string | null;
+  workspaceBaseCommit?: string | null;
+  workspaceTargetBranch?: string | null;
   status: string;
   name?: string;
   projectId?: string;
@@ -2661,6 +2665,197 @@ export async function discardProjectGitFile(
   }) as Promise<{ git: ProjectGitChanges }>;
 }
 
+export interface ProjectWorkspaceConfig {
+  version?: 1;
+  sharedPaths?: string[];
+  copyPaths?: string[];
+  setupCommand?: string;
+  settleCommand?: string;
+  previewUrl?: string;
+}
+
+export interface ProjectWorkspaceInspection {
+  isGitRepo: boolean;
+  isSharedProject: boolean;
+  worktreeSupported: boolean;
+  unsupportedReason?: string;
+  configPresent: boolean;
+  config: ProjectWorkspaceConfig | null;
+  configError?: string;
+}
+
+export async function getProjectWorkspaceConfig(id: string): Promise<ProjectWorkspaceInspection> {
+  const { workspace } = await fetchJson<{ workspace: ProjectWorkspaceInspection }>(
+    `/api/v1/projects/${encodeURIComponent(id)}/workspace-config`
+  );
+  return workspace;
+}
+
+export async function getSessionGitChanges(sessionId: string): Promise<ProjectGitChanges> {
+  const { git } = await fetchJson<{ git: ProjectGitChanges }>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/git/changes`
+  );
+  return git;
+}
+
+export async function getSessionGitFileDiff(
+  sessionId: string,
+  path: string,
+  options: { untracked?: boolean } = {}
+): Promise<ProjectGitFileDiff> {
+  const searchParams = new URLSearchParams({ path });
+  if (options.untracked) searchParams.set("untracked", "1");
+  const { file } = await fetchJson<{ file: ProjectGitFileDiff }>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/git/diff?${searchParams.toString()}`
+  );
+  return file;
+}
+
+export async function stageSessionGitFiles(
+  sessionId: string,
+  input: { paths?: string[]; all?: boolean }
+): Promise<{ git: ProjectGitChanges }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/git/stage`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  }) as Promise<{ git: ProjectGitChanges }>;
+}
+
+export async function unstageSessionGitFiles(
+  sessionId: string,
+  input: { paths?: string[]; all?: boolean }
+): Promise<{ git: ProjectGitChanges }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/git/unstage`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  }) as Promise<{ git: ProjectGitChanges }>;
+}
+
+export async function commitSessionGitChanges(
+  sessionId: string,
+  message: string
+): Promise<{ hash: string | null; branch: string | null; git: ProjectGitChanges }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/git/commit`, {
+    method: "POST",
+    body: JSON.stringify({ message }),
+  }) as Promise<{ hash: string | null; branch: string | null; git: ProjectGitChanges }>;
+}
+
+export async function discardSessionGitFile(
+  sessionId: string,
+  filePath: string,
+  options: { untracked?: boolean } = {}
+): Promise<{ git: ProjectGitChanges }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/git/discard`, {
+    method: "POST",
+    body: JSON.stringify({ path: filePath, untracked: Boolean(options.untracked) }),
+  }) as Promise<{ git: ProjectGitChanges }>;
+}
+
+export interface SessionWorktreeMergeResult {
+  commit: string;
+  previous: string;
+  changes: Array<{ status: "added" | "modified" | "deleted"; path: string }>;
+  branch: string;
+  targetBranch: string;
+  committedPending: boolean;
+}
+
+export async function mergeSessionWorktree(
+  sessionId: string,
+  options?: { commitMessage?: string }
+): Promise<{ sessionId: string; merge: SessionWorktreeMergeResult }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/worktree/merge`, {
+    method: "POST",
+    body: JSON.stringify(options?.commitMessage ? { commitMessage: options.commitMessage } : {}),
+  }) as Promise<{ sessionId: string; merge: SessionWorktreeMergeResult }>;
+}
+
+export async function cleanupSessionWorktree(
+  sessionId: string,
+  options?: { force?: boolean }
+): Promise<{ sessionId: string; removed: true; branch: string }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/worktree/cleanup`, {
+    method: "POST",
+    body: JSON.stringify(options?.force ? { force: true } : {}),
+  }) as Promise<{ sessionId: string; removed: true; branch: string }>;
+}
+
+export interface SessionWorktreePushResult {
+  branch: string;
+  remote: string;
+  commit: string;
+  compareUrl?: string;
+  committedPending: boolean;
+}
+
+export async function pushSessionWorktree(
+  sessionId: string,
+  options?: { remote?: string; commitPending?: boolean; commitMessage?: string }
+): Promise<{ sessionId: string; push: SessionWorktreePushResult }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/worktree/push`, {
+    method: "POST",
+    body: JSON.stringify(options ?? {}),
+  }) as Promise<{ sessionId: string; push: SessionWorktreePushResult }>;
+}
+
+export interface SessionCheckpoint {
+  seq: number;
+  ref: string;
+  commit: string;
+  tree: string;
+  label: string;
+  createdAt: number;
+}
+
+export async function listSessionCheckpoints(sessionId: string): Promise<SessionCheckpoint[]> {
+  const { checkpoints } = await fetchJson<{ checkpoints: SessionCheckpoint[] }>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints`
+  );
+  return checkpoints;
+}
+
+export async function createSessionCheckpoint(
+  sessionId: string,
+  options?: { label?: string }
+): Promise<{ sessionId: string; checkpoint: SessionCheckpoint; created: boolean }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints`, {
+    method: "POST",
+    body: JSON.stringify(options?.label ? { label: options.label } : {}),
+  }) as Promise<{ sessionId: string; checkpoint: SessionCheckpoint; created: boolean }>;
+}
+
+export async function restoreSessionCheckpoint(
+  sessionId: string,
+  seq: number
+): Promise<{ sessionId: string; restored: SessionCheckpoint; backupCheckpoint: SessionCheckpoint }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/checkpoints/${seq}/restore`, {
+    method: "POST",
+  }) as Promise<{ sessionId: string; restored: SessionCheckpoint; backupCheckpoint: SessionCheckpoint }>;
+}
+
+export interface DiffReviewComment {
+  id: string;
+  path: string;
+  line: number;
+  side: "new" | "old";
+  snippet?: string;
+  body: string;
+}
+
+export async function sendSessionReviewFeedback(
+  sessionId: string,
+  input: {
+    comments: Array<Omit<DiffReviewComment, "id">>;
+    summary?: string;
+  }
+): Promise<{ sessionId: string; delivered: true; commentCount: number; markdown: string }> {
+  return fetchJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/review-feedback`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  }) as Promise<{ sessionId: string; delivered: true; commentCount: number; markdown: string }>;
+}
+
 export async function updateProjectAiConfigFile(
   id: string,
   relativePath: string,
@@ -3114,8 +3309,13 @@ export async function createSession(data: {
   projectId: string;
   aiTool?: RuntimeAdapterId | "terminal";
   shell?: TerminalShell;
-}): Promise<{ session: Session }> {
-  return fetchJson("/api/v1/sessions", { method: "POST", body: JSON.stringify(data) }) as Promise<{ session: Session }>;
+  workspaceMode?: "project" | "worktree";
+  runSetup?: boolean;
+}): Promise<{ session: Session; worktreeSetup?: { linkedPaths: string[]; copiedPaths: string[]; previewUrl: string | null; warnings: string[] } }> {
+  return fetchJson("/api/v1/sessions", { method: "POST", body: JSON.stringify(data) }) as Promise<{
+    session: Session;
+    worktreeSetup?: { linkedPaths: string[]; copiedPaths: string[]; previewUrl: string | null; warnings: string[] };
+  }>;
 }
 
 export async function getSession(id: string): Promise<{ session: Session }> {
@@ -3885,4 +4085,66 @@ export async function updateRuntimeSettings(
     method: "PUT",
     body: JSON.stringify(patch)
   });
+}
+export interface SessionRaceContender {
+  sessionId: string;
+  sessionName: string;
+  aiTool: RuntimeAdapterId;
+  branch: string;
+  workingDir: string;
+  status: string;
+  promptDispatch: "none" | "queued" | "sent" | "manual" | "failed";
+  changedFilesCount: number;
+  changedFiles: string[];
+}
+
+export interface SessionRace {
+  raceId: string;
+  projectId: string;
+  projectName: string;
+  baseCommit: string;
+  prompt?: string;
+  status: "active" | "adopted";
+  winnerSessionId: string | null;
+  createdAt: number;
+  contenders: SessionRaceContender[];
+}
+
+export async function listSessionRaces(): Promise<SessionRace[]> {
+  const data = await fetchJson<{ races: SessionRace[] }>("/api/v1/sessions/races");
+  return data.races;
+}
+
+export async function startSessionRace(input: {
+  projectId: string;
+  aiTools: RuntimeAdapterId[];
+  prompt?: string;
+  runSetup?: boolean;
+}): Promise<SessionRace> {
+  const data = await fetchJson<{ race: SessionRace }>("/api/v1/sessions/race", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.race;
+}
+
+export async function getSessionRace(raceId: string): Promise<SessionRace> {
+  const data = await fetchJson<{ race: SessionRace }>(`/api/v1/sessions/races/${encodeURIComponent(raceId)}`);
+  return data.race;
+}
+
+export async function adoptSessionRaceWinner(
+  raceId: string,
+  input: { winnerSessionId: string; commitMessage?: string; cleanupLosers?: boolean },
+): Promise<{
+  race: SessionRace;
+  cleanedUpSessionIds: string[];
+}> {
+  return fetchJson<{ race: SessionRace; cleanedUpSessionIds: string[] }>(
+    `/api/v1/sessions/races/${encodeURIComponent(raceId)}/adopt`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }

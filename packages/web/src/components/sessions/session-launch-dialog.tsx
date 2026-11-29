@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronDown, FolderOpen, Terminal } from "lucide-react";
+import { ChevronDown, FolderOpen, GitBranch, Terminal } from "lucide-react";
 
 import { AdapterSelect, ADAPTER_DISCOVERY_QUERY_KEY } from "@/components/adapter-select";
 import { CliBrandChip } from "@/components/cli-brand-chip";
@@ -20,6 +20,7 @@ import { useLanguage } from "@/hooks/use-language";
 import {
   createSession,
   discoverAdapters,
+  getProjectWorkspaceConfig,
   listTerminalShells,
   type RuntimeAdapterId,
   type Session,
@@ -74,6 +75,8 @@ export function SessionLaunchDialog({
   const [mode, setMode] = useState<LaunchMode>("cli");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(projectId ?? projects?.[0]?.id ?? "");
   const [adapter, setAdapter] = useState<RuntimeAdapterId | "">(initialAdapter ?? "");
+  const [workspaceMode, setWorkspaceMode] = useState<"project" | "worktree">("project");
+  const [runSetup, setRunSetup] = useState(false);
   const [shell, setShell] = useState<TerminalShell>(() =>
     defaultTerminalShellForPlatform(isWindowsPlatform())
   );
@@ -94,6 +97,12 @@ export function SessionLaunchDialog({
     }
   }, [open, projectId, projects, selectedProjectId]);
   const discoveryQuery = useQuery({ queryKey: ADAPTER_DISCOVERY_QUERY_KEY, queryFn: discoverAdapters, enabled: open });
+  const workspaceQuery = useQuery({
+    queryKey: ["project-workspace-config", effectiveProjectId],
+    queryFn: () => getProjectWorkspaceConfig(effectiveProjectId),
+    enabled: open && Boolean(effectiveProjectId),
+    retry: false,
+  });
   // Probe which shells are actually installed so the default can fall back
   // (e.g. Windows without PowerShell 7 → Windows PowerShell 5.1) and missing
   // options can be greyed out. A failed probe just keeps the static default.
@@ -152,15 +161,31 @@ export function SessionLaunchDialog({
     if (next) setAdapter(next);
   }, [initialAdapter, orderedLaunchableAdapters, open]);
 
+  useEffect(() => {
+    if (!open) return;
+    setWorkspaceMode("project");
+    setRunSetup(false);
+  }, [open, effectiveProjectId]);
+
+  const worktreeSupported = Boolean(workspaceQuery.data?.worktreeSupported);
+  const workspaceConfig = workspaceQuery.data?.config ?? null;
+
   const createMutation = useMutation({
     mutationFn: () => {
       if (!effectiveProjectId) {
         return Promise.reject(new Error("No project selected"));
       }
+      const worktreeFields =
+        workspaceMode === "worktree" && worktreeSupported
+          ? {
+              workspaceMode: "worktree" as const,
+              ...(runSetup && workspaceConfig?.setupCommand ? { runSetup: true } : {}),
+            }
+          : {};
       return mode === "terminal"
-        ? createSession({ projectId: effectiveProjectId, aiTool: "terminal", shell })
+        ? createSession({ projectId: effectiveProjectId, aiTool: "terminal", shell, ...worktreeFields })
         : adapter
-          ? createSession({ projectId: effectiveProjectId, aiTool: adapter })
+          ? createSession({ projectId: effectiveProjectId, aiTool: adapter, ...worktreeFields })
           : Promise.reject(new Error("No CLI selected"));
     },
     onSuccess: ({ session }) => {
@@ -274,6 +299,70 @@ export function SessionLaunchDialog({
                 </div>
               </div>
             )}
+            <div className="space-y-2">
+              <Label>{t("sessions.workspaceModeLabel")}</Label>
+              <div
+                role="group"
+                aria-label={t("sessions.workspaceModeLabel")}
+                className="grid grid-cols-2 gap-1 rounded-lg border border-border/70 bg-muted/40 p-1"
+              >
+                <button
+                  type="button"
+                  aria-pressed={workspaceMode === "project"}
+                  className="rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-[background-color,color,box-shadow] hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() => setWorkspaceMode("project")}
+                >
+                  {t("sessions.workspaceModeProject")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={workspaceMode === "worktree"}
+                  disabled={!worktreeSupported}
+                  title={!worktreeSupported ? workspaceQuery.data?.unsupportedReason : undefined}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-[background-color,color,box-shadow] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() => {
+                    if (worktreeSupported) setWorkspaceMode("worktree");
+                  }}
+                >
+                  <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("sessions.workspaceModeWorktree")}</span>
+                </button>
+              </div>
+              {workspaceMode === "worktree" && worktreeSupported ? (
+                <div className="space-y-2 rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                  <p>{t("sessions.workspaceWorktreeHint")}</p>
+                  {workspaceQuery.data?.configPresent && workspaceQuery.data.configError ? (
+                    <p className="text-destructive">
+                      {t("sessions.workspaceConfigError").replace("{error}", workspaceQuery.data.configError)}
+                    </p>
+                  ) : workspaceConfig ? (
+                    <>
+                      <p>
+                        {t("sessions.workspaceConfigDetected")
+                          .replace("{shared}", String(workspaceConfig.sharedPaths?.length ?? 0))
+                          .replace("{copied}", String(workspaceConfig.copyPaths?.length ?? 0))}
+                      </p>
+                      {workspaceConfig.setupCommand ? (
+                        <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                          <input
+                            type="checkbox"
+                            className="size-3.5 rounded border-input accent-primary"
+                            checked={runSetup}
+                            onChange={(event) => setRunSetup(event.target.checked)}
+                          />
+                          <span>{t("sessions.workspaceRunSetup")}</span>
+                          <code className="truncate rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {workspaceConfig.setupCommand}
+                          </code>
+                        </label>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+              ) : !worktreeSupported && workspaceQuery.data?.unsupportedReason ? (
+                <p className="text-[11px] text-muted-foreground">{workspaceQuery.data.unsupportedReason}</p>
+              ) : null}
+            </div>
           </div>
         )}
         {error instanceof Error ? <p className="text-sm text-destructive">{error.message}</p> : null}

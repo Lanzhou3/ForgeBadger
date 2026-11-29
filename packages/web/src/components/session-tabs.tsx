@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ChevronRight, MoreHorizontal, Plus, X } from "lucide-react";
+import { ArrowLeftRight, ChevronRight, Columns2, MoreHorizontal, Plus, Unlink2, X } from "lucide-react";
 import {
   DndContext, PointerSensor, closestCenter, useSensor, useSensors,
   type DragEndEvent, type Modifier,
@@ -49,6 +49,19 @@ import {
   upsertSessionTab,
   type SessionTab,
 } from "@/lib/session-tabs";
+import {
+  dissolveSplitGroup,
+  findSplitGroupForSession,
+  isCrossProjectSplitGroup,
+  notifySessionSplitsChanged,
+  readSplitGroups,
+  removeSessionFromSplit,
+  SESSION_SPLITS_EVENT,
+  splitGroupProjects,
+  swapSplitGroupPanes,
+  type SplitGroup,
+  writeSplitGroups,
+} from "@/lib/session-splits";
 
 export { notifySessionTabsChanged };
 
@@ -76,16 +89,46 @@ function prefetchSessionData(queryClient: QueryClient, sessionId: string) {
 
 interface Props {
   activeSessionId: string;
+  /** Session IDs currently shown in secondary split panes inside the terminal page. */
+  splitSessionIds?: ReadonlySet<string>;
+  /** Currently viewed split group ID, if any. */
+  activeSplitGroupId?: string | null;
+  /** Focused pane session ID inside the active split group. */
+  focusedSessionId?: string;
+  /** Pin or unpin another session tab directly into the split workspace. */
+  onToggleSplitTab?: (sessionId: string) => void;
+  /** Focus a pane inside an already-active split group without remounting. */
+  onSelectSplitPane?: (groupId: string, sessionId: string) => void;
+  /** Swap panes in a 2-pane split group. */
+  onSwapSplitGroup?: (groupId: string) => void;
+  /** Dissolve a split group cleanly back into original project groups. */
+  onDissolveSplitGroup?: (groupId: string) => void;
+  /** Drag-to-split viewport telemetry callbacks. */
+  onTabDragMove?: (tabId: string, point: { x: number; y: number }) => void;
+  onTabDragEnd?: (tabId: string, point: { x: number; y: number } | null) => boolean;
   /** Action cluster rendered at the trailing edge of the tab strip. */
   trailing?: ReactNode;
 }
 
-export function SessionTabs({ activeSessionId, trailing }: Props) {
+export function SessionTabs({
+  activeSessionId,
+  splitSessionIds,
+  activeSplitGroupId,
+  focusedSessionId,
+  onToggleSplitTab,
+  onSelectSplitPane,
+  onSwapSplitGroup,
+  onDissolveSplitGroup,
+  onTabDragMove,
+  onTabDragEnd,
+  trailing,
+}: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const { t } = useLanguage();
   const workStates = useSessionWorkStates();
   const [tabs, setTabs] = useState<SessionTab[]>([]);
+  const [splitGroups, setSplitGroups] = useState<SplitGroup[]>([]);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(new Set());
   // Client-only clock so the relative-time suffix that tells same-named
   // sessions apart never renders during SSR.
@@ -98,6 +141,8 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
   const previousActiveId = useRef(activeSessionId);
   const suppressTabClick = useRef(false);
   const dragClickTimer = useRef(0);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const lastDragPointRef = useRef<{ x: number; y: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
   const sensors = useSensors(
@@ -106,6 +151,7 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
 
   const refreshTabs = useCallback(() => {
     setTabs(readSessionTabs());
+    setSplitGroups(readSplitGroups());
     setCollapsedGroups(readCollapsedSessionTabGroups());
   }, []);
 
@@ -113,9 +159,13 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
     refreshTabs();
     window.addEventListener("storage", refreshTabs);
     window.addEventListener("forgebadger-session-tabs-changed", refreshTabs);
+    window.addEventListener(SESSION_SPLITS_EVENT, refreshTabs);
     return () => {
       window.removeEventListener("storage", refreshTabs);
       window.removeEventListener("forgebadger-session-tabs-changed", refreshTabs);
+      window.removeEventListener(SESSION_SPLITS_EVENT, refreshTabs);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
   }, [refreshTabs]);
 
@@ -162,9 +212,16 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
 
   const reorderTab = useCallback(({ active, over }: DragEndEvent) => {
     resetDragClickGuard();
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+    const droppedPoint = lastDragPointRef.current;
+    lastDragPointRef.current = null;
+    if (onTabDragEnd?.(String(active.id), droppedPoint)) {
+      return;
+    }
     if (!over || active.id === over.id) return;
     moveTab(String(active.id), String(over.id));
-  }, [moveTab, resetDragClickGuard]);
+  }, [moveTab, onTabDragEnd, resetDragClickGuard]);
 
   // Keep the active tab visible when the strip overflows.
   useEffect(() => {
@@ -205,6 +262,9 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
   const closeTab = useCallback((sessionId: string) => {
     const nextTabs = removeSessionTab(sessionId);
     setTabs(nextTabs);
+    const nextSplits = removeSessionFromSplit(readSplitGroups(), sessionId);
+    setSplitGroups(writeSplitGroups(nextSplits));
+    notifySessionSplitsChanged();
     if (sessionId !== activeSessionId) {
       return;
     }
@@ -217,6 +277,24 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
     const nextActive = getLatestRunningTab(nextTabs);
     router.push(nextActive ? `/sessions/${nextActive.id}` : "/sessions");
   }, [activeSessionId, router]);
+
+  const handleDissolveSplit = useCallback((groupId: string) => {
+    if (onDissolveSplitGroup) {
+      onDissolveSplitGroup(groupId);
+      return;
+    }
+    setSplitGroups(writeSplitGroups(dissolveSplitGroup(readSplitGroups(), groupId)));
+    notifySessionSplitsChanged();
+  }, [onDissolveSplitGroup]);
+
+  const handleSwapSplit = useCallback((groupId: string) => {
+    if (onSwapSplitGroup) {
+      onSwapSplitGroup(groupId);
+      return;
+    }
+    setSplitGroups(writeSplitGroups(swapSplitGroupPanes(readSplitGroups(), groupId, 0, 1)));
+    notifySessionSplitsChanged();
+  }, [onSwapSplitGroup]);
 
   // When the CLI process exits on its own (e.g. the user runs /exit), the
   // gateway flips the session to "exited"; close its tab instead of leaving a
@@ -246,17 +324,47 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
   }, [closeTab, t]);
 
   const { visibleIds, hiddenTabs } = splitSessionTabsByVisibility(tabs, activeSessionId, undefined, collapsedGroups);
+  const tabById = new Map(tabs.map((tab) => [tab.id, tab]));
+  const crossProjectGroups = splitGroups.filter((group) => isCrossProjectSplitGroup(group, tabs));
+  const crossProjectMemberIds = new Set(
+    crossProjectGroups.flatMap((group) => group.sessionIds.filter(Boolean)),
+  );
+  const regularProjectGroups = groupSessionTabs(
+    tabs.filter((tab) => !crossProjectMemberIds.has(tab.id)),
+  );
+
+  const startDragTracking = (draggedId: string) => {
+    dragCleanupRef.current?.();
+    lastDragPointRef.current = null;
+    if (!onTabDragMove && !onTabDragEnd) return;
+    const onPointerMove = (ev: PointerEvent) => {
+      const point = { x: ev.clientX, y: ev.clientY };
+      lastDragPointRef.current = point;
+      onTabDragMove?.(draggedId, point);
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    dragCleanupRef.current = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+    };
+  };
 
   return (
     <DndContext
       sensors={sensors}
       collisionDetection={closestCenter}
       modifiers={TAB_DRAG_MODIFIERS}
-      onDragStart={() => {
+      onDragStart={({ active }) => {
         window.clearTimeout(dragClickTimer.current);
         suppressTabClick.current = true;
+        startDragTracking(String(active.id));
       }}
-      onDragCancel={resetDragClickGuard}
+      onDragCancel={() => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+        lastDragPointRef.current = null;
+        onTabDragEnd?.("", null);
+        resetDragClickGuard();
+      }}
       onDragEnd={reorderTab}
       accessibility={{ screenReaderInstructions: { draggable: t("sessions.tabDragInstructions") } }}
     >
@@ -274,8 +382,99 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
           }
           className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {groupSessionTabs(tabs).map((group, groupIndex) => {
-            const visibleGroupTabs = group.tabs.filter((tab) => visibleIds.has(tab.id));
+          {crossProjectGroups.map((group) => {
+            const memberTabs = group.sessionIds
+              .map((sid) => tabById.get(sid))
+              .filter((tab): tab is SessionTab => Boolean(tab));
+            if (memberTabs.length === 0) return null;
+            const projectsMeta = splitGroupProjects(group, tabs, t("sessions.unknownProject"));
+            const groupActive =
+              activeSplitGroupId === group.id ||
+              memberTabs.some((tab) => tab.id === activeSessionId);
+            const title = projectsMeta.map((p) => p.name).join(" + ") || t("sessions.splitGroupBadge");
+            const canSwap = memberTabs.length === 2;
+            return (
+              <div
+                key={group.id}
+                role="group"
+                aria-label={`${t("sessions.splitGroupBadge")} · ${title}`}
+                data-split-group-id={group.id}
+                data-cross-project-split="true"
+                className={cn(
+                  "flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 transition-colors",
+                  groupActive
+                    ? "border-brand/55 bg-brand/10"
+                    : "border-border/75 bg-card/65 hover:border-border",
+                )}
+              >
+                <span className="flex shrink-0 items-center gap-1 pr-0.5 text-[11px] font-medium text-foreground">
+                  <Columns2 className="size-3 text-brand" aria-hidden="true" />
+                  <span className="flex items-center -space-x-0.5">
+                    {projectsMeta.slice(0, 3).map((proj) => (
+                      <span
+                        key={proj.key}
+                        className="size-2 rounded-full ring-1 ring-background"
+                        style={{ backgroundColor: proj.color }}
+                      />
+                    ))}
+                  </span>
+                  <span className="max-w-36 truncate">{title}</span>
+                </span>
+                {memberTabs.map((tab) => {
+                  const isFocused = groupActive && (focusedSessionId ?? activeSessionId) === tab.id;
+                  const projName = tab.projectName ?? t("sessions.unknownProject");
+                  return (
+                    <SessionTabItem
+                      key={tab.id}
+                      tab={tab}
+                      projectColorDot={sessionTabGroupColor(projName)}
+                      workState={workStates.get(tab.id)?.state}
+                      active={isFocused}
+                      inSplit={groupActive && !isFocused}
+                      now={now}
+                      pinSplitLabel={t("sessions.unpinFromSplit")}
+                      closeLabel={t("sessions.closeTab")}
+                      reorderLabel={t("sessions.reorderTab").replace("{session}", tab.label)}
+                      onNavigate={
+                        group.id === activeSplitGroupId && onSelectSplitPane
+                          ? () => onSelectSplitPane(group.id, tab.id)
+                          : undefined
+                      }
+                      onClose={() => closeTab(tab.id)}
+                      onReorder={moveTab}
+                    />
+                  );
+                })}
+                {canSwap ? (
+                  <button
+                    type="button"
+                    title={t("sessions.splitSwap")}
+                    aria-label={t("sessions.splitSwap")}
+                    onClick={() => handleSwapSplit(group.id)}
+                    className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <ArrowLeftRight className="size-3" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  title={t("sessions.splitSeparate")}
+                  aria-label={`${t("sessions.splitSeparate")} ${title}`}
+                  onClick={() => handleDissolveSplit(group.id)}
+                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <Unlink2 className="size-3" />
+                </button>
+              </div>
+            );
+          })}
+          {crossProjectGroups.length > 0 && regularProjectGroups.length > 0 && (
+            <span aria-hidden="true" className="mx-1 h-5 border-l border-border/80" />
+          )}
+          {regularProjectGroups.map((group, groupIndex) => {
+            const visibleGroupTabs = group.tabs.filter(
+              (tab) => visibleIds.has(tab.id) || splitSessionIds?.has(tab.id),
+            );
             const collapsed = collapsedGroups.has(group.id);
             const groupColor = sessionTabGroupColor(group.projectName ?? "");
             const groupProjectId = group.tabs.find((tab) => tab.projectId)?.projectId;
@@ -283,6 +482,27 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
             const toggleLabel = t(collapsed ? "sessions.expandTabGroup" : "sessions.collapseTabGroup")
               .replace("{project}", projectName);
             const groupElementId = `session-tab-group-${encodeURIComponent(group.id)}`;
+
+            // Partition visible tabs inside this project group into same-project split capsules + standalone tabs.
+            const renderedUnits: Array<
+              | { kind: "split"; group: SplitGroup; tabs: SessionTab[] }
+              | { kind: "single"; tab: SessionTab }
+            > = [];
+            const seenSplitInGroup = new Set<string>();
+            for (const tab of visibleGroupTabs) {
+              const memberSplit = findSplitGroupForSession(splitGroups, tab.id);
+              if (memberSplit && !crossProjectGroups.some((cg) => cg.id === memberSplit.id)) {
+                if (seenSplitInGroup.has(memberSplit.id)) continue;
+                seenSplitInGroup.add(memberSplit.id);
+                const capsuleTabs = memberSplit.sessionIds
+                  .map((sid) => visibleGroupTabs.find((candidate) => candidate.id === sid) ?? tabById.get(sid))
+                  .filter((candidate): candidate is SessionTab => Boolean(candidate));
+                renderedUnits.push({ kind: "split", group: memberSplit, tabs: capsuleTabs });
+              } else {
+                renderedUnits.push({ kind: "single", tab });
+              }
+            }
+
             return (
               <div key={group.id} role="group" aria-label={projectName} className="flex shrink-0 items-center gap-1">
                 {groupIndex > 0 && (
@@ -311,17 +531,80 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
                 </button>
                 <SortableContext items={visibleGroupTabs.map(tab => tab.id)} strategy={horizontalListSortingStrategy}>
                   <div id={groupElementId} className="flex items-center gap-1">
-                    {visibleGroupTabs.map((tab) => {
+                    {renderedUnits.map((unit) => {
+                      if (unit.kind === "split") {
+                        const splitActive =
+                          activeSplitGroupId === unit.group.id ||
+                          unit.tabs.some((tab) => tab.id === activeSessionId);
+                        return (
+                          <div
+                            key={unit.group.id}
+                            data-split-group-id={unit.group.id}
+                            className={cn(
+                              "flex items-center gap-0.5 rounded-md border px-0.5 py-0.5",
+                              splitActive
+                                ? "border-brand/50 bg-brand/8"
+                                : "border-border/70 bg-muted/25",
+                            )}
+                          >
+                            {unit.tabs.map((tab) => {
+                              const isFocused = splitActive
+                                ? (focusedSessionId ?? activeSessionId) === tab.id
+                                : tab.id === activeSessionId;
+                              return (
+                                <SessionTabItem
+                                  key={tab.id}
+                                  tab={tab}
+                                  workState={workStates.get(tab.id)?.state}
+                                  active={isFocused}
+                                  inSplit={splitActive && !isFocused}
+                                  now={now}
+                                  pinSplitLabel={t("sessions.unpinFromSplit")}
+                                  closeLabel={t("sessions.closeTab")}
+                                  reorderLabel={t("sessions.reorderTab").replace("{session}", tab.label)}
+                                  onNavigate={
+                                    unit.group.id === activeSplitGroupId && onSelectSplitPane
+                                      ? () => onSelectSplitPane(unit.group.id, tab.id)
+                                      : undefined
+                                  }
+                                  onToggleSplit={
+                                    onToggleSplitTab && !isFocused ? () => onToggleSplitTab(tab.id) : undefined
+                                  }
+                                  onClose={() => closeTab(tab.id)}
+                                  onReorder={moveTab}
+                                />
+                              );
+                            })}
+                            <button
+                              type="button"
+                              title={t("sessions.splitSeparate")}
+                              aria-label={t("sessions.splitSeparate")}
+                              onClick={() => handleDissolveSplit(unit.group.id)}
+                              className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            >
+                              <Unlink2 className="size-3" />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      const tab = unit.tab;
                       const active = tab.id === activeSessionId || pathname === `/sessions/${tab.id}`;
+                      const inSplit = !active && Boolean(splitSessionIds?.has(tab.id));
                       return (
                         <SessionTabItem
                           key={tab.id}
                           tab={tab}
                           workState={workStates.get(tab.id)?.state}
                           active={active}
+                          inSplit={inSplit}
                           now={now}
+                          pinSplitLabel={t(inSplit ? "sessions.unpinFromSplit" : "sessions.pinToSplit")}
                           closeLabel={t("sessions.closeTab")}
                           reorderLabel={t("sessions.reorderTab").replace("{session}", tab.label)}
+                          onToggleSplit={
+                            onToggleSplitTab && !active ? () => onToggleSplitTab(tab.id) : undefined
+                          }
                           onClose={() => closeTab(tab.id)}
                           onReorder={moveTab}
                         />
@@ -380,20 +663,30 @@ export function SessionTabs({ activeSessionId, trailing }: Props) {
 
 function SessionTabItem({
   tab,
+  projectColorDot,
   workState,
   active,
+  inSplit = false,
   now,
+  pinSplitLabel,
   closeLabel,
   reorderLabel,
+  onNavigate,
+  onToggleSplit,
   onClose,
   onReorder,
 }: {
   tab: SessionTab;
+  projectColorDot?: string;
   workState?: SessionWorkState["state"];
   active: boolean;
+  inSplit?: boolean;
   now: number | null;
+  pinSplitLabel: string;
   closeLabel: string;
   reorderLabel: string;
+  onNavigate?: (() => void) | undefined;
+  onToggleSplit?: (() => void) | undefined;
   onClose: () => void;
   onReorder: (sourceId: string, targetId: string) => void;
 }) {
@@ -423,7 +716,9 @@ function SessionTabItem({
         isDragging && "z-10 opacity-80",
         active
           ? "group flex h-7 max-w-60 shrink-0 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-left text-xs text-foreground shadow-xs transition-colors duration-150 after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-[var(--tab-brand-color)]"
-          : "group flex h-7 max-w-60 shrink-0 items-center gap-2 rounded-md border border-transparent bg-transparent px-2.5 text-left text-xs text-muted-foreground transition-colors duration-150 hover:border-border/60 hover:bg-card/50 hover:text-foreground"
+          : inSplit
+            ? "group flex h-7 max-w-60 shrink-0 items-center gap-2 rounded-md border border-brand/45 bg-brand/8 px-2.5 text-left text-xs text-foreground transition-colors duration-150 hover:bg-brand/12"
+            : "group flex h-7 max-w-60 shrink-0 items-center gap-2 rounded-md border border-transparent bg-transparent px-2.5 text-left text-xs text-muted-foreground transition-colors duration-150 hover:border-border/60 hover:bg-card/50 hover:text-foreground"
       )}
       style={{
         "--tab-brand-color": brand.color,
@@ -451,6 +746,13 @@ function SessionTabItem({
         }}
       />
       <span className="flex shrink-0 items-center gap-1.5">
+        {projectColorDot ? (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: projectColorDot }}
+          />
+        ) : null}
         <SessionWorkDot tab={tab} state={workState} />
         {/* Official CLI logo; fall back to the text short label for unknown CLIs.
             mcode renders its full app-icon tile (blue tile + white card + thin
@@ -475,11 +777,37 @@ function SessionTabItem({
         draggable={false}
         aria-current={active ? "page" : undefined}
         className="min-w-0 flex-1 truncate"
+        onClick={(event) => {
+          if (onNavigate) {
+            event.preventDefault();
+            onNavigate();
+          }
+        }}
         onMouseEnter={() => prefetchSessionData(queryClient, tab.id)}
       >
         {text}
         {relativeSuffix ? <span className="text-muted-foreground">{relativeSuffix}</span> : null}
       </Link>
+      {onToggleSplit ? (
+        <button
+          type="button"
+          title={pinSplitLabel}
+          aria-label={`${pinSplitLabel} ${tab.label}`}
+          aria-pressed={inSplit}
+          className={cn(
+            "shrink-0 rounded p-0.5 transition-opacity duration-150 focus-visible:opacity-100",
+            inSplit
+              ? "text-brand opacity-100 hover:bg-brand/15"
+              : "text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleSplit();
+          }}
+        >
+          <Columns2 className="size-3" />
+        </button>
+      ) : null}
       <button
         type="button"
         aria-label={`${closeLabel} ${tab.label}`}

@@ -15,6 +15,7 @@ import { defaultNotificationDeduper, type NotificationDeduper } from "../service
 import { shouldNotifyCliHook } from '../services/cli-notification-policy.js';
 import { redactAgentText } from '../services/agent/redaction.js';
 import { observeCliHook } from '../services/notifications/observe-cli-hook.js';
+import { createSessionCheckpoint } from '../services/session-checkpoints.js';
 
 const cliHookEventSchema = z.object({
   hook_event_name: z.string().optional(),
@@ -138,11 +139,11 @@ export function handleSessionNotificationHook(
   }
 
   const row = dbClient
-    .select({ session: sessions, projectName: projects.name })
+    .select({ session: sessions, projectName: projects.name, projectPath: projects.path })
     .from(sessions)
     .leftJoin(projects, eq(sessions.projectId, projects.id))
     .where(eq(sessions.id, parsed.sessionId))
-    .get() as { session: Session; projectName: string | null } | undefined;
+    .get() as { session: Session; projectName: string | null; projectPath: string | null } | undefined;
   const session = row?.session;
 
   if (!session || !session.attachToken || session.attachToken !== sessionToken) {
@@ -252,6 +253,13 @@ export function handleSessionNotificationHook(
   deduper.record(dedupeKey, notificationType, "hook", Date.now());
   // Terminal-native echoes have no native identity; keep their coarse bucket.
   if (dedupeKey !== session.id) deduper.record(session.id, notificationType, 'hook', Date.now());
+
+  if (!isSubagent && notificationType === "task_completed" && session.workspaceKind === "worktree" && row?.projectPath) {
+    void createSessionCheckpoint(db, session.userId, session, { path: row.projectPath }, {
+      label: "Auto checkpoint (turn completed)",
+      deduplicate: true,
+    }).catch(() => undefined);
+  }
 
   return { status: 200, body: { code: 0, data: { accepted: true }, message: "" } };
 }

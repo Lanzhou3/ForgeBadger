@@ -2,12 +2,19 @@
 
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Square, ClipboardList, Copy, Download, ExternalLink, FileText, History, Maximize2, Minimize2,
-  PanelRightClose, PanelRightOpen,
+  ArrowLeftRight, Check, Columns2, Square, ClipboardList, Copy, Download, ExternalLink, FileText, History, Maximize2, Minimize2,
+  PanelRightClose, PanelRightOpen, Unlink2,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -28,6 +35,7 @@ import {
   GatewayApiError,
   getSession,
   listProjectManagerTaskPackets,
+  listSessions,
   startSession,
   stopSession,
   type ProjectManagerTaskPacket,
@@ -36,7 +44,27 @@ import {
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import { toast } from "@/lib/toast";
-import { getLatestRunningTab, removeSessionTab, sessionToTab, upsertSessionTab } from "@/lib/session-tabs";
+import { getLatestRunningTab, readSessionTabs, removeSessionTab, sessionToTab, upsertSessionTab, type SessionTab } from "@/lib/session-tabs";
+import {
+  createOrAddToSplit,
+  dissolveSplitGroup,
+  findSplitGroupForSession,
+  notifySessionSplitsChanged,
+  readSplitGroups,
+  removeSessionFromSplit,
+  removeSlotFromSplitGroup,
+  replaceSplitGroupSlot,
+  SESSION_SPLITS_EVENT,
+  setSplitGroupFocus,
+  setSplitGroupLayout,
+  setSplitGroupRatios,
+  swapSplitGroupPanes,
+  toggleSplitGroupZoom,
+  writeSplitGroups,
+  type SplitDropZone,
+  type SplitGroup,
+  type SplitLayout,
+} from "@/lib/session-splits";
 import { normalizeSessionStatus } from "@/lib/session-status";
 import { useLanguage } from "@/hooks/use-language";
 import {
@@ -45,6 +73,7 @@ import {
 } from "@/components/sessions/session-task-packet";
 import { GitChangesPanel } from "@/components/sessions/git-changes-panel";
 import { SessionInspectorPanel } from "@/components/sessions/session-inspector-panel";
+import { SessionSplitPane } from "@/components/sessions/SessionSplitPane";
 import { SessionSummaryPanel } from '@/components/sessions/SessionSummaryPanel';
 import { SessionQuotaPill, SessionQuotaStrip, supportsProviderQuota } from "@/components/sessions/provider-quota-panel";
 import { SessionNotificationBell } from "@/components/sessions/session-notification-bell";
@@ -79,6 +108,230 @@ export default function TerminalPage() {
   const [isDesktopInspector, setIsDesktopInspector] = useState(false);
   const [gitChangeCount, setGitChangeCount] = useState<number | null>(null);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+  const [openTabs, setOpenTabs] = useState<SessionTab[]>([]);
+  const [splitGroups, setSplitGroups] = useState<SplitGroup[]>([]);
+  const [dropZoneHover, setDropZoneHover] = useState<{ tabId: string; zone: SplitDropZone } | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const syncState = () => {
+      setOpenTabs(readSessionTabs());
+      setSplitGroups(readSplitGroups());
+    };
+    syncState();
+    window.addEventListener("storage", syncState);
+    window.addEventListener("forgebadger-session-tabs-changed", syncState);
+    window.addEventListener(SESSION_SPLITS_EVENT, syncState);
+    return () => {
+      window.removeEventListener("storage", syncState);
+      window.removeEventListener("forgebadger-session-tabs-changed", syncState);
+      window.removeEventListener(SESSION_SPLITS_EVENT, syncState);
+    };
+  }, []);
+
+  const updateSplits = (updater: (current: SplitGroup[]) => SplitGroup[]) => {
+    const next = writeSplitGroups(updater(readSplitGroups()));
+    setSplitGroups(next);
+    notifySessionSplitsChanged();
+  };
+
+  const activeSplitGroup = useMemo(
+    () => findSplitGroupForSession(splitGroups, id) ?? null,
+    [splitGroups, id],
+  );
+
+  const focusedSessionId = activeSplitGroup
+    ? activeSplitGroup.focusedSessionId || id
+    : id;
+
+  const zoomedSessionId = activeSplitGroup?.zoomedSessionId ?? null;
+
+  // Refit every xterm instance when split layout, ratios, or zoom state changes.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeSplitGroup?.id,
+    activeSplitGroup?.layout,
+    activeSplitGroup?.sessionIds.join(","),
+    activeSplitGroup?.ratios.join(","),
+    zoomedSessionId,
+  ]);
+
+  // Keyboard ergonomics inside active split group:
+  // Shift+Escape toggles pane zoom; Alt+[ / Alt+] cycles focus between panes.
+  useEffect(() => {
+    if (!activeSplitGroup) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.shiftKey && event.key === "Escape") {
+        event.preventDefault();
+        updateSplits((groups) =>
+          toggleSplitGroupZoom(groups, activeSplitGroup.id, focusedSessionId),
+        );
+        return;
+      }
+      if (event.altKey && (event.key === "[" || event.key === "]")) {
+        const candidates = activeSplitGroup.sessionIds.filter(Boolean);
+        if (candidates.length < 2) return;
+        event.preventDefault();
+        const curIdx = candidates.indexOf(focusedSessionId);
+        const delta = event.key === "]" ? 1 : -1;
+        const nextIdx = ((curIdx < 0 ? 0 : curIdx) + delta + candidates.length) % candidates.length;
+        updateSplits((groups) =>
+          setSplitGroupFocus(groups, activeSplitGroup.id, candidates[nextIdx]!),
+        );
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeSplitGroup, focusedSessionId]);
+
+  const splitSessionIds = useMemo(
+    () => new Set(activeSplitGroup?.sessionIds.filter(Boolean) ?? []),
+    [activeSplitGroup],
+  );
+
+  const allSessionsQuery = useQuery({
+    queryKey: ["sessions", "split-picker"],
+    queryFn: () => listSessions(),
+    enabled: Boolean(activeSplitGroup),
+    staleTime: 10_000,
+  });
+
+  const focusedSessionQuery = useQuery({
+    queryKey: ["session", focusedSessionId],
+    queryFn: () => getSession(focusedSessionId),
+    enabled: Boolean(focusedSessionId && focusedSessionId !== id),
+    retry: false,
+  });
+
+  const ensureSessionInTabs = (targetId: string) => {
+    if (!targetId) return;
+    const existing = openTabs.some((tab) => tab.id === targetId);
+    if (existing) return;
+    const match = allSessionsQuery.data?.sessions.find((item) => item.id === targetId);
+    if (match) {
+      upsertSessionTab(sessionToTab(match));
+      notifySessionTabsChanged();
+    }
+  };
+
+  const applySplitLayout = (nextLayout: "single" | SplitLayout) => {
+    if (nextLayout === "single") {
+      if (activeSplitGroup) {
+        updateSplits((groups) => dissolveSplitGroup(groups, activeSplitGroup.id));
+      }
+      return;
+    }
+
+    if (activeSplitGroup) {
+      updateSplits((groups) => {
+        let next = setSplitGroupLayout(groups, activeSplitGroup.id, nextLayout);
+        if (nextLayout === "grid") {
+          const updated = findSplitGroupForSession(next, id);
+          if (updated) {
+            const used = new Set(updated.sessionIds.filter(Boolean));
+            const candidates = [
+              ...openTabs.filter((tab) => tab.status === "running"),
+              ...openTabs.filter((tab) => tab.status !== "running"),
+            ];
+            updated.sessionIds.forEach((slotId, slotIdx) => {
+              if (slotId) return;
+              const pick = candidates.find((c) => !used.has(c.id));
+              if (pick) {
+                used.add(pick.id);
+                next = replaceSplitGroupSlot(next, updated.id, slotIdx, pick.id);
+              }
+            });
+          }
+        }
+        return next;
+      });
+      return;
+    }
+
+    // Create a brand-new SplitGroup anchored on current route `id`.
+    const candidates = [
+      ...openTabs.filter((tab) => tab.id !== id && tab.status === "running"),
+      ...openTabs.filter((tab) => tab.id !== id && tab.status !== "running"),
+    ];
+    let nextGroups = createOrAddToSplit(
+      readSplitGroups(),
+      id,
+      candidates[0]?.id ?? "",
+      { layout: nextLayout },
+    );
+    if (nextLayout === "grid") {
+      for (const extra of candidates.slice(1, 3)) {
+        nextGroups = createOrAddToSplit(nextGroups, id, extra.id);
+      }
+    }
+    const created = writeSplitGroups(nextGroups);
+    setSplitGroups(created);
+    notifySessionSplitsChanged();
+  };
+
+  const toggleSplitTab = (targetId: string) => {
+    if (targetId === id) return;
+    if (activeSplitGroup && activeSplitGroup.sessionIds.includes(targetId)) {
+      updateSplits((groups) => removeSessionFromSplit(groups, targetId));
+      return;
+    }
+    updateSplits((groups) => createOrAddToSplit(groups, id, targetId));
+  };
+
+  const detectDropZone = (point: { x: number; y: number }): SplitDropZone | null => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    if (
+      point.x < rect.left ||
+      point.x > rect.right ||
+      point.y < rect.top ||
+      point.y > rect.bottom
+    ) {
+      return null;
+    }
+    const relX = (point.x - rect.left) / rect.width;
+    const relY = (point.y - rect.top) / rect.height;
+    if (relY > 0.72) return "bottom";
+    if (relX < 0.35) return "left";
+    if (relX > 0.65) return "right";
+    return "right";
+  };
+
+  const startResizeDrag = (axis: "horizontal" | "vertical" | "grid-col" | "grid-row") => {
+    if (!activeSplitGroup || !viewportRef.current) return;
+    const groupId = activeSplitGroup.id;
+    const onPointerMove = (ev: PointerEvent) => {
+      const rect = viewportRef.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const pctX = Math.min(80, Math.max(20, Math.round(((ev.clientX - rect.left) / rect.width) * 100)));
+      const pctY = Math.min(80, Math.max(20, Math.round(((ev.clientY - rect.top) / rect.height) * 100)));
+      const current = findSplitGroupForSession(readSplitGroups(), id);
+      if (!current || current.id !== groupId) return;
+      if (axis === "horizontal") {
+        updateSplits((groups) => setSplitGroupRatios(groups, groupId, [pctX]));
+      } else if (axis === "vertical") {
+        updateSplits((groups) => setSplitGroupRatios(groups, groupId, [pctY]));
+      } else if (axis === "grid-col") {
+        updateSplits((groups) =>
+          setSplitGroupRatios(groups, groupId, [pctX, current.ratios[1] ?? 50]),
+        );
+      } else {
+        updateSplits((groups) =>
+          setSplitGroupRatios(groups, groupId, [current.ratios[0] ?? 50, pctY]),
+        );
+      }
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", stop);
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", stop, { once: true });
+  };
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") {
@@ -372,6 +625,31 @@ export default function TerminalPage() {
     return () => document.body.removeAttribute("data-session-focus-mode");
   }, [focusModeActive, view]);
 
+  const inspectorSession =
+    focusedSessionId !== id && focusedSessionQuery.data?.session
+      ? focusedSessionQuery.data.session
+      : session;
+
+  const inspectorTaskPacketQuery = useQuery({
+    queryKey: [
+      "project-manager",
+      inspectorSession?.projectId,
+      "task-packets",
+      { limit: 50, sessionId: inspectorSession?.id ?? id },
+    ],
+    queryFn: () => listProjectManagerTaskPackets(inspectorSession?.projectId ?? "", { limit: 50 }),
+    enabled: Boolean(inspectorSession?.projectId && inspectorSession.id !== id),
+    retry: false,
+  });
+  const activeInspectorTaskPacket =
+    inspectorSession?.id === id
+      ? sessionTaskPacket
+      : findSessionTaskPacket(inspectorTaskPacketQuery.data?.taskPackets ?? [], inspectorSession?.id ?? id);
+
+  useEffect(() => {
+    setGitChangeCount(null);
+  }, [inspectorSession?.id, inspectorSession?.projectId]);
+
   const stopConfirmTitle = `${t("common.stop")} · ${session?.name ?? id}`;
 
   const inspectorContent = (
@@ -385,11 +663,22 @@ export default function TerminalPage() {
           // Persisting the pane preference is optional.
         }
       }}
-      quotaStrip={supportsProviderQuota(session?.aiTool) ? <SessionQuotaStrip aiTool={session?.aiTool} /> : undefined}
+      quotaStrip={
+        supportsProviderQuota(inspectorSession?.aiTool) ? (
+          <SessionQuotaStrip aiTool={inspectorSession?.aiTool} />
+        ) : undefined
+      }
       gitContent={
-        session?.projectId ? (
+        inspectorSession?.projectId ? (
           <GitChangesPanel
-            projectId={session.projectId}
+            key={inspectorSession.id}
+            projectId={inspectorSession.projectId}
+            sessionId={inspectorSession.id}
+            sessionAiTool={inspectorSession.aiTool}
+            workspaceKind={inspectorSession.workspaceKind}
+            workspaceBranch={inspectorSession.workspaceBranch}
+            workspaceTargetBranch={inspectorSession.workspaceTargetBranch}
+            sessionStopped={normalizeSessionStatus(inspectorSession.status) !== "running"}
             embedded
             onChangedCount={setGitChangeCount}
           />
@@ -400,14 +689,18 @@ export default function TerminalPage() {
       gitCount={gitChangeCount}
       taskContent={
         <SessionTaskPacketPanel
-          error={taskPacketError}
-          isFetching={isTaskPacketFetching}
+          error={inspectorSession?.id === id ? taskPacketError : inspectorTaskPacketQuery.error}
+          isFetching={inspectorSession?.id === id ? isTaskPacketFetching : inspectorTaskPacketQuery.isFetching}
           embedded
-          session={session}
-          taskPacket={sessionTaskPacket}
+          session={inspectorSession}
+          taskPacket={activeInspectorTaskPacket}
         />
       }
-      taskAvailable={Boolean(sessionTaskPacket) || isTaskPacketFetching || Boolean(taskPacketError)}
+      taskAvailable={
+        Boolean(activeInspectorTaskPacket) ||
+        (inspectorSession?.id === id ? isTaskPacketFetching : inspectorTaskPacketQuery.isFetching) ||
+        Boolean(inspectorSession?.id === id ? taskPacketError : inspectorTaskPacketQuery.error)
+      }
     />
   );
 
@@ -419,15 +712,131 @@ export default function TerminalPage() {
       {/* Single chrome row: session tabs on the left, session actions on the right */}
       <SessionTabs
         activeSessionId={id}
+        splitSessionIds={splitSessionIds}
+        activeSplitGroupId={activeSplitGroup?.id ?? null}
+        focusedSessionId={focusedSessionId}
+        onToggleSplitTab={toggleSplitTab}
+        onSelectSplitPane={(groupId, targetSessionId) => {
+          updateSplits((groups) => setSplitGroupFocus(groups, groupId, targetSessionId));
+        }}
+        onSwapSplitGroup={(groupId) => {
+          updateSplits((groups) => swapSplitGroupPanes(groups, groupId, 0, 1));
+        }}
+        onDissolveSplitGroup={(groupId) => {
+          updateSplits((groups) => dissolveSplitGroup(groups, groupId));
+        }}
+        onTabDragMove={(draggedTabId, point) => {
+          if (!draggedTabId || draggedTabId === focusedSessionId) {
+            setDropZoneHover(null);
+            return;
+          }
+          const zone = detectDropZone(point);
+          setDropZoneHover(zone ? { tabId: draggedTabId, zone } : null);
+        }}
+        onTabDragEnd={(draggedTabId, point) => {
+          setDropZoneHover(null);
+          if (!draggedTabId || !point || draggedTabId === focusedSessionId) {
+            return false;
+          }
+          const zone = detectDropZone(point);
+          if (!zone) return false;
+          updateSplits((groups) =>
+            createOrAddToSplit(groups, focusedSessionId, draggedTabId, { position: zone }),
+          );
+          return true;
+        }}
         trailing={
           <>
             <SessionStatusBadge status={session?.status} />
+            {session?.workspaceKind === "worktree" && session.workspaceBranch && (
+              <span
+                className="hidden items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary sm:inline-flex"
+                title={session.workspaceBranch}
+              >
+                {t("sessions.worktreeBadge")}
+              </span>
+            )}
             <SessionNotificationBell />
             {view === "terminal" && (
               <>
                 {(!inspectorOpen || !isDesktopInspector || focusMode) && supportsProviderQuota(session?.aiTool) && (
                   <SessionQuotaPill aiTool={session?.aiTool} />
                 )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant={activeSplitGroup ? "secondary" : "ghost"}
+                      size="icon"
+                      className="relative size-8 text-muted-foreground hover:text-foreground"
+                      title={t("sessions.splitView")}
+                      aria-label={t("sessions.splitView")}
+                    >
+                      <Columns2 className="size-4" aria-hidden="true" />
+                      {activeSplitGroup && (
+                        <span className="forgebadger-tabular-nums absolute -top-0.5 -right-0.5 flex size-3.5 items-center justify-center rounded-full bg-brand text-[9px] font-bold text-primary-foreground">
+                          {activeSplitGroup.sessionIds.length}
+                        </span>
+                      )}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => applySplitLayout("single")}>
+                      <span className="flex w-full items-center justify-between gap-4">
+                        <span>{t("sessions.splitSingle")}</span>
+                        {!activeSplitGroup ? <Check className="size-3.5 text-brand" /> : null}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => applySplitLayout("horizontal")}>
+                      <span className="flex w-full items-center justify-between gap-4">
+                        <span>{t("sessions.splitLayout2x1")}</span>
+                        {activeSplitGroup?.layout === "horizontal" ? (
+                          <Check className="size-3.5 text-brand" />
+                        ) : null}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => applySplitLayout("vertical")}>
+                      <span className="flex w-full items-center justify-between gap-4">
+                        <span>{t("sessions.splitLayout1x2")}</span>
+                        {activeSplitGroup?.layout === "vertical" ? (
+                          <Check className="size-3.5 text-brand" />
+                        ) : null}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => applySplitLayout("grid")}>
+                      <span className="flex w-full items-center justify-between gap-4">
+                        <span>{t("sessions.splitLayout2x2")}</span>
+                        {activeSplitGroup?.layout === "grid" ? (
+                          <Check className="size-3.5 text-brand" />
+                        ) : null}
+                      </span>
+                    </DropdownMenuItem>
+                    {activeSplitGroup ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        {activeSplitGroup.sessionIds.length === 2 ? (
+                          <DropdownMenuItem
+                            onClick={() =>
+                              updateSplits((groups) =>
+                                swapSplitGroupPanes(groups, activeSplitGroup.id, 0, 1),
+                              )
+                            }
+                          >
+                            <ArrowLeftRight className="mr-2 size-3.5" />
+                            {t("sessions.splitSwap")}
+                          </DropdownMenuItem>
+                        ) : null}
+                        <DropdownMenuItem
+                          onClick={() =>
+                            updateSplits((groups) => dissolveSplitGroup(groups, activeSplitGroup.id))
+                          }
+                        >
+                          <Unlink2 className="mr-2 size-3.5" />
+                          {t("sessions.splitSeparate")}
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -508,16 +917,295 @@ export default function TerminalPage() {
       )}
       {view === "terminal" ? (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="min-w-0 flex-1 overflow-hidden">
-            <TerminalView
-              sessionId={id}
-              authToken={authToken}
-              attachToken={attachToken}
-              aiTool={session?.aiTool}
-              historyOpen={outputHistoryOpen}
-              onHistoryClose={() => setOutputHistoryOpen(false)}
-              credentialsPending={!hasAttachToken}
-            />
+          <div
+            ref={viewportRef}
+            className={cn(
+              "relative min-h-0 min-w-0 flex-1 overflow-hidden",
+              !activeSplitGroup || zoomedSessionId
+                ? "flex flex-col"
+                : activeSplitGroup.layout === "horizontal"
+                  ? "flex flex-row gap-0 p-2"
+                  : activeSplitGroup.layout === "vertical"
+                    ? "flex flex-col gap-0 p-2"
+                    : "grid gap-2 p-2",
+            )}
+            style={
+              activeSplitGroup && !zoomedSessionId && activeSplitGroup.layout === "grid"
+                ? {
+                    gridTemplateColumns: `minmax(0, ${activeSplitGroup.ratios[0] ?? 50}fr) minmax(0, ${100 - (activeSplitGroup.ratios[0] ?? 50)}fr)`,
+                    gridTemplateRows: `minmax(0, ${activeSplitGroup.ratios[1] ?? 50}fr) minmax(0, ${100 - (activeSplitGroup.ratios[1] ?? 50)}fr)`,
+                  }
+                : undefined
+            }
+          >
+            {(() => {
+              const primarySlotIdx = activeSplitGroup ? activeSplitGroup.sessionIds.indexOf(id) : 0;
+              const isPrimaryZoomed = Boolean(zoomedSessionId === id);
+              const isPrimaryHiddenByZoom = Boolean(zoomedSessionId && zoomedSessionId !== id);
+              const splitRatio0 = activeSplitGroup?.ratios[0] ?? 50;
+              const isHorizontal = activeSplitGroup?.layout === "horizontal";
+              const isVertical = activeSplitGroup?.layout === "vertical";
+              const isGrid = activeSplitGroup?.layout === "grid";
+
+              const primaryTerminalNode = (
+                <div className="h-full w-full min-h-0 min-w-0 overflow-hidden">
+                  <TerminalView
+                    sessionId={id}
+                    authToken={authToken}
+                    attachToken={attachToken}
+                    aiTool={session?.aiTool}
+                    historyOpen={outputHistoryOpen}
+                    onHistoryClose={() => setOutputHistoryOpen(false)}
+                    credentialsPending={!hasAttachToken}
+                  />
+                </div>
+              );
+
+              return (
+                <>
+                  {/* Slot 0 in React tree stays anchored on route session `id` so WebSocket never reconnects across split/swap/zoom */}
+                  <div
+                    className={cn(
+                      "min-h-0 min-w-0 flex flex-col overflow-hidden",
+                      isPrimaryHiddenByZoom && "hidden",
+                      (!activeSplitGroup || isPrimaryZoomed) && "flex-1",
+                    )}
+                    style={
+                      !activeSplitGroup || zoomedSessionId
+                        ? undefined
+                        : isHorizontal
+                          ? {
+                              order: primarySlotIdx * 2 + 1,
+                              flex: "0 0 auto",
+                              width: `calc(${primarySlotIdx === 0 ? splitRatio0 : 100 - splitRatio0}% - 4px)`,
+                            }
+                          : isVertical
+                            ? {
+                                order: primarySlotIdx * 2 + 1,
+                                flex: "0 0 auto",
+                                height: `calc(${primarySlotIdx === 0 ? splitRatio0 : 100 - splitRatio0}% - 4px)`,
+                              }
+                            : isGrid
+                              ? {
+                                  gridColumn: (Math.max(0, primarySlotIdx) % 2) + 1,
+                                  gridRow: Math.floor(Math.max(0, primarySlotIdx) / 2) + 1,
+                                }
+                              : undefined
+                    }
+                  >
+                    {activeSplitGroup ? (
+                      <SessionSplitPane
+                        paneIndex={Math.max(0, primarySlotIdx)}
+                        sessionId={id}
+                        authToken={authToken}
+                        focused={focusedSessionId === id}
+                        zoomed={isPrimaryZoomed}
+                        canSwap={activeSplitGroup.sessionIds.length === 2}
+                        isPrimaryRoutePane
+                        primaryTerminalNode={primaryTerminalNode}
+                        usedSessionIds={splitSessionIds}
+                        availableTabs={openTabs}
+                        allSessions={allSessionsQuery.data?.sessions ?? []}
+                        onFocusPane={() =>
+                          updateSplits((groups) => setSplitGroupFocus(groups, activeSplitGroup.id, id))
+                        }
+                        onSelectSession={() => undefined}
+                        onSwapPane={() =>
+                          updateSplits((groups) => swapSplitGroupPanes(groups, activeSplitGroup.id, 0, 1))
+                        }
+                        onToggleZoom={() =>
+                          updateSplits((groups) => toggleSplitGroupZoom(groups, activeSplitGroup.id, id))
+                        }
+                        onClosePane={() =>
+                          updateSplits((groups) =>
+                            removeSlotFromSplitGroup(groups, activeSplitGroup.id, primarySlotIdx),
+                          )
+                        }
+                      />
+                    ) : (
+                      primaryTerminalNode
+                    )}
+                  </div>
+
+                  {activeSplitGroup &&
+                    !zoomedSessionId &&
+                    (activeSplitGroup.layout === "horizontal" || activeSplitGroup.layout === "vertical") && (
+                      <div
+                        role="separator"
+                        aria-orientation={isHorizontal ? "vertical" : "horizontal"}
+                        title={t("sessions.splitResetRatio")}
+                        onPointerDown={(event) => {
+                          event.preventDefault();
+                          startResizeDrag(isHorizontal ? "horizontal" : "vertical");
+                        }}
+                        onDoubleClick={() =>
+                          updateSplits((groups) => setSplitGroupRatios(groups, activeSplitGroup.id, [50]))
+                        }
+                        style={{ order: 2 }}
+                        className={cn(
+                          "group flex shrink-0 items-center justify-center transition-colors",
+                          isHorizontal
+                            ? "w-2 cursor-col-resize"
+                            : "h-2 cursor-row-resize",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "rounded-full bg-border/80 transition-colors group-hover:bg-brand",
+                            isHorizontal ? "h-12 w-0.5" : "h-0.5 w-12",
+                          )}
+                        />
+                      </div>
+                    )}
+
+                  {activeSplitGroup &&
+                    activeSplitGroup.sessionIds.map((paneSessionId, slotIdx) => {
+                      if (paneSessionId === id) return null;
+                      const isPaneZoomed = Boolean(paneSessionId && zoomedSessionId === paneSessionId);
+                      const isHiddenByZoom = Boolean(zoomedSessionId && zoomedSessionId !== paneSessionId);
+                      return (
+                        <div
+                          key={paneSessionId || `split-empty-${slotIdx}`}
+                          className={cn(
+                            "min-h-0 min-w-0 flex flex-col overflow-hidden",
+                            isHiddenByZoom && "hidden",
+                            isPaneZoomed && "flex-1",
+                          )}
+                          style={
+                            zoomedSessionId
+                              ? undefined
+                              : isHorizontal
+                                ? {
+                                    order: slotIdx * 2 + 1,
+                                    flex: "0 0 auto",
+                                    width: `calc(${slotIdx === 0 ? splitRatio0 : 100 - splitRatio0}% - 4px)`,
+                                  }
+                                : isVertical
+                                  ? {
+                                      order: slotIdx * 2 + 1,
+                                      flex: "0 0 auto",
+                                      height: `calc(${slotIdx === 0 ? splitRatio0 : 100 - splitRatio0}% - 4px)`,
+                                    }
+                                  : isGrid
+                                    ? {
+                                        gridColumn: (slotIdx % 2) + 1,
+                                        gridRow: Math.floor(slotIdx / 2) + 1,
+                                      }
+                                    : undefined
+                          }
+                        >
+                          <SessionSplitPane
+                            paneIndex={slotIdx}
+                            sessionId={paneSessionId}
+                            authToken={authToken}
+                            focused={Boolean(paneSessionId) && focusedSessionId === paneSessionId}
+                            zoomed={isPaneZoomed}
+                            canSwap={activeSplitGroup.sessionIds.length === 2}
+                            usedSessionIds={splitSessionIds}
+                            availableTabs={openTabs}
+                            allSessions={allSessionsQuery.data?.sessions ?? []}
+                            onFocusPane={() => {
+                              if (paneSessionId) {
+                                updateSplits((groups) =>
+                                  setSplitGroupFocus(groups, activeSplitGroup.id, paneSessionId),
+                                );
+                              }
+                            }}
+                            onSelectSession={(nextId) => {
+                              if (nextId) ensureSessionInTabs(nextId);
+                              updateSplits((groups) =>
+                                replaceSplitGroupSlot(groups, activeSplitGroup.id, slotIdx, nextId),
+                              );
+                            }}
+                            onPromoteToPrimary={(targetId) => {
+                              router.push(`/sessions/${targetId}`);
+                            }}
+                            onSwapPane={() =>
+                              updateSplits((groups) => swapSplitGroupPanes(groups, activeSplitGroup.id, 0, 1))
+                            }
+                            onToggleZoom={() => {
+                              if (paneSessionId) {
+                                updateSplits((groups) =>
+                                  toggleSplitGroupZoom(groups, activeSplitGroup.id, paneSessionId),
+                                );
+                              }
+                            }}
+                            onStartSession={(targetId) => {
+                              void startSession(targetId, { resume: true }).then(() => {
+                                void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+                              });
+                            }}
+                            onClosePane={() =>
+                              updateSplits((groups) =>
+                                removeSlotFromSplitGroup(groups, activeSplitGroup.id, slotIdx),
+                              )
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+
+                  {activeSplitGroup && !zoomedSessionId && activeSplitGroup.layout === "grid" && (
+                    <>
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        title={t("sessions.splitResetRatio")}
+                        onPointerDown={(event) => {
+                          event.preventDefault();
+                          startResizeDrag("grid-col");
+                        }}
+                        onDoubleClick={() =>
+                          updateSplits((groups) =>
+                            setSplitGroupRatios(groups, activeSplitGroup.id, [50, activeSplitGroup.ratios[1] ?? 50]),
+                          )
+                        }
+                        style={{ left: `calc(${activeSplitGroup.ratios[0] ?? 50}% - 4px)` }}
+                        className="absolute inset-y-2 z-20 w-2 cursor-col-resize opacity-0 transition-opacity hover:bg-brand/35 hover:opacity-100"
+                      />
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        title={t("sessions.splitResetRatio")}
+                        onPointerDown={(event) => {
+                          event.preventDefault();
+                          startResizeDrag("grid-row");
+                        }}
+                        onDoubleClick={() =>
+                          updateSplits((groups) =>
+                            setSplitGroupRatios(groups, activeSplitGroup.id, [activeSplitGroup.ratios[0] ?? 50, 50]),
+                          )
+                        }
+                        style={{ top: `calc(${activeSplitGroup.ratios[1] ?? 50}% - 4px)` }}
+                        className="absolute inset-x-2 z-20 h-2 cursor-row-resize opacity-0 transition-opacity hover:bg-brand/35 hover:opacity-100"
+                      />
+                    </>
+                  )}
+                </>
+              );
+            })()}
+
+            {dropZoneHover ? (
+              <div
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-brand bg-brand/12 text-xs font-semibold text-brand backdrop-blur-[1px] transition-all",
+                  dropZoneHover.zone === "left"
+                    ? "inset-y-2 left-2 right-1/2"
+                    : dropZoneHover.zone === "right"
+                      ? "inset-y-2 right-2 left-1/2"
+                      : "inset-x-2 bottom-2 top-1/2",
+                )}
+              >
+                {t(
+                  dropZoneHover.zone === "left"
+                    ? "sessions.splitDropLeft"
+                    : dropZoneHover.zone === "right"
+                      ? "sessions.splitDropRight"
+                      : "sessions.splitDropBottom",
+                )}
+              </div>
+            ) : null}
           </div>
           {!focusMode ? inspectorContent : null}
         </div>

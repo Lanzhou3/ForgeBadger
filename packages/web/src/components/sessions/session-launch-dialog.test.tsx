@@ -5,16 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterDiscovery, RuntimeAdapterId } from "@/lib/api";
 import { SessionLaunchDialog } from "./session-launch-dialog";
 
-const { discoverAdaptersMock, createSessionMock, listTerminalShellsMock } = vi.hoisted(() => ({
+const { discoverAdaptersMock, createSessionMock, listTerminalShellsMock, getProjectWorkspaceConfigMock } = vi.hoisted(() => ({
   discoverAdaptersMock: vi.fn(),
   createSessionMock: vi.fn(),
   listTerminalShellsMock: vi.fn(),
+  getProjectWorkspaceConfigMock: vi.fn(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
   discoverAdapters: discoverAdaptersMock,
   createSession: createSessionMock,
   listTerminalShells: listTerminalShellsMock,
+  getProjectWorkspaceConfig: getProjectWorkspaceConfigMock,
 }));
 vi.mock("@/hooks/use-language", () => ({
   useLanguage: () => ({ language: "en", t: (key: string) => key }),
@@ -41,6 +43,13 @@ describe("SessionLaunchDialog CLI discovery", () => {
       adapter("claude", "available"), adapter("codex", "missing"), adapter("kimi", "check_failed"),
     ] });
     listTerminalShellsMock.mockResolvedValue({ platform: "darwin", shells: [{ shell: "sh", available: true }] });
+    getProjectWorkspaceConfigMock.mockResolvedValue({
+      isGitRepo: false,
+      isSharedProject: false,
+      worktreeSupported: false,
+      configPresent: false,
+      config: null,
+    });
     createSessionMock.mockResolvedValue({ session: { id: "s1" } });
   });
   afterEach(cleanup);
@@ -66,5 +75,34 @@ describe("SessionLaunchDialog CLI discovery", () => {
     await screen.findByRole("combobox", { name: "common.aiTool" });
     expect(screen.getByRole("button", { name: "projects.newSession" }).hasAttribute("disabled")).toBe(true);
     expect(createSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("allows launching an isolated Git worktree session with opt-in forgebadger.json setupCommand", async () => {
+    getProjectWorkspaceConfigMock.mockResolvedValue({
+      isGitRepo: true,
+      isSharedProject: false,
+      worktreeSupported: true,
+      configPresent: true,
+      config: {
+        version: 1,
+        sharedPaths: ["node_modules"],
+        setupCommand: "pnpm build",
+      },
+    });
+    renderDialog();
+    const worktreeBtn = await screen.findByRole("button", { name: "sessions.workspaceModeWorktree" });
+    await waitFor(() => expect(worktreeBtn.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(worktreeBtn);
+    const setupCheckbox = await screen.findByRole("checkbox");
+    fireEvent.click(setupCheckbox);
+    fireEvent.click(screen.getByRole("button", { name: "projects.newSession" }));
+    await waitFor(() =>
+      expect(createSessionMock).toHaveBeenCalledWith({
+        projectId: "p1",
+        aiTool: "claude",
+        workspaceMode: "worktree",
+        runSetup: true,
+      }),
+    );
   });
 });

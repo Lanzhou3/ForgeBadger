@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LanguageProvider } from "@/hooks/use-language";
 import { FORGEBADGER_GATEWAY_EVENT } from "@/lib/gateway-events";
 import { readCollapsedSessionTabGroups, readSessionTabs, setSessionTabGroupCollapsed, writeSessionTabs, type SessionTab } from "@/lib/session-tabs";
+import { createOrAddToSplit, readSplitGroups, writeSplitGroups } from "@/lib/session-splits";
 import { SessionTabs } from "./session-tabs";
 
 const { pushMock, toastInfoMock, workSnapshotMock } = vi.hoisted(() => ({
@@ -291,7 +292,7 @@ describe("SessionTabs gateway status events", () => {
     expect(pushMock).not.toHaveBeenCalled();
   });
 
-  it("prevents native link navigation from the click produced at the end of a label drag", () => {
+  it("prevents native link navigation from the click produced at the end of a label drag", async () => {
     seedTabs([
       { id: "s1", label: "A", projectId: "p1", projectName: "Alpha", status: "running", updatedAt: 1 },
       { id: "s2", label: "B", projectId: "p1", projectName: "Alpha", status: "running", updatedAt: 2 },
@@ -311,6 +312,9 @@ describe("SessionTabs gateway status events", () => {
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(true);
     expect(pushMock).not.toHaveBeenCalled();
+    // @dnd-kit PointerSensor.detach() removes its document capture click
+    // stopPropagation listener after a 50ms setTimeout; flush it so later tests can click.
+    await new Promise(resolve => setTimeout(resolve, 75));
   });
 
   it("reorders with arrow keys on the focused move button and stops at project boundaries", () => {
@@ -330,5 +334,28 @@ describe("SessionTabs gateway status events", () => {
     expect(readSessionTabs().map(tab => tab.id)).toEqual(["s1", "s2", "s3"]);
     expect(document.activeElement).toBe(handle);
     expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  it("renders cross-project split group capsule without duplication and restores tabs cleanly upon separation", () => {
+    seedTabs([
+      { id: "s1", label: "Claude Alpha", projectId: "p1", projectName: "Alpha", status: "running", updatedAt: 1 },
+      { id: "s2", label: "Codex Beta", projectId: "p2", projectName: "Beta", status: "running", updatedAt: 2 },
+      { id: "s3", label: "Other Alpha", projectId: "p1", projectName: "Alpha", status: "running", updatedAt: 3 },
+    ]);
+    writeSplitGroups(createOrAddToSplit([], "s1", "s2", { now: 123 }));
+
+    renderTabs("s1");
+
+    const crossGroup = screen.getByRole("group", { name: /分屏组.*Alpha \+ Beta|Split.*Alpha \+ Beta/ });
+    expect(crossGroup).toBeTruthy();
+    expect(crossGroup.getAttribute("data-cross-project-split")).toBe("true");
+    // No duplicate Beta project group since Beta's only tab is in the cross-project split group.
+    expect(screen.queryByRole("group", { name: "Beta" })).toBeNull();
+    // Alpha still has standalone tab s3.
+    expect(screen.getByRole("group", { name: "Alpha" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /解散分屏 Alpha \+ Beta|Separate split Alpha \+ Beta/ }));
+    expect(readSplitGroups()).toEqual([]);
+    expect(screen.getByRole("group", { name: "Beta" })).toBeTruthy();
   });
 });

@@ -3,15 +3,23 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BookmarkPlus,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  ExternalLink,
   FileDiff,
   GitBranch,
   GitCommitHorizontal,
+  GitMerge,
+  History,
   RefreshCw,
   RotateCcw,
+  Send,
   Square,
+  Trash2,
+  Upload,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -20,24 +28,66 @@ import { Input } from "@/components/ui/input";
 import { GitDiffSheet, type GitDiffTarget } from "@/components/sessions/git-diff-sheet";
 import { useLanguage } from "@/hooks/use-language";
 import {
+  cleanupSessionWorktree,
   commitProjectGitChanges,
+  commitSessionGitChanges,
+  createSessionCheckpoint,
   discardProjectGitFile,
+  discardSessionGitFile,
   getProjectGitChanges,
+  getSessionGitChanges,
+  listSessionCheckpoints,
+  mergeSessionWorktree,
+  pushSessionWorktree,
+  restoreSessionCheckpoint,
+  sendSessionReviewFeedback,
   stageProjectGitFiles,
+  stageSessionGitFiles,
   unstageProjectGitFiles,
+  unstageSessionGitFiles,
+  type DiffReviewComment,
   type GitWorkingTreeEntry,
+  type SessionCheckpoint,
 } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 interface Props {
   projectId: string;
+  sessionId?: string;
+  sessionAiTool?: string;
+  workspaceKind?: "project" | "worktree";
+  workspaceBranch?: string | null;
+  workspaceTargetBranch?: string | null;
+  sessionStopped?: boolean;
   /** Render borderless inside a tabbed inspector pane (avoids nested scrollbars). */
   embedded?: boolean;
   /** Reports the working-tree change count for the inspector tab badge. */
   onChangedCount?: (count: number | null) => void;
   /** Optional jump handler from GitDiffSheet to the project Files tab. */
   onOpenInFiles?: (path: string) => void;
+}
+
+const PROGRAMMATIC_REVIEW_ADAPTERS = new Set(["claude", "codex", "opencode", "kimi", "pi"]);
+
+function formatReviewMarkdownClient(comments: DiffReviewComment[]): string {
+  const lines = ["Please address the following code review comments on the current diff:"];
+  const byFile = new Map<string, DiffReviewComment[]>();
+  for (const item of comments) {
+    const list = byFile.get(item.path) ?? [];
+    list.push(item);
+    byFile.set(item.path, list);
+  }
+  for (const [file, list] of byFile) {
+    lines.push("", `### ${file}`);
+    for (const item of [...list].sort((a, b) => a.line - b.line)) {
+      lines.push(`- Line ${item.line} (${item.side}): ${item.body}`);
+      if (item.snippet?.trim()) {
+        lines.push(`  Context: \`${item.snippet.trim().replace(/\n+/g, " ").slice(0, 200)}\``);
+      }
+    }
+  }
+  return lines.join("\n");
 }
 
 const REFRESH_INTERVAL_MS = 15_000;
@@ -47,6 +97,12 @@ type GitStageFilter = "all" | "staged" | "unstaged";
 
 export function GitChangesPanel({
   projectId,
+  sessionId,
+  sessionAiTool,
+  workspaceKind,
+  workspaceBranch,
+  workspaceTargetBranch,
+  sessionStopped = false,
   embedded = false,
   onChangedCount,
   onOpenInFiles,
@@ -59,11 +115,31 @@ export function GitChangesPanel({
     path: string;
     untracked: boolean;
   } | null>(null);
+  const [mergeConfirmOpen, setMergeConfirmOpen] = useState(false);
+  const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<SessionCheckpoint | null>(null);
+  const [compareUrl, setCompareUrl] = useState<string | null>(null);
+  const [reviewComments, setReviewComments] = useState<DiffReviewComment[]>([]);
+  const useSessionScope = Boolean(sessionId && workspaceKind === "worktree");
+  const canSendToSession = Boolean(
+    sessionId && !sessionStopped && PROGRAMMATIC_REVIEW_ADAPTERS.has(sessionAiTool ?? ""),
+  );
+  const changesQueryKey = useSessionScope
+    ? ["session-git-changes", sessionId]
+    : ["project-git-changes", projectId];
+  const checkpointsQueryKey = ["session-checkpoints", sessionId];
 
   const { data, error, isFetching, refetch } = useQuery({
-    queryKey: ["project-git-changes", projectId],
-    queryFn: () => getProjectGitChanges(projectId),
+    queryKey: changesQueryKey,
+    queryFn: () => (useSessionScope && sessionId ? getSessionGitChanges(sessionId) : getProjectGitChanges(projectId)),
     refetchInterval: REFRESH_INTERVAL_MS,
+    retry: false,
+  });
+
+  const checkpointsQuery = useQuery({
+    queryKey: checkpointsQueryKey,
+    queryFn: () => listSessionCheckpoints(sessionId!),
+    enabled: Boolean(sessionId),
     retry: false,
   });
 
@@ -78,16 +154,17 @@ export function GitChangesPanel({
   }, [changed.length, data, onChangedCount]);
 
   function applyGitResult(nextGit: { isGitRepo: boolean; changed: GitWorkingTreeEntry[] }) {
-    queryClient.setQueryData(["project-git-changes", projectId], (prev: typeof data) =>
+    queryClient.setQueryData(changesQueryKey, (prev: typeof data) =>
       prev ? { ...prev, ...nextGit } : nextGit,
     );
-    void queryClient.invalidateQueries({ queryKey: ["project-git-changes", projectId] });
+    void queryClient.invalidateQueries({ queryKey: changesQueryKey });
     void queryClient.invalidateQueries({ queryKey: ["project-git-branches", projectId] });
     void queryClient.invalidateQueries({ queryKey: ["project-git-summaries"] });
   }
 
   const stageMutation = useMutation({
-    mutationFn: (input: { all?: boolean; paths?: string[] }) => stageProjectGitFiles(projectId, input),
+    mutationFn: (input: { all?: boolean; paths?: string[] }) =>
+      useSessionScope && sessionId ? stageSessionGitFiles(sessionId, input) : stageProjectGitFiles(projectId, input),
     onSuccess: (res) => {
       applyGitResult(res.git);
     },
@@ -97,7 +174,8 @@ export function GitChangesPanel({
   });
 
   const unstageMutation = useMutation({
-    mutationFn: (input: { all?: boolean; paths?: string[] }) => unstageProjectGitFiles(projectId, input),
+    mutationFn: (input: { all?: boolean; paths?: string[] }) =>
+      useSessionScope && sessionId ? unstageSessionGitFiles(sessionId, input) : unstageProjectGitFiles(projectId, input),
     onSuccess: (res) => {
       applyGitResult(res.git);
     },
@@ -107,7 +185,8 @@ export function GitChangesPanel({
   });
 
   const commitMutation = useMutation({
-    mutationFn: (message: string) => commitProjectGitChanges(projectId, message),
+    mutationFn: (message: string) =>
+      useSessionScope && sessionId ? commitSessionGitChanges(sessionId, message) : commitProjectGitChanges(projectId, message),
     onSuccess: (res) => {
       const committedCount = stagedCount;
       setCommitMessage("");
@@ -121,7 +200,9 @@ export function GitChangesPanel({
 
   const discardMutation = useMutation({
     mutationFn: (target: { path: string; untracked: boolean }) =>
-      discardProjectGitFile(projectId, target.path, { untracked: target.untracked }),
+      useSessionScope && sessionId
+        ? discardSessionGitFile(sessionId, target.path, { untracked: target.untracked })
+        : discardProjectGitFile(projectId, target.path, { untracked: target.untracked }),
     onSuccess: (res) => {
       applyGitResult(res.git);
       if (diffTarget && discardTarget && diffTarget.path === discardTarget.path) {
@@ -135,6 +216,109 @@ export function GitChangesPanel({
     },
   });
 
+  const mergeWorktreeMutation = useMutation({
+    mutationFn: () => mergeSessionWorktree(sessionId!),
+    onSuccess: (res) => {
+      setMergeConfirmOpen(false);
+      void queryClient.invalidateQueries({ queryKey: changesQueryKey });
+      void queryClient.invalidateQueries({ queryKey: ["project-git-changes", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-git-summaries"] });
+      if (res.merge.changes.length === 0) {
+        toast.info(t("sessions.worktreeMergeNoChanges").replace("{branch}", res.merge.targetBranch));
+      } else {
+        toast.success(
+          t("sessions.worktreeMergeSuccess")
+            .replace("{branch}", res.merge.targetBranch)
+            .replace("{count}", String(res.merge.changes.length)),
+        );
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("sessions.gitLoadFailed"));
+    },
+  });
+
+  const cleanupWorktreeMutation = useMutation({
+    mutationFn: () => cleanupSessionWorktree(sessionId!),
+    onSuccess: (res) => {
+      setCleanupConfirmOpen(false);
+      void queryClient.invalidateQueries({ queryKey: changesQueryKey });
+      toast.success(t("sessions.worktreeCleanupSuccess").replace("{branch}", res.branch));
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("sessions.gitLoadFailed"));
+    },
+  });
+
+  const pushWorktreeMutation = useMutation({
+    mutationFn: () => pushSessionWorktree(sessionId!),
+    onSuccess: (res) => {
+      setCompareUrl(res.push.compareUrl ?? null);
+      void queryClient.invalidateQueries({ queryKey: changesQueryKey });
+      toast.success(
+        t("sessions.worktreePushSuccess")
+          .replace("{branch}", res.push.branch)
+          .replace("{remote}", res.push.remote),
+      );
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("sessions.gitLoadFailed"));
+    },
+  });
+
+  const createCheckpointMutation = useMutation({
+    mutationFn: () => createSessionCheckpoint(sessionId!),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: checkpointsQueryKey });
+      toast.success(t("sessions.checkpointSaved").replace("{seq}", String(res.checkpoint.seq)));
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("sessions.gitLoadFailed"));
+    },
+  });
+
+  const restoreCheckpointMutation = useMutation({
+    mutationFn: (seq: number) => restoreSessionCheckpoint(sessionId!, seq),
+    onSuccess: (res) => {
+      setRestoreTarget(null);
+      void queryClient.invalidateQueries({ queryKey: checkpointsQueryKey });
+      void queryClient.invalidateQueries({ queryKey: changesQueryKey });
+      toast.success(
+        t("sessions.checkpointRestoreSuccess")
+          .replace("{seq}", String(res.restored.seq))
+          .replace("{backup}", String(res.backupCheckpoint.seq)),
+      );
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("sessions.gitLoadFailed"));
+    },
+  });
+
+  const sendReviewMutation = useMutation({
+    mutationFn: () =>
+      sendSessionReviewFeedback(sessionId!, {
+        comments: reviewComments.map(({ id: _id, ...rest }) => rest),
+      }),
+    onSuccess: (res) => {
+      setReviewComments([]);
+      setDiffTarget(null);
+      toast.success(t("sessions.reviewSentSuccess").replace("{count}", String(res.commentCount)));
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t("sessions.gitLoadFailed"));
+    },
+  });
+
+  async function handleCopyReviewMarkdown() {
+    if (reviewComments.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(formatReviewMarkdownClient(reviewComments));
+      toast.success(t("sessions.reviewCopied"));
+    } catch {
+      // Clipboard unavailable.
+    }
+  }
+
   const stagedEntries = useMemo(() => changed.filter((entry) => entry.staged), [changed]);
   const stagedCount = stagedEntries.length;
   const hasUnstaged = useMemo(
@@ -145,7 +329,11 @@ export function GitChangesPanel({
     stageMutation.isPending ||
     unstageMutation.isPending ||
     commitMutation.isPending ||
-    discardMutation.isPending;
+    discardMutation.isPending ||
+    mergeWorktreeMutation.isPending ||
+    cleanupWorktreeMutation.isPending ||
+    pushWorktreeMutation.isPending ||
+    restoreCheckpointMutation.isPending;
 
   return (
     <section
@@ -158,6 +346,11 @@ export function GitChangesPanel({
           {/* The inspector tab already names this pane, so the embedded variant
               leads with the branch instead of repeating the heading. */}
           {embedded ? null : <span className="shrink-0">{t("sessions.gitChanges")}</span>}
+          {useSessionScope && (
+            <span className="shrink-0 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+              {t("sessions.worktreeBadge")}
+            </span>
+          )}
           {data?.branch && (
             <span
               className="min-w-0 truncate rounded-full bg-muted/50 px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
@@ -179,6 +372,100 @@ export function GitChangesPanel({
           <RefreshCw className={cn("size-3.5", isFetching && "animate-spin")} />
         </Button>
       </div>
+
+      {useSessionScope && workspaceTargetBranch && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/70 bg-muted/25 p-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-7 flex-1 gap-1.5 px-2 text-xs"
+            disabled={gitBusy}
+            onClick={() => setMergeConfirmOpen(true)}
+          >
+            <GitMerge className="size-3.5" />
+            <span className="truncate">
+              {t("sessions.worktreeMerge").replace("{branch}", workspaceTargetBranch)}
+            </span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 gap-1 px-2 text-xs"
+            disabled={gitBusy}
+            onClick={() => pushWorktreeMutation.mutate()}
+          >
+            <Upload className="size-3.5" />
+            <span>{t("sessions.worktreePush")}</span>
+          </Button>
+          {compareUrl && (
+            <a
+              href={compareUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 text-xs font-medium text-primary hover:bg-primary/20"
+            >
+              <ExternalLink className="size-3" />
+              <span>{t("sessions.worktreeOpenPr")}</span>
+            </a>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
+            disabled={gitBusy || !sessionStopped}
+            title={!sessionStopped ? t("sessions.worktreeStopToCleanup") : undefined}
+            onClick={() => setCleanupConfirmOpen(true)}
+          >
+            <Trash2 className="size-3.5" />
+            <span>{t("sessions.worktreeCleanup")}</span>
+          </Button>
+        </div>
+      )}
+
+      {reviewComments.length > 0 && (
+        <div className="space-y-1.5 rounded-md border border-primary/30 bg-primary/5 p-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-foreground">
+              {t("sessions.reviewPendingCount").replace("{count}", String(reviewComments.length))}
+            </span>
+            <button
+              type="button"
+              className="text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() => setReviewComments([])}
+            >
+              {t("sessions.reviewClear")}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canSendToSession && (
+              <Button
+                type="button"
+                size="sm"
+                variant="brand"
+                className="h-7 flex-1 gap-1 px-2 text-xs"
+                disabled={sendReviewMutation.isPending}
+                onClick={() => sendReviewMutation.mutate()}
+              >
+                <Send className="size-3" />
+                <span>{t("sessions.reviewSendToSession").replace("{count}", String(reviewComments.length))}</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => void handleCopyReviewMarkdown()}
+            >
+              <Copy className="size-3" />
+              <span>{t("sessions.reviewCopyMarkdown")}</span>
+            </Button>
+          </div>
+        </div>
+      )}
 
       {error ? (
         <p className="mt-2 text-xs text-destructive">{t("sessions.gitLoadFailed")}</p>
@@ -271,6 +558,61 @@ export function GitChangesPanel({
             )}
           </div>
 
+          {sessionId && (
+            <div className="mt-3 border-t border-border/70 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <History className="size-3.5" />
+                  <span>{t("sessions.checkpointsTitle")}</span>
+                  <span className="tabular-nums">({checkpointsQuery.data?.length ?? 0})</span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 gap-1 px-2 text-[11px]"
+                  disabled={gitBusy || createCheckpointMutation.isPending}
+                  onClick={() => createCheckpointMutation.mutate()}
+                >
+                  <BookmarkPlus className="size-3" />
+                  <span>{t("sessions.checkpointSave")}</span>
+                </Button>
+              </div>
+              {checkpointsQuery.data && checkpointsQuery.data.length > 0 ? (
+                <ul className="mt-1.5 max-h-40 space-y-1 overflow-auto">
+                  {checkpointsQuery.data.slice(0, 10).map((ckpt) => (
+                    <li
+                      key={ckpt.ref}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/20 px-2 py-1 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <code className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                            #{ckpt.seq}
+                          </code>
+                          <span className="truncate">{ckpt.label}</span>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                        disabled={gitBusy}
+                        onClick={() => setRestoreTarget(ckpt)}
+                      >
+                        <RotateCcw className="size-3" />
+                        <span>{t("sessions.checkpointRestore")}</span>
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1.5 text-[11px] text-muted-foreground">{t("sessions.checkpointEmpty")}</p>
+              )}
+            </div>
+          )}
+
           {commits.length > 0 && (
             <div className="mt-3 border-t border-border/70 pt-3">
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -299,10 +641,30 @@ export function GitChangesPanel({
 
       <GitDiffSheet
         projectId={projectId}
+        sessionId={sessionId}
+        workspaceKind={workspaceKind}
         target={diffTarget}
         onClose={() => setDiffTarget(null)}
         onOpenInFiles={onOpenInFiles}
         actionBusy={gitBusy}
+        comments={reviewComments}
+        onAddComment={
+          sessionId
+            ? (comment) =>
+                setReviewComments((prev) => [
+                  ...prev,
+                  { ...comment, id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
+                ])
+            : undefined
+        }
+        onRemoveComment={(id) =>
+          setReviewComments((prev) => prev.filter((item) => item.id !== id))
+        }
+        onSendReview={() => sendReviewMutation.mutate()}
+        onCopyReview={() => void handleCopyReviewMarkdown()}
+        sendingReview={sendReviewMutation.isPending}
+        canSendToSession={canSendToSession}
+        totalCommentCount={reviewComments.length}
         onToggleStage={(target) => {
           const syncTarget = (nextChanged: GitWorkingTreeEntry[]) => {
             const refreshed = nextChanged.find((entry) => entry.path === target.path);
@@ -351,6 +713,50 @@ export function GitChangesPanel({
           if (discardTarget) discardMutation.mutate(discardTarget);
         }}
       />
+
+      {useSessionScope && workspaceTargetBranch && (
+        <>
+          <ConfirmDialog
+            open={mergeConfirmOpen}
+            pending={mergeWorktreeMutation.isPending}
+            title={t("sessions.worktreeMergeConfirmTitle").replace("{branch}", workspaceTargetBranch)}
+            description={t("sessions.worktreeMergeConfirmDescription").replace("{branch}", workspaceTargetBranch)}
+            confirmLabel={t("sessions.worktreeMerge").replace("{branch}", workspaceTargetBranch)}
+            onOpenChange={(open) => {
+              if (!open) setMergeConfirmOpen(false);
+            }}
+            onConfirm={() => mergeWorktreeMutation.mutate()}
+          />
+          <ConfirmDialog
+            open={cleanupConfirmOpen}
+            destructive
+            pending={cleanupWorktreeMutation.isPending}
+            title={t("sessions.worktreeCleanupConfirmTitle")}
+            description={t("sessions.worktreeCleanupConfirmDescription").replace("{branch}", workspaceBranch ?? "")}
+            confirmLabel={t("sessions.worktreeCleanup")}
+            onOpenChange={(open) => {
+              if (!open) setCleanupConfirmOpen(false);
+            }}
+            onConfirm={() => cleanupWorktreeMutation.mutate()}
+          />
+        </>
+      )}
+
+      {sessionId && (
+        <ConfirmDialog
+          open={restoreTarget !== null}
+          pending={restoreCheckpointMutation.isPending}
+          title={t("sessions.checkpointRestoreConfirmTitle").replace("{seq}", String(restoreTarget?.seq ?? ""))}
+          description={t("sessions.checkpointRestoreConfirmDescription").replace("{label}", restoreTarget?.label ?? "")}
+          confirmLabel={t("sessions.checkpointRestore")}
+          onOpenChange={(open) => {
+            if (!open) setRestoreTarget(null);
+          }}
+          onConfirm={() => {
+            if (restoreTarget) restoreCheckpointMutation.mutate(restoreTarget.seq);
+          }}
+        />
+      )}
     </section>
   );
 }

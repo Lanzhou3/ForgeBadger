@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, RotateCcw } from "lucide-react";
+import { Check, Copy, ExternalLink, MessageSquarePlus, RotateCcw, Send, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Sheet,
   SheetContent,
@@ -13,7 +14,12 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useLanguage } from "@/hooks/use-language";
-import { getProjectGitFileDiff, type ProjectGitFileDiff } from "@/lib/api";
+import {
+  getProjectGitFileDiff,
+  getSessionGitFileDiff,
+  type DiffReviewComment,
+  type ProjectGitFileDiff,
+} from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -25,31 +31,56 @@ export interface GitDiffTarget {
 
 interface Props {
   projectId: string;
+  sessionId?: string;
+  workspaceKind?: "project" | "worktree";
   target: GitDiffTarget | null;
   onClose: () => void;
   onOpenInFiles?: (path: string) => void;
   onToggleStage?: (target: GitDiffTarget) => void;
   onDiscard?: (target: GitDiffTarget) => void;
   actionBusy?: boolean;
+  comments?: DiffReviewComment[];
+  onAddComment?: (comment: Omit<DiffReviewComment, "id">) => void;
+  onRemoveComment?: (id: string) => void;
+  onSendReview?: () => void;
+  onCopyReview?: () => void;
+  sendingReview?: boolean;
+  canSendToSession?: boolean;
+  totalCommentCount?: number;
 }
 
 export function GitDiffSheet({
   projectId,
+  sessionId,
+  workspaceKind,
   target,
   onClose,
   onOpenInFiles,
   onToggleStage,
   onDiscard,
   actionBusy = false,
+  comments = [],
+  onAddComment,
+  onRemoveComment,
+  onSendReview,
+  onCopyReview,
+  sendingReview = false,
+  canSendToSession = false,
+  totalCommentCount = 0,
 }: Props) {
   const { t } = useLanguage();
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedDiff, setCopiedDiff] = useState(false);
+  const useSessionScope = Boolean(sessionId && workspaceKind === "worktree");
 
   const { data, error, isLoading } = useQuery({
-    queryKey: ["project-git-diff", projectId, target?.path, target?.untracked],
+    queryKey: useSessionScope
+      ? ["session-git-diff", sessionId, target?.path, target?.untracked]
+      : ["project-git-diff", projectId, target?.path, target?.untracked],
     queryFn: () =>
-      getProjectGitFileDiff(projectId, target?.path ?? "", { untracked: target?.untracked }),
+      useSessionScope && sessionId
+        ? getSessionGitFileDiff(sessionId, target?.path ?? "", { untracked: target?.untracked })
+        : getProjectGitFileDiff(projectId, target?.path ?? "", { untracked: target?.untracked }),
     enabled: Boolean(target),
     retry: false,
   });
@@ -169,9 +200,49 @@ export function GitDiffSheet({
           ) : error ? (
             <p className="p-3 text-xs text-destructive">{t("sessions.gitLoadFailed")}</p>
           ) : data ? (
-            <DiffContent file={data} emptyLabel={t("sessions.gitDiffEmpty")} />
+            <DiffContent
+              file={data}
+              emptyLabel={t("sessions.gitDiffEmpty")}
+              comments={comments.filter((c) => c.path === data.path)}
+              onAddComment={onAddComment}
+              onRemoveComment={onRemoveComment}
+            />
           ) : null}
         </div>
+        {totalCommentCount > 0 && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2">
+            <span className="text-xs font-medium text-foreground">
+              {t("sessions.reviewPendingCount").replace("{count}", String(totalCommentCount))}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {onCopyReview && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 px-2.5 text-xs"
+                  onClick={onCopyReview}
+                >
+                  <Copy className="size-3" />
+                  {t("sessions.reviewCopyMarkdown")}
+                </Button>
+              )}
+              {canSendToSession && onSendReview && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="brand"
+                  className="h-7 gap-1 px-2.5 text-xs"
+                  disabled={sendingReview}
+                  onClick={onSendReview}
+                >
+                  <Send className="size-3" />
+                  {t("sessions.reviewSendToSession").replace("{count}", String(totalCommentCount))}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
       </SheetContent>
     </Sheet>
   );
@@ -228,22 +299,172 @@ function parseUnifiedDiff(diffText: string): ParsedDiffRow[] {
   });
 }
 
-function DiffContent({ file, emptyLabel }: { file: ProjectGitFileDiff; emptyLabel: string }) {
+interface ActiveDraftTarget {
+  line: number;
+  side: "new" | "old";
+  snippet: string;
+}
+
+function InlineLineComments({
+  line,
+  side,
+  comments,
+  isDrafting,
+  draftText,
+  onDraftChange,
+  onSubmitDraft,
+  onCancelDraft,
+  onRemoveComment,
+}: {
+  line: number;
+  side: "new" | "old";
+  comments: DiffReviewComment[];
+  isDrafting: boolean;
+  draftText: string;
+  onDraftChange: (value: string) => void;
+  onSubmitDraft: () => void;
+  onCancelDraft: () => void;
+  onRemoveComment?: (id: string) => void;
+}) {
+  const { t } = useLanguage();
+  const matching = comments.filter((c) => c.line === line && c.side === side);
+  if (matching.length === 0 && !isDrafting) return null;
+  return (
+    <div className="space-y-1.5 border-y border-border/60 bg-card/90 px-3 py-2 font-sans">
+      {matching.map((item) => (
+        <div
+          key={item.id}
+          className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <span className="mr-1.5 font-mono text-[10px] text-muted-foreground">
+              L{item.line} ({item.side})
+            </span>
+            <span className="whitespace-pre-wrap break-words text-foreground">{item.body}</span>
+          </div>
+          {onRemoveComment && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-5 shrink-0 text-muted-foreground hover:text-destructive"
+              aria-label={t("common.delete")}
+              onClick={() => onRemoveComment(item.id)}
+            >
+              <Trash2 className="size-3" />
+            </Button>
+          )}
+        </div>
+      ))}
+      {isDrafting && (
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSubmitDraft();
+          }}
+        >
+          <Input
+            autoFocus
+            value={draftText}
+            onChange={(event) => onDraftChange(event.target.value)}
+            placeholder={t("sessions.reviewCommentPlaceholder")}
+            className="h-7 flex-1 text-xs md:text-xs"
+          />
+          <Button type="submit" size="sm" className="h-7 px-2.5 text-xs" disabled={!draftText.trim()}>
+            {t("sessions.reviewSaveComment")}
+          </Button>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="size-7 shrink-0"
+            aria-label={t("common.cancel")}
+            onClick={onCancelDraft}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function DiffContent({
+  file,
+  emptyLabel,
+  comments = [],
+  onAddComment,
+  onRemoveComment,
+}: {
+  file: ProjectGitFileDiff;
+  emptyLabel: string;
+  comments?: DiffReviewComment[];
+  onAddComment?: (comment: Omit<DiffReviewComment, "id">) => void;
+  onRemoveComment?: (id: string) => void;
+}) {
+  const { t } = useLanguage();
+  const [draftTarget, setDraftTarget] = useState<ActiveDraftTarget | null>(null);
+  const [draftText, setDraftText] = useState("");
+
+  function submitDraft() {
+    if (!draftTarget || !draftText.trim() || !onAddComment) return;
+    onAddComment({
+      path: file.path,
+      line: draftTarget.line,
+      side: draftTarget.side,
+      snippet: draftTarget.snippet,
+      body: draftText.trim(),
+    });
+    setDraftTarget(null);
+    setDraftText("");
+  }
+
   if (file.kind === "untracked") {
     const lines = (file.content ?? "").split("\n");
     return (
       <div className="py-1.5 font-mono text-xs leading-5">
-        {lines.map((line, index) => (
-          <div key={index} className="grid grid-cols-[3rem_minmax(0,1fr)] bg-success/8 hover:bg-success/14">
-            <span
-              aria-hidden="true"
-              className="forgebadger-tabular-nums border-r border-border/50 px-2 text-right text-[11px] text-muted-foreground/55 select-none"
-            >
-              {index + 1}
-            </span>
-            <span className="whitespace-pre-wrap break-all px-2.5 text-success">{line || " "}</span>
-          </div>
-        ))}
+        {lines.map((line, index) => {
+          const lineNumber = index + 1;
+          const isDrafting = draftTarget?.line === lineNumber && draftTarget.side === "new";
+          return (
+            <div key={index}>
+              <div className="group grid grid-cols-[3rem_minmax(0,1fr)_auto] bg-success/8 hover:bg-success/14">
+                <span
+                  aria-hidden="true"
+                  className="forgebadger-tabular-nums border-r border-border/50 px-2 text-right text-[11px] text-muted-foreground/55 select-none"
+                >
+                  {lineNumber}
+                </span>
+                <span className="whitespace-pre-wrap break-all px-2.5 text-success">{line || " "}</span>
+                {onAddComment && (
+                  <button
+                    type="button"
+                    aria-label={`${t("sessions.reviewAddComment")} new L${lineNumber}`}
+                    className="mr-1.5 inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-muted hover:text-foreground"
+                    onClick={() => {
+                      setDraftTarget({ line: lineNumber, side: "new", snippet: line.slice(0, 200) });
+                      setDraftText("");
+                    }}
+                  >
+                    <MessageSquarePlus className="size-3" />
+                  </button>
+                )}
+              </div>
+              <InlineLineComments
+                line={lineNumber}
+                side="new"
+                comments={comments}
+                isDrafting={isDrafting}
+                draftText={draftText}
+                onDraftChange={setDraftText}
+                onSubmitDraft={submitDraft}
+                onCancelDraft={() => setDraftTarget(null)}
+                onRemoveComment={onRemoveComment}
+              />
+            </div>
+          );
+        })}
       </div>
     );
   }
@@ -272,42 +493,79 @@ function DiffContent({ file, emptyLabel }: { file: ProjectGitFileDiff; emptyLabe
             </div>
           );
         }
+        const targetSide: "new" | "old" = row.kind === "del" ? "old" : "new";
+        const targetLine = targetSide === "old" ? row.oldLine : row.newLine;
+        const isDrafting =
+          targetLine !== null &&
+          draftTarget?.line === targetLine &&
+          draftTarget.side === targetSide;
         return (
-          <div
-            key={index}
-            className={cn(
-              "grid grid-cols-[2.75rem_2.75rem_minmax(0,1fr)]",
-              row.kind === "add"
-                ? "bg-success/10 hover:bg-success/16"
-                : row.kind === "del"
-                  ? "bg-destructive/10 hover:bg-destructive/16"
-                  : "hover:bg-muted/30"
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className="forgebadger-tabular-nums px-1.5 text-right text-[10px] text-muted-foreground/50 select-none"
-            >
-              {row.oldLine ?? ""}
-            </span>
-            <span
-              aria-hidden="true"
-              className="forgebadger-tabular-nums border-r border-border/50 px-1.5 text-right text-[10px] text-muted-foreground/50 select-none"
-            >
-              {row.newLine ?? ""}
-            </span>
-            <span
+          <div key={index}>
+            <div
               className={cn(
-                "whitespace-pre-wrap break-all px-2.5",
+                "group grid grid-cols-[2.75rem_2.75rem_minmax(0,1fr)_auto]",
                 row.kind === "add"
-                  ? "text-success"
+                  ? "bg-success/10 hover:bg-success/16"
                   : row.kind === "del"
-                    ? "text-destructive"
-                    : "text-foreground/85"
+                    ? "bg-destructive/10 hover:bg-destructive/16"
+                    : "hover:bg-muted/30"
               )}
             >
-              {row.text || " "}
-            </span>
+              <span
+                aria-hidden="true"
+                className="forgebadger-tabular-nums px-1.5 text-right text-[10px] text-muted-foreground/50 select-none"
+              >
+                {row.oldLine ?? ""}
+              </span>
+              <span
+                aria-hidden="true"
+                className="forgebadger-tabular-nums border-r border-border/50 px-1.5 text-right text-[10px] text-muted-foreground/50 select-none"
+              >
+                {row.newLine ?? ""}
+              </span>
+              <span
+                className={cn(
+                  "whitespace-pre-wrap break-all px-2.5",
+                  row.kind === "add"
+                    ? "text-success"
+                    : row.kind === "del"
+                      ? "text-destructive"
+                      : "text-foreground/85"
+                )}
+              >
+                {row.text || " "}
+              </span>
+              {onAddComment && targetLine !== null ? (
+                <button
+                  type="button"
+                  aria-label={`${t("sessions.reviewAddComment")} ${targetSide} L${targetLine}`}
+                  className="mr-1.5 inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-muted hover:text-foreground"
+                  onClick={() => {
+                    setDraftTarget({
+                      line: targetLine,
+                      side: targetSide,
+                      snippet: row.text.replace(/^[+-]/, "").slice(0, 200),
+                    });
+                    setDraftText("");
+                  }}
+                >
+                  <MessageSquarePlus className="size-3" />
+                </button>
+              ) : null}
+            </div>
+            {targetLine !== null && (
+              <InlineLineComments
+                line={targetLine}
+                side={targetSide}
+                comments={comments}
+                isDrafting={isDrafting}
+                draftText={draftText}
+                onDraftChange={setDraftText}
+                onSubmitDraft={submitDraft}
+                onCancelDraft={() => setDraftTarget(null)}
+                onRemoveComment={onRemoveComment}
+              />
+            )}
           </div>
         );
       })}

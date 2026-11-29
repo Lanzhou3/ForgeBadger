@@ -8,11 +8,16 @@ import type { Database } from "../types.js";
 import { sessions, projects } from "../schema.js";
 
 export interface CreateSessionInput {
+  id?: string;
   projectId: string;
   name: string;
   aiTool: string;
   modelId?: string;
   workingDir: string;
+  workspaceKind?: "project" | "worktree";
+  workspaceBranch?: string | null;
+  workspaceBaseCommit?: string | null;
+  workspaceTargetBranch?: string | null;
   attachToken?: string;
   runtimeSessionName?: string;
   credentialMode?: SessionCredentialMode;
@@ -34,6 +39,10 @@ export interface Session {
   /** Native CLI session id used to resume the conversation on relaunch. */
   nativeSessionId: string | null;
   workingDir: string;
+  workspaceKind: "project" | "worktree";
+  workspaceBranch: string | null;
+  workspaceBaseCommit: string | null;
+  workspaceTargetBranch: string | null;
   credentialMode: SessionCredentialMode;
   apiKeyId: string | null;
   lastPrompt: string | null;
@@ -57,6 +66,10 @@ const sessionColumns = {
   runtimeSessionName: sessions.runtimeSessionName,
   nativeSessionId: sessions.nativeSessionId,
   workingDir: sessions.workingDir,
+  workspaceKind: sessions.workspaceKind,
+  workspaceBranch: sessions.workspaceBranch,
+  workspaceBaseCommit: sessions.workspaceBaseCommit,
+  workspaceTargetBranch: sessions.workspaceTargetBranch,
   credentialMode: sessions.credentialMode,
   lastPrompt: sessions.lastPrompt,
   apiKeyId: sessions.apiKeyId,
@@ -78,6 +91,7 @@ export class SessionRepository {
     const result = this.drizzle
       .insert(sessions)
       .values({
+        ...(input.id ? { id: input.id } : {}),
         userId: this.userId,
         projectId: input.projectId,
         name: input.name,
@@ -85,6 +99,10 @@ export class SessionRepository {
         modelId: input.modelId ?? null,
         attachToken: input.attachToken ?? "",
         workingDir: input.workingDir,
+        workspaceKind: input.workspaceKind ?? "project",
+        workspaceBranch: input.workspaceBranch ?? null,
+        workspaceBaseCommit: input.workspaceBaseCommit ?? null,
+        workspaceTargetBranch: input.workspaceTargetBranch ?? null,
         runtimeSessionName: input.runtimeSessionName ?? null,
         credentialMode: input.credentialMode ?? "host_environment",
         apiKeyId: input.apiKeyId ?? null
@@ -227,6 +245,10 @@ export class SessionRepository {
           attachToken: record.attachToken,
           runtimeSessionName: record.runtimeSessionName ?? null,
           workingDir: record.workingDir,
+          workspaceKind: record.workspaceKind ?? "project",
+          workspaceBranch: record.workspaceBranch ?? null,
+          workspaceBaseCommit: record.workspaceBaseCommit ?? null,
+          workspaceTargetBranch: record.workspaceTargetBranch ?? null,
           credentialMode: record.credentialMode,
           apiKeyId: record.apiKeyId ?? null,
           lastPrompt: record.lastPrompt ?? null,
@@ -252,6 +274,10 @@ export class SessionRepository {
         attachToken: record.attachToken,
         runtimeSessionName: record.runtimeSessionName ?? null,
         workingDir: record.workingDir,
+        workspaceKind: record.workspaceKind ?? "project",
+        workspaceBranch: record.workspaceBranch ?? null,
+        workspaceBaseCommit: record.workspaceBaseCommit ?? null,
+        workspaceTargetBranch: record.workspaceTargetBranch ?? null,
         credentialMode: record.credentialMode,
         apiKeyId: record.apiKeyId ?? null,
         lastPrompt: record.lastPrompt ?? null,

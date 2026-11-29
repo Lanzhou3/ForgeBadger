@@ -160,5 +160,6 @@
   "0159_copilot_inbox.sql": "43734c59bb2271090fa125e2744932ffe8352f0141c5462aa607b09f1adabc12",
   "0160_drop_copilot_goals.sql": "2483f2a8a9b5d5fc1031121673c7f22d29f50b2ae605942fbf15909d28c8c6be",
   "0162_copilot_project_memory.sql": "e06b0b6dd6374add688b60b0e7ce0b72643f555184e7f42f8bcb36085cd64d77",
-  "0161_copilot_conversation_todos.sql": "cd737f8f36aa4f0774434743612408a13b17fab4a54c97ccbc42d4984a854b21"
+  "0161_copilot_conversation_todos.sql": "cd737f8f36aa4f0774434743612408a13b17fab4a54c97ccbc42d4984a854b21",
+  "0163_session_worktrees.sql": "497e4a8617cca81a21615f5e04b93b416a35e7054d8ded247df17de5e4c8f69b"
 }

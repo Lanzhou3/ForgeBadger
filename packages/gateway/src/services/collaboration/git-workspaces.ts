@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, copyFileSync, rmdirSync, statSync, readFileSync, writeFileSync, unlinkSync, renameSync, rmSync, openSync, closeSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, copyFileSync, readdirSync, rmdirSync, statSync, readFileSync, writeFileSync, unlinkSync, renameSync, rmSync, openSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { safeResolve, validateProjectRoot } from "../../lib/safe-resolve.js";
 import { CollaborationError } from "./types.js";
 import type { InspectedWorktree, IntegrateWorktreeInput, ProvisionedWorktree, ProvisionWorktreeInput } from "./runtime-types.js";
@@ -259,12 +259,18 @@ export async function isRepositoryGitIdle(sourcePath: string): Promise<boolean> 
 
 // Integration branch of a goal or a fleet scope (task branches are `goal-task-` and never match).
 const GOAL_BRANCH = /^forgebadger\/(?:goal|fleet)-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const SESSION_BRANCH = /^forgebadger\/session-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const GOAL_IDENTITY = ["-c", "user.name=ForgeBadger Goal", "-c", "user.email=forgebadger@localhost"];
 
 export interface GoalWorktreeChange { status: "added" | "modified" | "deleted"; path: string }
 
 function goalBranch(value: string): string {
   if (!GOAL_BRANCH.test(value)) fail("Invalid goal workspace branch");
+  return value;
+}
+
+function sessionBranch(value: string): string {
+  if (!SESSION_BRANCH.test(value)) fail("Invalid session workspace branch");
   return value;
 }
 
@@ -331,6 +337,10 @@ export async function commitGoalWorktree(input: { path: string; branch: string; 
   return commitPendingEdits(input.path, goalBranch(input.branch), input.message, input.excludePaths);
 }
 
+export async function commitSessionWorktree(input: { path: string; branch: string; message: string; excludePaths: readonly string[] }): Promise<string | undefined> {
+  return commitPendingEdits(input.path, sessionBranch(input.branch), input.message, input.excludePaths);
+}
+
 async function commitPendingEdits(path: string, branch: string, message: string, excludePaths: readonly string[]): Promise<string | undefined> {
   await repository(path);
   if (await currentBranch(path) !== branch) fail("Goal workspace branch changed");
@@ -342,28 +352,23 @@ async function commitPendingEdits(path: string, branch: string, message: string,
 
 export interface GoalIntegration { commit: string; previous: string; changes: GoalWorktreeChange[] }
 
-/**
- * Fast-forward the source branch to the goal branch. A source head that moved
- * since the fork is merged into the goal branch first (conflicts abort it and
- * are reported by path). Overlapping uncommitted source edits and committed
- * managed paths are refused rather than overwritten.
- */
-export async function integrateGoalWorktree(input: { sourcePath: string; path: string; branch: string; targetBranch: string; excludePaths: readonly string[] }): Promise<GoalIntegration> {
-  const branch = goalBranch(input.branch);
+async function integrateManagedBranchWorktree(
+  branch: string,
+  input: { sourcePath: string; path: string; targetBranch: string; excludePaths: readonly string[] }
+): Promise<GoalIntegration> {
   return locked(input.sourcePath, async (common) => {
-    if ((await repository(input.path)).common !== common) fail("Goal workspace belongs to another repository");
+    if ((await repository(input.path)).common !== common) fail("Managed workspace belongs to another repository");
     const sourceBranch = await currentBranch(input.sourcePath);
     if (sourceBranch !== input.targetBranch) fail(`Project is on branch '${sourceBranch}', not '${input.targetBranch}'; switch back before merging`);
-    if (await currentBranch(input.path) !== branch) fail("Goal workspace branch changed");
+    if (await currentBranch(input.path) !== branch) fail("Managed workspace branch changed");
     if ((await git(input.path, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", ...excludePathspecs(input.excludePaths)])).length) {
-      fail("Goal workspace has uncommitted changes");
+      fail("Managed workspace has uncommitted changes");
     }
     const previous = await head(input.sourcePath);
     let tip = await head(input.path);
-    // Nothing of the goal's own to bring over (the project may have moved on):
+    // Nothing of the branch's own to bring over (the project may have moved on):
     // never manufacture an empty merge commit on the owner's branch.
     if (tip === previous || await isAncestor(input.path, tip, previous)) {
-      // Keep the goal branch on the advanced merge base so later diffs stay forward-only.
       if (tip !== previous) {
         await restoreManagedPaths(input.path, input.excludePaths);
         await git(input.path, ["merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--no-stat", "--", previous]);
@@ -384,7 +389,7 @@ export async function integrateGoalWorktree(input: { sourcePath: string; path: s
     }
     const changes = parseNameStatus(await git(input.sourcePath, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", previous, tip, "--"]));
     const managed = changes.filter((change) => input.excludePaths.includes(change.path)).map((change) => change.path);
-    if (managed.length) fail(`Goal branch commits CLI-managed files: ${managed.join(", ")}`);
+    if (managed.length) fail(`Managed branch commits excluded files: ${managed.join(", ")}`);
     const touched = new Set(changes.map((change) => change.path));
     const overlap = porcelainPaths(await git(input.sourcePath, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]))
       .filter((path) => touched.has(path));
@@ -392,6 +397,54 @@ export async function integrateGoalWorktree(input: { sourcePath: string; path: s
     await git(input.sourcePath, ["merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--no-stat", "--", tip]);
     if (await head(input.sourcePath) !== tip) fail("Project commit changed during merge");
     return { commit: tip, previous, changes };
+  });
+}
+
+/**
+ * Fast-forward the source branch to the goal branch. A source head that moved
+ * since the fork is merged into the goal branch first (conflicts abort it and
+ * are reported by path). Overlapping uncommitted source edits and committed
+ * managed paths are refused rather than overwritten.
+ */
+export async function integrateGoalWorktree(input: { sourcePath: string; path: string; branch: string; targetBranch: string; excludePaths: readonly string[] }): Promise<GoalIntegration> {
+  return integrateManagedBranchWorktree(goalBranch(input.branch), input);
+}
+
+export async function integrateSessionWorktree(input: { sourcePath: string; path: string; branch: string; targetBranch: string; excludePaths: readonly string[] }): Promise<GoalIntegration> {
+  return integrateManagedBranchWorktree(sessionBranch(input.branch), input);
+}
+
+export async function removeSessionWorktree(input: {
+  sourcePath: string;
+  path: string;
+  branch: string;
+  excludePaths: readonly string[];
+  force?: boolean;
+}): Promise<void> {
+  const branch = sessionBranch(input.branch);
+  await locked(input.sourcePath, async (common) => {
+    let present = true;
+    try {
+      if (lstatSync(input.path).isSymbolicLink()) fail("Session workspace must not be a symlink");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      present = false;
+    }
+    if (present) {
+      if (input.path === input.sourcePath || (await repository(input.path)).common !== common) {
+        fail("Invalid session workspace repository");
+      }
+      const current = await currentBranch(input.path);
+      if (current !== branch && !input.force) {
+        fail("Session workspace branch changed");
+      }
+      if (!input.force) {
+        const dirty = (await git(input.path, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", ...excludePathspecs(input.excludePaths)])).length > 0;
+        if (dirty) fail("Session workspace has uncommitted changes");
+      }
+      await git(input.sourcePath, ["worktree", "remove", "--force", "--", input.path]);
+    }
+    await git(input.sourcePath, ["worktree", "prune"]);
   });
 }
 
@@ -786,4 +839,388 @@ export async function removeIntegratedGoalTaskWorktree(input: { goalPath: string
     if (hasBranch) await git(input.goalPath, ["branch", "-D", "--", branch]);
     return "removed";
   });
+}
+
+// ---------------------------------------------------------------------------
+// Session checkpoints (refs/forgebadger/checkpoints/<sessionId>/<seq>) & push
+// ---------------------------------------------------------------------------
+
+const CHECKPOINT_REF_PREFIX = "refs/forgebadger/checkpoints/";
+const REMOTE_NAME = /^[a-zA-Z0-9._-]+$/;
+
+export interface WorkspaceCheckpoint {
+  seq: number;
+  ref: string;
+  commit: string;
+  tree: string;
+  label: string;
+  createdAt: number;
+}
+
+function checkpointPrefix(sessionId: string): string {
+  if (!UUID.test(sessionId)) fail("Invalid session UUID for checkpoint");
+  return `${CHECKPOINT_REF_PREFIX}${sessionId}/`;
+}
+
+function checkpointRef(sessionId: string, seq: number): string {
+  if (!Number.isInteger(seq) || seq < 1) fail("Invalid checkpoint sequence number");
+  return `${checkpointPrefix(sessionId)}${String(seq).padStart(4, "0")}`;
+}
+
+function sanitizeCheckpointLabel(label: string | undefined, seq: number): string {
+  const cleaned = (label ?? "").replace(/[\r\n\0]+/g, " ").trim().slice(0, 160);
+  return cleaned || `Checkpoint #${seq}`;
+}
+
+async function listCheckpointsUnlocked(path: string, sessionId: string): Promise<WorkspaceCheckpoint[]> {
+  const prefix = checkpointPrefix(sessionId);
+  const raw = await git(path, [
+    "for-each-ref",
+    "--sort=-refname",
+    "--format=%(refname)%1f%(objectname)%1f%(tree)%1f%(committerdate:unix)%1f%(subject)",
+    prefix,
+  ]);
+  const results: WorkspaceCheckpoint[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const [ref = "", commit = "", tree = "", unixStr = "0", ...subjectParts] = line.split("\x1f");
+    const tail = ref.slice(prefix.length);
+    const seq = Number.parseInt(tail, 10);
+    if (!Number.isInteger(seq) || seq < 1 || !COMMIT.test(commit) || !COMMIT.test(tree)) continue;
+    const unixSec = Number.parseInt(unixStr, 10);
+    results.push({
+      seq,
+      ref,
+      commit,
+      tree,
+      label: subjectParts.join("\x1f") || `Checkpoint #${seq}`,
+      createdAt: Number.isFinite(unixSec) ? unixSec * 1000 : Date.now(),
+    });
+  }
+  return results.sort((a, b) => b.seq - a.seq);
+}
+
+export async function listWorkspaceCheckpoints(input: {
+  path: string;
+  sessionId: string;
+}): Promise<WorkspaceCheckpoint[]> {
+  await repository(input.path);
+  return listCheckpointsUnlocked(input.path, input.sessionId);
+}
+
+async function createCheckpointLocked(input: {
+  path: string;
+  sessionId: string;
+  label?: string;
+  excludePaths: readonly string[];
+  deduplicate?: boolean;
+  maxCheckpoints?: number;
+}): Promise<{ checkpoint: WorkspaceCheckpoint; created: boolean }> {
+  const parent = await head(input.path);
+  const existing = await listCheckpointsUnlocked(input.path, input.sessionId);
+  const dir = mkdtempSync(join(tmpdir(), "fb-ckpt-"));
+  let tree: string;
+  try {
+    const index = join(dir, "index");
+    const env = { GIT_INDEX_FILE: index };
+    await git(input.path, ["read-tree", parent], undefined, env);
+    await git(input.path, ["add", "-A", ...excludePathspecs(input.excludePaths)], undefined, env);
+    tree = commitArgument((await git(input.path, ["write-tree"], undefined, env)).trim());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  if (input.deduplicate && existing[0] && existing[0].tree === tree) {
+    return { checkpoint: existing[0], created: false };
+  }
+
+  const nextSeq = (existing[0]?.seq ?? 0) + 1;
+  const ref = checkpointRef(input.sessionId, nextSeq);
+  const label = sanitizeCheckpointLabel(input.label, nextSeq);
+  const commit = commitArgument(
+    (await git(input.path, [...GOAL_IDENTITY, "commit-tree", tree, "-p", parent, "-m", label])).trim(),
+  );
+  await git(input.path, ["update-ref", ref, commit]);
+
+  const maxKeep = Math.max(1, Math.min(200, input.maxCheckpoints ?? 50));
+  if (existing.length + 1 > maxKeep) {
+    const stale = existing.slice(maxKeep - 1);
+    for (const item of stale) {
+      await git(input.path, ["update-ref", "-d", item.ref]).catch(() => undefined);
+    }
+  }
+
+  const refreshed = await listCheckpointsUnlocked(input.path, input.sessionId);
+  const created = refreshed.find((entry) => entry.seq === nextSeq) ?? {
+    seq: nextSeq,
+    ref,
+    commit,
+    tree,
+    label,
+    createdAt: Date.now(),
+  };
+  return { checkpoint: created, created: true };
+}
+
+export async function createWorkspaceCheckpoint(input: {
+  path: string;
+  sessionId: string;
+  label?: string;
+  excludePaths: readonly string[];
+  deduplicate?: boolean;
+  maxCheckpoints?: number;
+}): Promise<{ checkpoint: WorkspaceCheckpoint; created: boolean }> {
+  checkpointPrefix(input.sessionId);
+  return locked(input.path, async () => createCheckpointLocked(input));
+}
+
+function pruneEmptyParentDirs(root: string, filePath: string): void {
+  const canonical = canonicalRoot(root);
+  let current = dirname(safeResolve(canonical, filePath));
+  while (current !== canonical && current.startsWith(`${canonical}${sep}`)) {
+    try {
+      if (readdirSync(current).length > 0) break;
+      rmdirSync(current);
+      current = dirname(current);
+    } catch {
+      break;
+    }
+  }
+}
+
+export async function restoreWorkspaceCheckpoint(input: {
+  path: string;
+  sessionId: string;
+  seq: number;
+  excludePaths: readonly string[];
+}): Promise<{ restored: WorkspaceCheckpoint; backupCheckpoint: WorkspaceCheckpoint }> {
+  const targetRef = checkpointRef(input.sessionId, input.seq);
+  return locked(input.path, async () => {
+    const existing = await listCheckpointsUnlocked(input.path, input.sessionId);
+    const target = existing.find((entry) => entry.ref === targetRef);
+    if (!target) {
+      throw new CollaborationError(404, "CHECKPOINT_NOT_FOUND", `Checkpoint #${input.seq} not found`);
+    }
+
+    const backup = await createCheckpointLocked({
+      path: input.path,
+      sessionId: input.sessionId,
+      label: `Auto-backup before restoring #${input.seq}`,
+      excludePaths: input.excludePaths,
+      deduplicate: true,
+    });
+
+    const targetFiles = new Set(
+      (await git(input.path, ["ls-tree", "-r", "--name-only", "-z", target.commit]))
+        .split("\0")
+        .filter(Boolean),
+    );
+    const excluded = new Set(input.excludePaths.map((p) => p.replace(/\\/gu, "/")));
+    const currentTracked = (await git(input.path, ["ls-files", "-z", ...excludePathspecs(input.excludePaths)]))
+      .split("\0")
+      .filter(Boolean);
+    const currentUntracked = (
+      await git(input.path, ["ls-files", "--others", "--exclude-standard", "-z", ...excludePathspecs(input.excludePaths)])
+    )
+      .split("\0")
+      .filter(Boolean);
+
+    for (const rel of new Set([...currentTracked, ...currentUntracked])) {
+      if (targetFiles.has(rel) || excluded.has(rel)) continue;
+      const abs = safeResolve(input.path, rel);
+      try {
+        const st = lstatSync(abs);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          unlinkSync(abs);
+          pruneEmptyParentDirs(input.path, rel);
+        }
+      } catch {
+        // Ignore already-absent files.
+      }
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), "fb-restore-"));
+    try {
+      const index = join(dir, "index");
+      const env = { GIT_INDEX_FILE: index };
+      await git(input.path, ["read-tree", target.commit], undefined, env);
+      await git(input.path, ["checkout-index", "-a", "-f"], undefined, env);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    await git(input.path, ["reset", "--mixed", "--quiet", "HEAD"]);
+    return { restored: target, backupCheckpoint: backup.checkpoint };
+  });
+}
+
+export function deriveGithubCompareUrl(
+  remoteUrl: string,
+  targetBranch: string,
+  branch: string,
+): string | undefined {
+  const trimmed = remoteUrl.trim();
+  const match =
+    /^https?:\/\/github\.com\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+?)(?:\.git)?\/?$/i.exec(trimmed) ??
+    /^git@github\.com:([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+?)(?:\.git)?$/i.exec(trimmed) ??
+    /^ssh:\/\/git@github\.com\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+?)(?:\.git)?\/?$/i.exec(trimmed);
+  if (!match?.[1] || !match[2]) return undefined;
+  const owner = match[1];
+  const repo = match[2];
+  return `https://github.com/${owner}/${repo}/compare/${encodeURIComponent(targetBranch)}...${encodeURIComponent(branch)}?expand=1`;
+}
+
+export async function pushSessionWorktreeBranch(input: {
+  path: string;
+  branch: string;
+  targetBranch: string;
+  remote?: string;
+}): Promise<{ branch: string; remote: string; commit: string; compareUrl?: string }> {
+  const branch = sessionBranch(input.branch);
+  const remote = input.remote?.trim() || "origin";
+  if (!REMOTE_NAME.test(remote)) fail("Invalid git remote name");
+  await repository(input.path);
+  if (await currentBranch(input.path) !== branch) fail("Session workspace branch changed");
+
+  let remoteUrl: string;
+  try {
+    remoteUrl = (await git(input.path, ["remote", "get-url", "--", remote])).trim();
+  } catch {
+    throw new CollaborationError(409, "GIT_REMOTE_NOT_CONFIGURED", `Git remote '${remote}' is not configured`);
+  }
+
+  await new Promise<void>((resolvePush, rejectPush) => {
+    execFile(
+      "git",
+      [...GIT_SAFETY_ARGS, "push", "--set-upstream", "--", remote, branch],
+      {
+        cwd: input.path,
+        env: gitEnv(),
+        timeout: 30_000,
+        maxBuffer: MAX_GIT_OUTPUT,
+        encoding: "utf8",
+      },
+      (error, _stdout, stderr) => {
+        if (error) {
+          const detail = typeof stderr === "string" && stderr.trim() ? stderr.trim().slice(0, 300) : error.message;
+          rejectPush(new CollaborationError(409, "GIT_PUSH_FAILED", `Git push failed: ${detail}`));
+          return;
+        }
+        resolvePush();
+      },
+    );
+  });
+
+  const commit = await head(input.path);
+  const compareUrl = deriveGithubCompareUrl(remoteUrl, input.targetBranch, branch);
+  return {
+    branch,
+    remote,
+    commit,
+    ...(compareUrl ? { compareUrl } : {}),
+  };
+}
+
+export async function readGitHeadCommit(sourcePath: string): Promise<{ commit: string; branch: string }> {
+  const canonical = canonicalRoot(sourcePath);
+  await repository(canonical);
+  const commit = await head(canonical);
+  const branch = await currentBranch(canonical);
+  return { commit, branch };
+}
+
+export async function provisionDetachedWorktree(input: {
+  sourcePath: string;
+  targetPath: string;
+  baseCommit?: string;
+}): Promise<{ path: string; baseCommit: string; targetBranch: string }> {
+  const sourcePath = canonicalRoot(input.sourcePath);
+  const parentDir = canonicalRoot(dirname(input.targetPath));
+  const relParent = relative(sourcePath, parentDir);
+  if (!relParent || (!relParent.startsWith(`..${sep}`) && relParent !== ".." && !isAbsolute(relParent))) {
+    fail("Managed workspaces must be outside the source repository");
+  }
+
+  return locked(sourcePath, async () => {
+    try {
+      lstatSync(input.targetPath);
+      fail("Workspace target already exists");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+
+    const targetBranch = await currentBranch(sourcePath);
+    const baseCommit = input.baseCommit ? commitArgument(input.baseCommit) : await head(sourcePath);
+    if ((await git(sourcePath, ["rev-parse", "--verify", `${baseCommit}^{commit}`])).trim() !== baseCommit) {
+      fail("Base must be an exact commit, not a tag object");
+    }
+
+    await git(sourcePath, ["worktree", "add", "--detach", "--", input.targetPath, baseCommit]);
+    const finalPath = canonicalRoot(input.targetPath);
+    return { path: finalPath, baseCommit, targetBranch };
+  });
+}
+
+export async function adoptDetachedWorktree(input: {
+  sourcePath: string;
+  warmPath: string;
+  finalPath: string;
+  branch: string;
+}): Promise<{ path: string; branch: string; baseCommit: string; targetBranch: string }> {
+  const sourcePath = canonicalRoot(input.sourcePath);
+  const warmPath = canonicalRoot(input.warmPath);
+  const finalParent = canonicalRoot(dirname(input.finalPath));
+  const relParent = relative(sourcePath, finalParent);
+  if (!relParent || (!relParent.startsWith(`..${sep}`) && relParent !== ".." && !isAbsolute(relParent))) {
+    fail("Managed workspaces must be outside the source repository");
+  }
+  const hasAllowedPrefix = WORKTREE_BRANCH_PREFIXES.some((prefix) => input.branch.startsWith(prefix));
+  if (!hasAllowedPrefix || !/^[a-zA-Z0-9._/-]+$/u.test(input.branch)) {
+    fail("Invalid managed workspace branch");
+  }
+
+  return locked(sourcePath, async () => {
+    try {
+      lstatSync(input.finalPath);
+      fail("Workspace target already exists");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+
+    const baseCommit = await head(warmPath);
+    const targetBranch = await currentBranch(sourcePath);
+    await git(sourcePath, ["worktree", "move", "--", warmPath, input.finalPath]);
+    const resolvedFinal = canonicalRoot(input.finalPath);
+    await git(resolvedFinal, ["checkout", "-b", input.branch]);
+    return { path: resolvedFinal, branch: input.branch, baseCommit, targetBranch };
+  });
+}
+
+export async function removeDetachedWorktree(input: {
+  sourcePath: string;
+  worktreePath: string;
+}): Promise<void> {
+  const sourcePath = canonicalRoot(input.sourcePath);
+  await locked(sourcePath, async () => {
+    if (lstatSyncSafe(input.worktreePath)) {
+      try {
+        await git(sourcePath, ["worktree", "remove", "--force", "--", input.worktreePath]);
+      } catch {
+        // Fall through to rmSync + prune when directory is corrupt or no longer registered.
+      }
+      if (lstatSyncSafe(input.worktreePath)) {
+        rmSync(input.worktreePath, { recursive: true, force: true });
+      }
+    }
+    await git(sourcePath, ["worktree", "prune"]);
+  });
+}
+
+function lstatSyncSafe(target: string): boolean {
+  try {
+    lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
 }

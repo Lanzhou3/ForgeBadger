@@ -53,6 +53,12 @@ import {
 import { recordActivity } from "../services/activity-events.js";
 import { buildConfigSyncSummary, buildProjectConfigRenderPlan } from "../services/project-config-render.js";
 import { extractProjectTemplate } from "../services/project-template-extract.js";
+import { inspectProjectWorkspace, SessionWorktreeError } from "../services/session-worktrees.js";
+import {
+  drainProjectWorktreePool,
+  inspectProjectWorktreePool,
+  warmProjectPool,
+} from "../services/worktree-pool.js";
 export {
   buildConfigSyncSummary,
   buildProjectConfigRenderPlan
@@ -1173,6 +1179,86 @@ export function createProjectRoutes(
         code: 1,
         message: error instanceof Error ? error.message : "Workspace rename failed"
       });
+    }
+  });
+
+  router.get("/:id/workspace-config", (req, res) => {
+    const userId = (req as unknown as AuthenticatedRequest).userId;
+    const project = new ProjectRepository(db, userId).getById(req.params.id);
+    if (!project) {
+      res.status(404).json({ code: 1, message: "Project not found" });
+      return;
+    }
+    const workspace = inspectProjectWorkspace(db, userId, project);
+    res.json({
+      code: 0,
+      data: {
+        projectId: project.id,
+        workspace
+      },
+      message: ""
+    });
+  });
+
+  router.get("/:id/worktree-pool", async (req, res) => {
+    const userId = (req as unknown as AuthenticatedRequest).userId;
+    const project = new ProjectRepository(db, userId).getById(req.params.id);
+    if (!project) {
+      res.status(404).json({ code: 1, message: "Project not found" });
+      return;
+    }
+    try {
+      const pool = await inspectProjectWorktreePool(db, userId, project);
+      res.json({ code: 0, data: { pool }, message: "" });
+    } catch (error) {
+      if (error instanceof SessionWorktreeError) {
+        res.status(error.httpStatus).json({ code: 1, message: error.message, details: { code: error.code } });
+        return;
+      }
+      res.status(400).json({ code: 1, message: error instanceof Error ? error.message : "Worktree pool inspection failed" });
+    }
+  });
+
+  router.post("/:id/worktree-pool/warm", async (req, res) => {
+    const userId = (req as unknown as AuthenticatedRequest).userId;
+    const parsed = z.object({ size: z.number().int().min(0).max(3).optional() }).strict().safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ code: 1, message: "Invalid pool warm payload" });
+      return;
+    }
+    const project = new ProjectRepository(db, userId).getById(req.params.id);
+    if (!project) {
+      res.status(404).json({ code: 1, message: "Project not found" });
+      return;
+    }
+    try {
+      const pool = await warmProjectPool(db, userId, project, parsed.data.size);
+      res.json({ code: 0, data: { pool }, message: "" });
+    } catch (error) {
+      if (error instanceof SessionWorktreeError) {
+        res.status(error.httpStatus).json({ code: 1, message: error.message, details: { code: error.code } });
+        return;
+      }
+      res.status(400).json({ code: 1, message: error instanceof Error ? error.message : "Worktree pool warm failed" });
+    }
+  });
+
+  router.delete("/:id/worktree-pool", async (req, res) => {
+    const userId = (req as unknown as AuthenticatedRequest).userId;
+    const project = new ProjectRepository(db, userId).getById(req.params.id);
+    if (!project) {
+      res.status(404).json({ code: 1, message: "Project not found" });
+      return;
+    }
+    try {
+      const result = await drainProjectWorktreePool(db, userId, project);
+      res.json({ code: 0, data: result, message: "" });
+    } catch (error) {
+      if (error instanceof SessionWorktreeError) {
+        res.status(error.httpStatus).json({ code: 1, message: error.message, details: { code: error.code } });
+        return;
+      }
+      res.status(400).json({ code: 1, message: error instanceof Error ? error.message : "Worktree pool drain failed" });
     }
   });
 

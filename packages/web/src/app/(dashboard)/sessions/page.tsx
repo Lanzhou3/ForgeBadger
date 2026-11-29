@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, FolderOpen, Plus, TerminalSquare, Trash2 } from "lucide-react";
+import { AlertTriangle, Flag, FolderOpen, Plus, TerminalSquare, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,7 @@ import { SessionBoard, SessionBoardSkeleton } from "@/components/sessions/Sessio
 import { SessionBoardListView } from "@/components/sessions/SessionBoardListView";
 import { SessionBoardToolbar } from "@/components/sessions/SessionBoardToolbar";
 import { SessionLaunchDialog } from "@/components/sessions/session-launch-dialog";
+import { SessionRaceDialog } from "@/components/sessions/SessionRaceDialog";
 import { useSessionLastPrompts } from "@/components/sessions/use-session-last-prompts";
 import { useSessionBoardPrefs } from "@/components/sessions/use-session-board-prefs";
 import { applyColumnOrder } from "@/components/sessions/session-board-prefs";
@@ -62,6 +63,7 @@ export default function SessionsPage() {
   });
   const [clearStoppedOpen, setClearStoppedOpen] = useState(false);
   const [forceDeleteId, setForceDeleteId] = useState<string | null>(null);
+  const [raceDialogOpen, setRaceDialogOpen] = useState(false);
   const workStates = useSessionWorkStates();
   const { data, isLoading, isFetching, isError } = useQuery({
     queryKey: ["sessions-board"],
@@ -322,6 +324,16 @@ export default function SessionsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {hasProjects && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setRaceDialogOpen(true)}
+            >
+              <Flag className="size-4" />
+              {t("sessions.raceMode")}
+            </Button>
+          )}
           {sessions.length > 0 && (
             <Button size="sm" variant="outline" disabled={actionPending || isFetching || isError || stoppedSessions.length === 0} onClick={() => setClearStoppedOpen(true)}>
               <Trash2 className="size-4" />
@@ -485,6 +497,13 @@ export default function SessionsPage() {
           refreshSessions();
           openSession(session);
         }}
+      />
+
+      <SessionRaceDialog
+        open={raceDialogOpen}
+        onOpenChange={setRaceDialogOpen}
+        projects={projects}
+        onRaceChanged={refreshSessions}
       />
 
       <Dialog open={clearStoppedOpen} onOpenChange={(open) => { if (!clearStoppedMutation.isPending) setClearStoppedOpen(open); }}>

@@ -5,12 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GitChangesPanel } from "./git-changes-panel";
 import {
+  cleanupSessionWorktree,
   commitProjectGitChanges,
+  commitSessionGitChanges,
+  createSessionCheckpoint,
   discardProjectGitFile,
+  discardSessionGitFile,
   getProjectGitChanges,
   getProjectGitFileDiff,
+  getSessionGitChanges,
+  getSessionGitFileDiff,
+  listSessionCheckpoints,
+  mergeSessionWorktree,
+  pushSessionWorktree,
+  restoreSessionCheckpoint,
+  sendSessionReviewFeedback,
   stageProjectGitFiles,
+  stageSessionGitFiles,
   unstageProjectGitFiles,
+  unstageSessionGitFiles,
   type ProjectGitChanges,
 } from "@/lib/api";
 import { LanguageProvider } from "@/hooks/use-language";
@@ -22,6 +35,19 @@ vi.mock("@/lib/api", () => ({
   unstageProjectGitFiles: vi.fn(),
   commitProjectGitChanges: vi.fn(),
   discardProjectGitFile: vi.fn(),
+  getSessionGitChanges: vi.fn(),
+  getSessionGitFileDiff: vi.fn(),
+  stageSessionGitFiles: vi.fn(),
+  unstageSessionGitFiles: vi.fn(),
+  commitSessionGitChanges: vi.fn(),
+  discardSessionGitFile: vi.fn(),
+  mergeSessionWorktree: vi.fn(),
+  cleanupSessionWorktree: vi.fn(),
+  pushSessionWorktree: vi.fn(),
+  listSessionCheckpoints: vi.fn(),
+  createSessionCheckpoint: vi.fn(),
+  restoreSessionCheckpoint: vi.fn(),
+  sendSessionReviewFeedback: vi.fn(),
 }));
 
 const clients: QueryClient[] = [];
@@ -234,5 +260,186 @@ describe("GitChangesPanel", () => {
     await screen.findByText("feat/vibe");
     const stageAll = screen.getByRole("button", { name: "Stage all" }) as HTMLButtonElement;
     expect(stageAll.disabled).toBe(false);
+  });
+
+  it("routes worktree sessions through session-scoped git endpoints and supports merge/cleanup", async () => {
+    vi.mocked(listSessionCheckpoints).mockResolvedValue([]);
+    vi.mocked(getSessionGitChanges).mockResolvedValue({
+      isGitRepo: true,
+      branch: "forgebadger/session-s1",
+      changed: [{ path: "src/index.ts", status: " M", staged: false }],
+      commits: [],
+    });
+    vi.mocked(mergeSessionWorktree).mockResolvedValue({
+      sessionId: "s1",
+      merge: {
+        commit: "abc123",
+        previous: "def456",
+        changes: [{ status: "modified", path: "src/index.ts" }],
+        branch: "forgebadger/session-s1",
+        targetBranch: "main",
+        committedPending: true,
+      },
+    });
+    vi.mocked(cleanupSessionWorktree).mockResolvedValue({
+      sessionId: "s1",
+      removed: true,
+      branch: "forgebadger/session-s1",
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    clients.push(client);
+    render(
+      <QueryClientProvider client={client}>
+        <LanguageProvider>
+          <GitChangesPanel
+            projectId="project-one"
+            sessionId="s1"
+            workspaceKind="worktree"
+            workspaceBranch="forgebadger/session-s1"
+            workspaceTargetBranch="main"
+            sessionStopped
+          />
+        </LanguageProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("forgebadger/session-s1");
+    expect(getSessionGitChanges).toHaveBeenCalledWith("s1");
+    expect(getProjectGitChanges).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Merge to main" }));
+    const mergeDialog = await screen.findByRole("dialog");
+    fireEvent.click(within(mergeDialog).getByRole("button", { name: "Merge to main" }));
+    await waitFor(() => expect(mergeSessionWorktree).toHaveBeenCalledWith("s1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Clean up" }));
+    const cleanupDialog = await screen.findByRole("dialog");
+    fireEvent.click(within(cleanupDialog).getByRole("button", { name: "Clean up" }));
+    await waitFor(() => expect(cleanupSessionWorktree).toHaveBeenCalledWith("s1"));
+  });
+
+  it("supports inline diff review comments, checkpoints, and worktree push/PR link", async () => {
+    vi.mocked(getSessionGitChanges).mockResolvedValue({
+      isGitRepo: true,
+      branch: "forgebadger/session-s2",
+      changed: [{ path: "src/app.ts", status: " M", staged: false }],
+      commits: [],
+    });
+    vi.mocked(getSessionGitFileDiff).mockResolvedValue({
+      path: "src/app.ts",
+      kind: "diff",
+      diff: "@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;",
+      truncated: false,
+    });
+    vi.mocked(listSessionCheckpoints).mockResolvedValue([
+      {
+        seq: 1,
+        ref: "refs/forgebadger/checkpoints/s2/0001",
+        commit: "a".repeat(40),
+        tree: "b".repeat(40),
+        label: "Initial snapshot",
+        createdAt: Date.now(),
+      },
+    ]);
+    vi.mocked(createSessionCheckpoint).mockResolvedValue({
+      sessionId: "s2",
+      created: true,
+      checkpoint: {
+        seq: 2,
+        ref: "refs/forgebadger/checkpoints/s2/0002",
+        commit: "c".repeat(40),
+        tree: "d".repeat(40),
+        label: "Checkpoint #2",
+        createdAt: Date.now(),
+      },
+    });
+    vi.mocked(restoreSessionCheckpoint).mockResolvedValue({
+      sessionId: "s2",
+      restored: {
+        seq: 1,
+        ref: "refs/forgebadger/checkpoints/s2/0001",
+        commit: "a".repeat(40),
+        tree: "b".repeat(40),
+        label: "Initial snapshot",
+        createdAt: Date.now(),
+      },
+      backupCheckpoint: {
+        seq: 2,
+        ref: "refs/forgebadger/checkpoints/s2/0002",
+        commit: "c".repeat(40),
+        tree: "d".repeat(40),
+        label: "Auto-backup before restoring #1",
+        createdAt: Date.now(),
+      },
+    });
+    vi.mocked(pushSessionWorktree).mockResolvedValue({
+      sessionId: "s2",
+      push: {
+        branch: "forgebadger/session-s2",
+        remote: "origin",
+        commit: "e".repeat(40),
+        compareUrl: "https://github.com/org/repo/compare/main...forgebadger%2Fsession-s2?expand=1",
+        committedPending: true,
+      },
+    });
+    vi.mocked(sendSessionReviewFeedback).mockResolvedValue({
+      sessionId: "s2",
+      delivered: true,
+      commentCount: 1,
+      markdown: "ok",
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    clients.push(client);
+    render(
+      <QueryClientProvider client={client}>
+        <LanguageProvider>
+          <GitChangesPanel
+            projectId="project-one"
+            sessionId="s2"
+            sessionAiTool="claude"
+            workspaceKind="worktree"
+            workspaceBranch="forgebadger/session-s2"
+            workspaceTargetBranch="main"
+            sessionStopped={false}
+          />
+        </LanguageProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("Initial snapshot");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save snapshot" }));
+    await waitFor(() => expect(createSessionCheckpoint).toHaveBeenCalledWith("s2"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    const restoreDialog = await screen.findByRole("dialog");
+    fireEvent.click(within(restoreDialog).getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(restoreSessionCheckpoint).toHaveBeenCalledWith("s2", 1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Push / PR" }));
+    await waitFor(() => expect(pushSessionWorktree).toHaveBeenCalledWith("s2"));
+    expect(await screen.findByRole("link", { name: "Open PR" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /src\/app\.ts/ }));
+    const addCommentBtn = await screen.findByRole("button", { name: "Add line comment new L1" });
+    fireEvent.click(addCommentBtn);
+    const commentInput = await screen.findByPlaceholderText(/Write change request/);
+    fireEvent.change(commentInput, { target: { value: "Use const a = 3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add comment" }));
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Send to session (1)" })[0]!);
+    await waitFor(() =>
+      expect(sendSessionReviewFeedback).toHaveBeenCalledWith("s2", {
+        comments: [
+          expect.objectContaining({
+            path: "src/app.ts",
+            line: 1,
+            body: "Use const a = 3",
+          }),
+        ],
+      }),
+    );
   });
 });
