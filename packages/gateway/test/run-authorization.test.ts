@@ -124,7 +124,7 @@ it('user message authorization matches run id, edit message id, and active conve
 
 function surfaceRegistry(): AgentToolRegistry {
   const risks: Record<string, string> = {
-    load_skill: 'read', takeover_session: 'operate', get_usage_summary: 'read', get_project: 'read',
+    load_skill: 'read', list_playbooks: 'read', stop_session: 'operate', get_usage_summary: 'read', get_project: 'read',
     write_memory: 'operate', mcp_query: 'read', update_project: 'operate', list_projects: 'read',
   };
   const tools = new Map(Object.entries(risks).map(([name, risk]) => [name, { risk } as never]));
@@ -139,11 +139,12 @@ it('computeToolSurface names the excluding layer for every plane', () => {
   const layersOf = (input: Parameters<typeof computeToolSurface>[0], toolName: string) =>
     computeToolSurface(input, { registry, hasSessionManager: false }).exclusions.filter(exclusion => exclusion.toolName === toolName).map(exclusion => exclusion.layer);
   assert.deepEqual(layersOf({}, 'load_skill'), ['retired']);
-  assert.deepEqual(layersOf({ source: 'scheduled' }, 'takeover_session'), ['scheduled-readonly', 'session-runtime']);
+  assert.deepEqual(layersOf({}, 'list_playbooks'), ['retired'], 'MCP-only tools stay out of the Copilot catalog');
+  assert.deepEqual(layersOf({ source: 'scheduled' }, 'stop_session'), ['scheduled-readonly', 'session-runtime']);
   assert.deepEqual(layersOf({ source: 'scheduled' }, 'update_project'), ['scheduled-readonly']);
   assert.deepEqual(layersOf({ channelScope: { version: 1 } as never }, 'get_usage_summary'), []);
   assert.deepEqual(layersOf({ executionMode: 'research' }, 'write_memory'), ['restricted-mode']);
-  assert.deepEqual(layersOf({}, 'takeover_session'), ['session-runtime']);
+  assert.deepEqual(layersOf({}, 'stop_session'), ['session-runtime']);
   assert.deepEqual(layersOf({ source: 'scheduled' }, 'mcp_query'), ['scheduled-readonly', 'mcp-source']);
   assert.deepEqual(layersOf({}, 'get_usage_summary'), []);
   assert.deepEqual(layersOf({}, 'get_project'), []);
@@ -163,7 +164,8 @@ it('retains every exclusion for execution gates while reporting the first layer 
   assert.equal(surface.exclusion('mcp_query')?.layer, 'scheduled-readonly');
   for (const layer of ['scheduled-readonly', 'mcp-source', 'owner-disabled'] as const)
     assert.equal(surface.excluded('mcp_query', layer), true, layer);
-  assert.equal(surface.excluded('takeover_session', 'restricted-mode'), true);
-  assert.equal(surface.unavailableReason('takeover_session'), 'SESSION_RUNTIME_UNAVAILABLE');
+  assert.equal(surface.excluded('stop_session', 'restricted-mode'), true);
+  assert.equal(surface.unavailableReason('stop_session'), 'SESSION_RUNTIME_UNAVAILABLE');
   assert.equal(surface.unavailableReason('load_skill'), 'TOOL_RETIRED');
+  assert.equal(surface.unavailableReason('list_playbooks'), 'MCP_ONLY');
 });

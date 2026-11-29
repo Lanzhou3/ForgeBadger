@@ -4,8 +4,7 @@ import { createResearchTools } from "./research.js";
 import { createResearchReportTool } from "./research-report.js";
 import { createSourceSearchTools } from "./source-search.js";
 import { createMachineSearchTools } from "./machine-search.js";
-import { createMachineRootTools, createMachineRootListTools } from "./machine-roots.js";
-import { createDeepResearchTools } from "./deep-research.js";
+import { createMachineRootTools } from "./machine-roots.js";
 import { createProjectFileTools } from './project-files.js';
 import { createPlatformCoverageTools } from "./platform-coverage.js";
 import { createToolResultTools } from "./tool-results.js";
@@ -46,8 +45,6 @@ export function createPlatformTools(): AgentTool[] {
     ...createSourceSearchTools(),
     ...createMachineSearchTools(),
     ...createMachineRootTools(),
-    ...createMachineRootListTools(),
-    ...createDeepResearchTools(),
     ...createProjectFileTools(),
     ...createPlatformCoverageTools(),
     ...createToolResultTools(),

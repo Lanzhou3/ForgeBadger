@@ -12,10 +12,10 @@ import { goalIdForRun } from './goals.js';
 import type { AgentTool } from '../tool-registry.js';
 
 /**
- * `goal_integrate_task`: merge one task's worktree branch into the goal
+ * `fleet_integrate_task`: merge one task's worktree branch into the goal
  * branch. It mutates only the Copilot-owned goal branch (never the project
  * branch or working tree, which stay behind the owner's HTTP merge), so like
- * goal_file_write it runs without per-call approval and needs no grant.
+ * fleet_file_write it runs without per-call approval and needs no grant.
  * Goal runs only: it is not on the coding sub-run surface.
  */
 
@@ -25,8 +25,8 @@ const integrateInput = z.object({ taskId: z.string().trim().min(1).max(128) }).s
 
 export function createGoalIntegrateTools(): AgentTool[] {
   return [{
-    name: 'goal_integrate_task',
-    description: 'Merge a task\'s own worktree (a task dispatched with parallel: true) into the goal branch after its verify_command passed there (goal_run_checks with taskId). Integration is serialized and never overwrites: on a conflict nothing changes and the error names the conflicting files — then re-dispatch the same member to merge the goal branch into its task branch and re-verify, or integrate tasks in another order. Tasks with a worktree cannot be marked passes until integrated. The project itself is untouched until the owner merges. 把任务 worktree 并入 Goal 分支（需先在任务 worktree 里验证通过）。',
+    name: 'fleet_integrate_task',
+    description: 'Merge a parallel task\'s worktree into the fleet branch after its verifyCommand passed there (fleet_run_checks with taskId). Serialized and never overwrites: on a conflict nothing changes and the error lists the files; re-dispatch the member to merge the fleet branch into its task branch and re-verify, or integrate in another order. Such a task cannot pass before it is integrated; the project is untouched until the owner merges. 把任务 worktree 并入舰队分支。',
     risk: 'read',
     requiresApproval: false,
     inputSchema: integrateInput,
@@ -61,7 +61,7 @@ export function createGoalIntegrateTools(): AgentTool[] {
             if (hasAvailableCrossCliReviewer(writerAdapterOf(db, context.userId, task))) {
               throw new AgentError('COPILOT_GOAL_REVIEW_REQUIRED',
                 `Task #${fleetTask.seq} modified or deleted existing test/verify files (${modifiedVerifyFiles.slice(0, 10).join(', ')}). `
-                + 'Run a cross-CLI review (goal_review_task) and get an \'approve\' verdict on the current verified tree before integrating, or hold the task (fleet_hold_task) for the owner.');
+                + 'Run a cross-CLI review (fleet_review_task) and get an \'approve\' verdict on the current verified tree before integrating, or hold the task (fleet_hold_task) for the owner.');
             }
             verifySurfaceWarning = `Task #${fleetTask.seq} modified or deleted existing test/verify files (${modifiedVerifyFiles.slice(0, 10).join(', ')}); no cross-CLI reviewer is configured, so verify carefully before passing.`;
           }
@@ -90,13 +90,13 @@ export function createGoalIntegrateTools(): AgentTool[] {
         ...(verifySurfaceWarning ? { verifySurfaceWarning } : {}),
         ...(concurrentTasks ? { concurrentTasks } : {}),
         ...(recommendedFleetChecks ? { recommendedFleetChecks } : {}),
-        note: 'Tasks were verified separately: re-run the relevant checks on the goal tree (goal_run_checks without taskId) before relying on the combined result.'
+        note: 'Tasks were verified separately: re-run the relevant checks on the goal tree (fleet_run_checks without taskId) before relying on the combined result.'
       };
     }
   }];
 }
 
-/** The last `verified-tree:` fingerprint recorded in the task evidence by a goal_run_checks run in the task worktree. */
+/** The last `verified-tree:` fingerprint recorded in the task evidence by a fleet_run_checks run in the task worktree. */
 function verifiedTree(evidence: string | null): string | undefined {
   const matches = [...(evidence ?? '').matchAll(/verified-tree: ([a-f0-9]{40,64})/g)];
   return matches.at(-1)?.[1];
@@ -112,10 +112,10 @@ async function assertReady(db: Database, userId: string, goal: GoalRow, task: Go
   if (sharedWriter) throw notReady(`Task '${sharedWriter.id}' is still writing in the shared goal tree; wait for it before integrating`);
   // Dispatch clears the verify record, so a reworked task must be verified again; the fingerprint catches edits after verification.
   if (task.verified_at === null || task.verify_exit_code !== 0)
-    throw notReady('Run the task verify_command in its worktree first (goal_run_checks with taskId) and get exit code 0');
+    throw notReady('Run the task verify_command in its worktree first (fleet_run_checks with taskId) and get exit code 0');
   const verified = verifiedTree(task.evidence);
-  if (!verified) throw notReady('The verification of this task was not recorded against its worktree; re-run goal_run_checks with taskId');
+  if (!verified) throw notReady('The verification of this task was not recorded against its worktree; re-run fleet_run_checks with taskId');
   if (await taskWorkspaceState(db, goal, task.id) === 'lost') await ensureTaskWorkspace(db, userId, goal, task.id);
   if (await taskWorkspaceIdentity(db, goal, task.id) !== verified)
-    throw notReady('The task worktree changed after its verification; re-run goal_run_checks with taskId before integrating');
+    throw notReady('The task worktree changed after its verification; re-run fleet_run_checks with taskId before integrating');
 }

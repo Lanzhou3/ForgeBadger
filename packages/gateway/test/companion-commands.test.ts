@@ -117,10 +117,10 @@ it('requires exact approval scope and input digest before recording a decision',
     }), run.id);
     const inputJson = JSON.stringify({ path: 'note.txt', content: 'test' });
     const inputDigest = createHash('sha256').update(inputJson).digest('hex');
-    const action = log.createPendingAction({ runId: run.id, tool: 'goal_file_write', inputJson, inputDigest });
+    const action = log.createPendingAction({ runId: run.id, tool: 'fleet_file_write', inputJson, inputDigest });
     const stepId = randomUUID();
     f.db.prepare(`INSERT INTO copilot_run_steps(id,user_id,run_id,ordinal,kind,status,tool_call_id,tool_name,input_json,input_digest,effect)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(stepId, f.owner.id, run.id, 1, 'tool', 'awaiting_approval', 'call-1', 'goal_file_write', inputJson, inputDigest, 'write');
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(stepId, f.owner.id, run.id, 1, 'tool', 'awaiting_approval', 'call-1', 'fleet_file_write', inputJson, inputDigest, 'write');
     f.db.prepare('UPDATE copilot_pending_actions SET step_id=?,tool_call_id=? WHERE id=?').run(stepId, 'call-1', action.id);
     const stale = await f.commands.execute(command(f, 'approval.decide', {
       runId: run.id, actionId: action.id, approved: true, inputDigest: randomBytes(32).toString('hex')
@@ -137,7 +137,7 @@ it('requires exact approval scope and input digest before recording a decision',
 
     const otherRun = log.createRun(f.conversation.id, {});
     otherRun && f.db.prepare('UPDATE copilot_runs SET input_json=? WHERE id=?').run(JSON.stringify({ projectId: 'other-project' }), otherRun.id);
-    const otherAction = log.createPendingAction({ runId: otherRun.id, tool: 'goal_file_write', inputJson, inputDigest });
+    const otherAction = log.createPendingAction({ runId: otherRun.id, tool: 'fleet_file_write', inputJson, inputDigest });
     const outOfScope = await f.commands.execute(command(f, 'approval.decide', {
       runId: otherRun.id, actionId: otherAction.id, approved: false, inputDigest
     }));
@@ -187,10 +187,10 @@ it('keeps approving an unsandboxed goal check off the phone, in the snapshot and
     }), run.id);
     const inputJson = JSON.stringify({ command: 'pnpm install', unsandboxed: true });
     const inputDigest = createHash('sha256').update(inputJson).digest('hex');
-    const action = log.createPendingAction({ runId: run.id, tool: 'goal_run_checks', inputJson, inputDigest });
+    const action = log.createPendingAction({ runId: run.id, tool: 'fleet_run_checks', inputJson, inputDigest });
     const stepId = randomUUID();
     f.db.prepare(`INSERT INTO copilot_run_steps(id,user_id,run_id,ordinal,kind,status,tool_call_id,tool_name,input_json,input_digest,effect)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(stepId, f.owner.id, run.id, 1, 'tool', 'awaiting_approval', 'call-1', 'goal_run_checks', inputJson, inputDigest, 'write');
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(stepId, f.owner.id, run.id, 1, 'tool', 'awaiting_approval', 'call-1', 'fleet_run_checks', inputJson, inputDigest, 'write');
     f.db.prepare('UPDATE copilot_pending_actions SET step_id=?,tool_call_id=? WHERE id=?').run(stepId, 'call-1', action.id);
 
     const projected = f.companion.getDeviceSnapshot(f.device.id, 1).approvals.find(entry => entry.id === action.id);
@@ -209,7 +209,7 @@ it('keeps approving an unsandboxed goal check off the phone, in the snapshot and
 
     // With isolation off the same call is an ordinary approval again.
     setGoalCheckSandboxMode('off');
-    const ordinary = log.createPendingAction({ runId: run.id, tool: 'goal_run_checks', inputJson, inputDigest });
+    const ordinary = log.createPendingAction({ runId: run.id, tool: 'fleet_run_checks', inputJson, inputDigest });
     assert.equal(f.companion.getDeviceSnapshot(f.device.id, 1).approvals.find(entry => entry.id === ordinary.id)?.decisionAllowed, true);
   } finally {
     setGoalCheckSandboxMode('off');

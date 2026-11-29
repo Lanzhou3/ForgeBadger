@@ -85,7 +85,7 @@ function verifySummary(command: string, result: { stdout: string; stderr: string
   // The isolation marker exists only when isolation is enabled, so records written with it off keep their shape.
   const marker = isolation ? `, ${isolation === 'seatbelt' ? 'sandboxed' : 'unsandboxed'}` : '';
   const verifySurfaceNote = modifiedVerifyFiles?.length ? `\nverify-surface-modified: ${modifiedVerifyFiles.slice(0, 10).join(', ')}` : '';
-  // The task tree fingerprint at verification time; goal_integrate_task refuses a tree that changed since.
+  // The task tree fingerprint at verification time; fleet_integrate_task refuses a tree that changed since.
   return `verify: ${command} (exit 0, ${result.durationMs}ms${marker})\n${tail}${treeIdentity ? `\nverified-tree: ${treeIdentity}` : ''}${verifySurfaceNote}`;
 }
 
@@ -123,8 +123,8 @@ async function runCheck(context: AgentToolContext, workspace: { sandboxDir: stri
 export function createGoalSandboxTools(): AgentTool[] {
   return [
     {
-      name: 'goal_file_read',
-      description: 'Read a text file inside the goal sandbox by sandbox-relative path. With taskId, reads from the own worktree of that task (tasks dispatched with parallel: true) so you can inspect the work of a member. 读取沙箱内文件。',
+      name: 'fleet_file_read',
+      description: 'Read a text file in the fleet workspace by workspace-relative path; with taskId, from that task\'s own worktree. 读取舰队工作区文件。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: fileReadInput,
@@ -135,8 +135,8 @@ export function createGoalSandboxTools(): AgentTool[] {
       }
     },
     {
-      name: 'goal_file_write',
-      description: 'Write a text file inside the goal sandbox (full content, parent directories created automatically). The real project is untouched until the owner merges. 全量写沙箱内文件。',
+      name: 'fleet_file_write',
+      description: 'Write a whole text file in the fleet workspace (parent directories created). The project is untouched until the owner merges. 全量写舰队工作区文件。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: fileWriteInput,
@@ -147,8 +147,8 @@ export function createGoalSandboxTools(): AgentTool[] {
       }
     },
     {
-      name: 'goal_file_edit',
-      description: 'Exact-string replacement in a sandbox file (old_string must match exactly once). 精确替换沙箱文件内容。',
+      name: 'fleet_file_edit',
+      description: 'Exact-string replacement in a fleet workspace file (old_string must match exactly once). 精确替换舰队工作区文件内容。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: fileEditInput,
@@ -159,8 +159,8 @@ export function createGoalSandboxTools(): AgentTool[] {
       }
     },
     {
-      name: 'goal_run_checks',
-      description: 'Run a shell command with the sandbox as working directory; returns exit code, stdout/stderr, timeout status and which tree it ran in (workspace). With taskId the command runs in the own worktree of that task when it has one (verify where the work is), otherwise in the goal tree; with exit code 0, the task verify record is refreshed so the task can be marked passes. Needs owner approval unless the goal holds the sandbox_checks grant. When the result carries isolation (the host has OS isolation enabled) the command ran without network, with Git metadata read-only and no access outside the workspace; unsandboxed: true runs it on the host instead and always needs owner approval of that call, grant or not. 在沙箱内执行校验命令；需审批或 sandbox_checks 授权；退出码 0 时刷新对应任务的 verify 记录；unsandboxed 需逐次审批。',
+      name: 'fleet_run_checks',
+      description: 'Run a shell command in the fleet workspace (with taskId: that task\'s own worktree when it has one) and return exit code, stdout/stderr, timeout status and the tree it ran in. Exit 0 with taskId refreshes that task\'s verify record. Needs the sandbox_checks grant or owner approval. When the result carries isolation, it ran without network, with read-only Git metadata and no access outside the workspace; unsandboxed: true runs it on the host and always needs owner approval of that exact call. 在舰队工作区执行校验命令。',
       // Arbitrary shell (OS isolation is opt-in and macOS-only): operate-class, never auto-run as a read.
       risk: 'operate',
       requiresApproval: true,

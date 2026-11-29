@@ -16,11 +16,12 @@ export type GoalGrant = (typeof GOAL_GRANTS)[number];
 
 /** The single grant → tool mapping table. Audit changes here deliberately. */
 export const GOAL_GRANT_TOOLS: Record<GoalGrant, readonly string[]> = {
-  operate_sessions: ['start_session', 'stop_session', 'takeover_session'],
-  terminal_run: ['terminal_run', 'terminal_open', 'terminal_close'],
-  pm_dispatch: ['dispatch_task_to_session', 'pm_execute_task_packet', 'pm_prepare_task_packet', 'goal_dispatch_task', 'goal_review_task'],
-  // Host shell inside the goal sandbox copy (no OS-level isolation).
-  sandbox_checks: ['goal_run_checks']
+  // Fleet runs only see stop_session here; member CLIs start through fleet_dispatch_task.
+  operate_sessions: ['stop_session'],
+  terminal_run: ['terminal_run'],
+  pm_dispatch: ['fleet_dispatch_task', 'fleet_review_task'],
+  // Host shell inside the fleet workspace (no OS-level isolation unless check isolation is on).
+  sandbox_checks: ['fleet_run_checks']
 };
 
 export function parseGoalGrants(value: string | null | undefined): GoalGrant[] {

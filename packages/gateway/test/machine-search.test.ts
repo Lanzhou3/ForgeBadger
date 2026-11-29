@@ -11,7 +11,6 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { UserRepository } from '../src/db/repositories/user-repository.js';
 import { CopilotMachineRootRepository } from '../src/db/repositories/copilot-machine-root-repository.js';
 import { createMachineSearchTools } from '../src/services/agent/tools/machine-search.js';
-import { createMachineRootListTools } from '../src/services/agent/tools/machine-roots.js';
 import { checkAgentScope } from '../src/services/platform-commands/agent-scope.js';
 
 // Run potentially blocking regressions in a disposable process, so a broken
@@ -166,20 +165,16 @@ it('reads a full file from a machine root and refuses an unregistered one', asyn
   } finally { f.db.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 
-it('lists the owner\'s machine roots and hides them from other tenants', async () => {
+it('lists the owner\'s machine roots and hides them from other tenants', () => {
   const f = fixture();
   try {
-    const tools = Object.fromEntries(createMachineRootListTools().map(t => [t.name, t]));
-    const list = tools.list_machine_roots!;
-    assert.deepEqual((await list.execute({}, f)).roots, []);
     const repo = new CopilotMachineRootRepository(f.db, f.userId);
+    assert.deepEqual(repo.list(), []);
     const a = repo.register('home', f.dir)!;
-    const out = await list.execute({}, f);
-    assert.deepEqual(out.roots.map(r => r.id), [a.id]);
-    assert.deepEqual(out.roots[0], { id: a.id, label: 'home', path: f.dir });
-    // tenant isolation
+    assert.deepEqual(repo.list().map(({ id, label, path }) => ({ id, label, path })), [{ id: a.id, label: 'home', path: f.dir }]);
+    // tenant isolation (the roots ride the cached prefix through this listing)
     const other = new UserRepository(f.db).create('iso@test.dev', 'hash').id;
-    assert.deepEqual((await list.execute({}, { ...f, userId: other })).roots, []);
+    assert.deepEqual(new CopilotMachineRootRepository(f.db, other).list(), []);
   } finally { f.db.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 

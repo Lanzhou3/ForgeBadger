@@ -19,6 +19,7 @@ import { readSource } from "./project-source.js";
 import { copilotRoleFor, systemPromptFor } from "./role-prompts.js";
 import { todosContextMessage } from "./conversation-todos.js";
 import { projectMemoryMessage } from "./project-memory.js";
+import { toolErrorContent, toolErrorDetail } from "./tool-errors.js";
 import { handoffsMessage, runHandoff } from "./handoffs.js";
 import { RunGovernance, type RunPhase } from "./run-governance.js";
 import { CopilotModelResponseRepository } from "../../db/repositories/copilot-model-response-repository.js";
@@ -209,7 +210,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
         }
         const listPlaybooks = () => {
             const availableToolNames = allVisibleTools(input).map(tool => tool.name);
-            if (!availableToolNames.includes("list_playbooks")) return [];
+            if (!availableToolNames.includes("load_playbook")) return [];
             return listEnabledCopilotPlaybookSummaries(deps.db, input.userId, { availableToolNames });
         };
         const context: SlashCommandContext = {
@@ -379,7 +380,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                 if (repeatReminder) suffixMessages.push({ role: 'user', content: repeatReminder });
                 const machineRoots = new CopilotMachineRootRepository(deps.db, input.userId).list();
                 if (machineRoots.length && availableToolNames.includes("machine_search")) prefixMessages.push({ role: "user", content:
-                    "Owner-registered local search roots (read-only). Use the root id with machine_search to grep, read_machine_file to open a file, or machine_tree to map the directory structure. List them with list_machine_roots." + "\n" + JSON.stringify(machineRoots.map(r => ({ id: r.id, label: r.label, path: r.path }))) });
+                    "Owner-registered local search roots (read-only). Use the root id with machine_search to grep, read_machine_file to open a file, or machine_tree to map the directory structure." + "\n" + JSON.stringify(machineRoots.map(r => ({ id: r.id, label: r.label, path: r.path }))) });
                 ledger.commit(c, () => meter.phase('context')); emit(ledger, c.runId);
                 const modelId = deps.llm.modelInfo?.(input.modelId)?.modelProfileId ?? input.modelId;
                 const buildContext = (recoveryBudget?: number) => buildCompressedContext(ledger.log, input.conversationId, llm, modelId, {
@@ -474,6 +475,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
         const surface = toolSurface(input);
         let rejection: string | undefined;
         let rejectionLayer: string | undefined;
+        const validation = tool?.inputSchema.safeParse(raw);
         if (!tool)
             rejection = `Unknown tool: ${step.tool_name}`;
         else if (surface.excluded(tool.name, 'restricted-mode')) {
@@ -491,14 +493,14 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             rejection = "External tools require direct owner authority";
             rejectionLayer = 'mcp-source';
         } else if (surface.excluded(tool.name, 'fleet-authority')) {
-            rejection = "Fleet flagship runs cannot execute owner-only or external tools";
+            rejection = "Fleet flagship runs cannot execute owner-only, external or direct CLI tools; dispatch member work with fleet_dispatch_task";
             rejectionLayer = 'fleet-authority';
         } else if (input.source === "scheduled" && effect(tool.name) === "write") {
             rejection = "Scheduled runs are read only";
             rejectionLayer = 'scheduled-readonly';
         } else if (inputDigest(step.input_json!) !== step.input_digest || (action && action.inputDigest !== step.input_digest))
             rejection = "Tool input digest mismatch";
-        else if (!tool.inputSchema.safeParse(raw).success)
+        else if (validation && !validation.success)
             rejection = "Invalid tool input";
         else if (action?.status === "rejected")
             rejection = "Action rejected by owner";
@@ -532,7 +534,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             const grantGoalId = input.goalId ?? ledger.get(c.runId)?.goal_id ?? undefined;
             // A host-run check under enabled isolation is never covered by a
             // grant: only the owner's approval of this exact call lets it run.
-            const unsandboxedCheck = tool.name === 'goal_run_checks' && isUnsandboxedCheckRequest(raw);
+            const unsandboxedCheck = tool.name === 'fleet_run_checks' && isUnsandboxedCheckRequest(raw);
             const goalGrant = grantGoalId && (input.source ?? "user") === "user" && !unsandboxedCheck
                 ? goalGrantForTool(deps.db, input.userId, grantGoalId, tool.name) : null;
             logSecurityDecision({ db: deps.db, userId: input.userId, operation: tool.name, input: raw, action: decision.action, reason: decision.reason });
@@ -541,8 +543,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             // approval parked there would stall the parent until its deadline.
             if (!rejection && input.executionMode === "coding" && tool.risk === "operate" && !goalGrant && action?.status !== "approved")
                 rejection = unsandboxedCheck
-                    ? 'goal_run_checks with unsandboxed: true needs the owner to approve that exact call, which delegated sub-runs cannot wait for; run the sandboxed check here and report that the parent fleet run must perform the unsandboxed step'
-                    : `${tool.name} needs owner approval, which delegated sub-runs cannot wait for; grant the fleet ${tool.name === 'goal_run_checks' ? 'sandbox_checks' : 'the matching grant'} or run it from the parent fleet run`;
+                    ? 'fleet_run_checks with unsandboxed: true needs the owner to approve that exact call, which delegated sub-runs cannot wait for; run the sandboxed check here and report that the parent fleet run must perform the unsandboxed step'
+                    : `${tool.name} needs owner approval, which delegated sub-runs cannot wait for; grant the fleet ${tool.name === 'fleet_run_checks' ? 'sandbox_checks' : 'the matching grant'} or run it from the parent fleet run`;
             if (!rejection && tool.risk === "operate" && TOOL_COMMANDS[tool.name]) {
                 try {
                     const actions = agentActions(context);
@@ -592,6 +594,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                 ? { toolName: step.tool_name!, decision: 'rejected', reason: rejectionLayer ?? rejection }
                 : deferred ? { toolName: step.tool_name!, decision: 'approval_required', reason: 'deferred' }
                 : { toolName: step.tool_name!, decision: 'allowed', reason: seeded ? 'deferred_approved' : policyReason }, step.id);
+        // Malformed arguments are the model's own mistake, not a denial: it gets the field-level issues to fix.
+        if (rejection === "Invalid tool input" && validation && !validation.success) { ledger.receipt(c, step, toolErrorContent(toolErrorDetail(validation.error))); return; }
         if (rejection) { ledger.receipt(c, step, rejection.startsWith("Denied by security policy:") ? rejection : `Denied by security policy: ${rejection}`); return; }
         if (deferred) {
             ledger.receipt(c, step, deferredResult(deferred.actionId));
@@ -603,7 +607,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
         const result = await executeAgentTool(tool!, raw, context);
         const platformActions=typeof context.platformIntentId==="string"?agentActions(context):undefined;
         const platformReceipt=platformActions?.intents.receipt(context.platformIntentId as string);
-        const content=platformReceipt?projectActionReceipt(platformReceipt):result.ok?JSON.stringify(redactAgentValue(result.output)):`Tool error: ${result.error??"unknown"}`;
+        const content=platformReceipt?projectActionReceipt(platformReceipt):result.ok?JSON.stringify(redactAgentValue(result.output)):result.errorDetail?toolErrorContent(result.errorDetail):`Tool error: ${result.error??"unknown"}`;
         const intent=platformActions?.intents.get(context.platformIntentId as string);
         const unknownEffect=platformReceipt?platformReceipt.outcome==="unknown":!result.ok&&step.effect==="write"&&(!intent||["executing","indeterminate"].includes(intent.status));
         const switchesToPlan = tool!.name === 'enter_plan_mode' && result.ok && !platformReceipt;

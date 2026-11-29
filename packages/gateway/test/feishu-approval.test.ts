@@ -284,7 +284,7 @@ it('warns on the card when an unsandboxed goal check would run on the host', asy
     setGoalCheckSandboxMode(mode);
     try {
       f.db.prepare('UPDATE copilot_pending_actions SET input_json=?,tool=? WHERE id=?')
-        .run(JSON.stringify({ command: 'pnpm install', unsandboxed: true }), 'goal_run_checks', f.action.id);
+        .run(JSON.stringify({ command: 'pnpm install', unsandboxed: true }), 'fleet_run_checks', f.action.id);
       await f.worker.runOnce(new AbortController().signal);
       const content = f.sent.content as string;
       assert.match(content, /pnpm install/);

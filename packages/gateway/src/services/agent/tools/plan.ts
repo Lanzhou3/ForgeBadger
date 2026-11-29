@@ -48,7 +48,7 @@ export function createPlanTools(): AgentTool[] {
   return [{
     name: "submit_plan",
     description:
-      "Submit a structured implementation plan and ordered TODO checklist to the user for review and confirmation in Plan Mode. The proposal never writes files or board tasks. 在计划模式下提交结构化实施计划与 TODO 清单供用户确认。",
+      "Submit a structured implementation plan and ordered TODO checklist to the user for review and confirmation in Plan Mode. The proposal never writes files or board tasks. todos[i].dependsOn lists 0-based indexes of earlier TODOs only; files are project-relative without '..'. 在计划模式下提交结构化实施计划与 TODO 清单供用户确认。",
     risk: "read",
     requiresApproval: false,
     inputSchema: submitPlanInputSchema,

@@ -84,8 +84,8 @@ function member(adapter: TeamMember["adapter"], roles: TeamMember["roles"], over
 function roster(members: TeamMember[], maxParallelWriters = 3): void { setCopilotTeamRoster({ maxParallelWriters, members }); }
 
 const rejectsWith = (code: string) => (error: unknown) => error instanceof AgentError && error.code === code;
-const reviewTool = createGoalReviewTools().find(entry => entry.name === "goal_review_task")!;
-const getTool = createGoalReviewTools().find(entry => entry.name === "goal_get_review")!;
+const reviewTool = createGoalReviewTools().find(entry => entry.name === "fleet_review_task")!;
+const getTool = createGoalReviewTools().find(entry => entry.name === "fleet_get_review")!;
 type Started = { sessionId: string; round: number; roundsLeftAfterThis: number; reviewer: { id: string; adapter: string }; writerAdapter: string | null; scope: string; changedFiles: number };
 type Collected = { rounds: number; roundsLeft: number; attempts: Array<{ status: string; verdict?: string; findings?: Array<{ file: string; line: number | null; severity: string; message: string }>; droppedFindings?: number }> };
 
@@ -119,7 +119,7 @@ const checkoutOf = (f: Fixture, sessionId: string) => (f.db.prepare("SELECT work
 const report = (dir: string, value: unknown) => fs.writeFileSync(path.join(dir, REVIEW_REPORT_FILE), typeof value === "string" ? value : JSON.stringify(value));
 const taskRow = (f: Fixture, id = f.taskA) => f.store.listTasks(f.goalId).find(entry => entry.id === id)!;
 
-describe("goal_review_task on a fleet", () => {
+describe("fleet_review_task on a fleet", () => {
   const dbs: Database.Database[] = [];
   function tracked(f: Fixture): Fixture { dbs.push(f.db); return f; }
   beforeEach(() => { setCopilotTeamRoster(defaultCopilotTeam()); stagedInputs.length = 0; killed.length = 0; });
@@ -129,12 +129,12 @@ describe("goal_review_task on a fleet", () => {
     assert.equal(reviewTool.risk, "operate");
     assert.equal(reviewTool.requiresApproval, true);
     assert.equal(getTool.risk, "read");
-    for (const name of ["goal_review_task", "goal_get_review"]) {
+    for (const name of ["fleet_review_task", "fleet_get_review"]) {
       assert.ok(GOAL_TOOLS.has(name));
       assert.equal(CODING_READS.has(name), false, "not on the coding sub-run surface");
     }
-    assert.ok(GOAL_GRANT_TOOLS.pm_dispatch.includes("goal_review_task"));
-    assert.equal(Object.values(GOAL_GRANT_TOOLS).flat().includes("goal_get_review"), false);
+    assert.ok(GOAL_GRANT_TOOLS.pm_dispatch.includes("fleet_review_task"));
+    assert.equal(Object.values(GOAL_GRANT_TOOLS).flat().includes("fleet_get_review"), false);
   });
 
   it("needs a reviewer on a different, programmatically drivable CLI than the writer", async () => {
@@ -208,7 +208,7 @@ describe("goal_review_task on a fleet", () => {
     const row = taskRow(f);
     assert.deepEqual([row.status, row.verified_at, row.verify_exit_code, row.evidence], [before.row.status, null, null, before.row.evidence]);
     assert.throws(() => f.store.updateTask(f.goalId, f.taskA, "passes", "review approved"), rejectsWith("COPILOT_GOAL_VERIFY_REQUIRED"));
-    const update = createGoalTools().find(entry => entry.name === "goal_update_task")!;
+    const update = createGoalTools().find(entry => entry.name === "fleet_update_task")!;
     await assert.rejects(update.execute({ taskId: f.taskA, status: "passes", evidence: "review approved" }, f.context) as Promise<unknown>);
     assert.equal(taskRow(f).status, before.row.status);
 
@@ -313,7 +313,7 @@ describe("goal_review_task on a fleet", () => {
     assert.ok(stagedInputs.at(-1)!.includes("shares its tree with other tasks"));
     assert.equal(git(goalWs.path, "status", "--porcelain=v1", "--untracked-files=all").includes("shared.txt"), true, "the goal tree keeps its uncommitted edit");
     const limit = rejectsWith("COPILOT_GOAL_PARALLEL_LIMIT");
-    const dispatch = createGoalDelegateTools().find(entry => entry.name === "goal_dispatch_task")!;
+    const dispatch = createGoalDelegateTools().find(entry => entry.name === "fleet_dispatch_task")!;
     await assert.rejects(dispatch.execute({ taskId: f.taskB, aiTool: "claude", instructions: "work" }, f.context) as Promise<unknown>, limit);
     await assert.rejects(start(f), limit);
     await assert.rejects(reviewTool.execute({ taskId: f.taskB }, f.context) as Promise<unknown>, limit);

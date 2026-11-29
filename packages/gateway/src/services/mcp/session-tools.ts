@@ -1,7 +1,7 @@
 /**
  * External-only session tools: creating a new CLI or terminal session is an
  * MCP capability the native Copilot does not get (it drives its own project
- * shells through `terminal_open`). Execution is delegated to the `session.create`
+ * shells through `terminal_run`). Execution is delegated to the `session.create`
  * platform command, so the call inherits intent/receipt idempotency, the
  * security policy, and token authority checks over the project root.
  */

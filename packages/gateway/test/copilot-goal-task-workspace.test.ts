@@ -255,7 +255,7 @@ describe("fleet task worktrees", () => {
     const parsed = JSON.parse(message.slice(message.indexOf("{"))) as { tasks: Array<{ id: string; isolatedWorktree?: boolean }>; instructions: string };
     assert.equal(parsed.tasks.find(t => t.id === f.taskA)?.isolatedWorktree, true);
     assert.equal(parsed.tasks.find(t => t.id === f.taskB)?.isolatedWorktree, undefined);
-    for (const phrase of ["parallel: true", "goal_integrate_task", "taskId", "without taskId"]) assert.ok(parsed.instructions.includes(phrase), phrase);
+    for (const phrase of ["parallel: true", "fleet_integrate_task", "taskId", "without taskId"]) assert.ok(parsed.instructions.includes(phrase), phrase);
   });
 
   it("restores a deleted task directory from its kept branch and never lets the gate be bypassed", async () => {
@@ -272,10 +272,10 @@ describe("fleet task worktrees", () => {
     assert.deepEqual(status, { exists: false, dirty: false, lost: true, integrated: false });
     // passes is refused while the committed work is not in the goal branch
     f.store.markTaskVerified(f.goalId, f.taskA, 0, "verify: ok");
-    await assert.rejects(tool(createGoalTools(), "goal_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context),
+    await assert.rejects(tool(createGoalTools(), "fleet_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context),
       rejectsWith("COPILOT_GOAL_TASK_NOT_INTEGRATED"));
     // run_checks with taskId restores the worktree instead of falling back to the goal tree
-    const run = await tool(createGoalSandboxTools(), "goal_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context) as { exitCode: number; workspace: string };
+    const run = await tool(createGoalSandboxTools(), "fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context) as { exitCode: number; workspace: string };
     assert.deepEqual([run.exitCode, run.workspace], [0, "task-worktree"]);
     assert.equal(fs.readFileSync(path.join(a.path, "feat-a.txt"), "utf8"), "a\n");
     assert.equal(fs.existsSync(path.join(goalWs.path, "feat-a.txt")), false);
@@ -284,13 +284,13 @@ describe("fleet task worktrees", () => {
     await integrateTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     fs.rmSync(a.path, { recursive: true, force: true });
     assert.equal((await taskWorkspaceStatus(f.db, f.goal(), f.taskA)).integrated, true);
-    await tool(createGoalTools(), "goal_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context);
+    await tool(createGoalTools(), "fleet_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context);
     // a lost worktree is re-created by ensure (re-dispatch) with the same committed work
     const again = await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     assert.equal(fs.readFileSync(path.join(again.path, "feat-a.txt"), "utf8"), "a\n");
     // file_read with a taskId restores too and never reads the goal tree
     fs.rmSync(a.path, { recursive: true, force: true });
-    const read = await tool(createGoalSandboxTools(), "goal_file_read").execute({ path: "feat-a.txt", taskId: f.taskA }, f.context) as { content: string };
+    const read = await tool(createGoalSandboxTools(), "fleet_file_read").execute({ path: "feat-a.txt", taskId: f.taskA }, f.context) as { content: string };
     assert.match(read.content, /a/);
   });
 
@@ -317,8 +317,8 @@ describe("fleet task worktrees", () => {
     await ready(f);
     const a = await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     fs.writeFileSync(path.join(a.path, "feat-a.txt"), "a\n");
-    const integrate = tool(createGoalIntegrateTools(), "goal_integrate_task");
-    const run = () => tool(createGoalSandboxTools(), "goal_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
+    const integrate = tool(createGoalIntegrateTools(), "fleet_integrate_task");
+    const run = () => tool(createGoalSandboxTools(), "fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
     await run();
     assert.match(f.store.listTasks(f.goalId).find(t => t.id === f.taskA)!.evidence ?? "", /verified-tree: [a-f0-9]{40}/);
     const notReady = rejectsWith("COPILOT_GOAL_TASK_NOT_READY");
@@ -431,35 +431,35 @@ describe("fleet task worktrees", () => {
 
   describe("tools", () => {
     const checks = (name: string) => tool(createGoalSandboxTools(), name);
-    const integrate = tool(createGoalIntegrateTools(), "goal_integrate_task");
-    const update = tool(createGoalTools(), "goal_update_task");
+    const integrate = tool(createGoalIntegrateTools(), "fleet_integrate_task");
+    const update = tool(createGoalTools(), "fleet_update_task");
 
-    it("goal_run_checks with taskId runs in the task tree and refreshes the verify record; without it, in the goal tree", async () => {
+    it("fleet_run_checks with taskId runs in the task tree and refreshes the verify record; without it, in the goal tree", async () => {
       const f = tracked(fixture());
       const goalWs = await ready(f);
       const a = await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
       fs.writeFileSync(path.join(a.path, "feat-a.txt"), "a\n");
-      const inTask = await checks("goal_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context) as { exitCode: number; workspace: string; verified?: { taskId: string } };
+      const inTask = await checks("fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context) as { exitCode: number; workspace: string; verified?: { taskId: string } };
       assert.equal(inTask.exitCode, 0);
       assert.equal(inTask.workspace, "task-worktree");
       assert.equal(inTask.verified?.taskId, f.taskA);
       assert.equal(f.store.listTasks(f.goalId).find(t => t.id === f.taskA)!.verify_exit_code, 0);
-      const inGoal = await checks("goal_run_checks").execute({ command: "test -f feat-a.txt" }, f.context) as { exitCode: number; workspace: string };
+      const inGoal = await checks("fleet_run_checks").execute({ command: "test -f feat-a.txt" }, f.context) as { exitCode: number; workspace: string };
       assert.equal(inGoal.exitCode, 1, "the goal tree does not have the file yet");
       assert.equal(inGoal.workspace, "goal");
       assert.equal(fs.existsSync(path.join(goalWs.path, "feat-a.txt")), false);
       // A task without a worktree falls back to the goal tree.
-      const fallback = await checks("goal_run_checks").execute({ command: "test -f feat-b.txt", taskId: f.taskB }, f.context) as { exitCode: number; workspace: string };
+      const fallback = await checks("fleet_run_checks").execute({ command: "test -f feat-b.txt", taskId: f.taskB }, f.context) as { exitCode: number; workspace: string };
       assert.equal(fallback.workspace, "goal");
       assert.equal(fallback.exitCode, 1);
     });
 
-    it("goal_file_read with taskId reads the task tree and keeps the traversal and symlink guards", async () => {
+    it("fleet_file_read with taskId reads the task tree and keeps the traversal and symlink guards", async () => {
       const f = tracked(fixture());
       await ready(f);
       const a = await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
       fs.writeFileSync(path.join(a.path, "feat-a.txt"), "member work\n");
-      const read = checks("goal_file_read");
+      const read = checks("fleet_file_read");
       const ok = await read.execute({ path: "feat-a.txt", taskId: f.taskA }, f.context) as { content: string };
       assert.match(ok.content, /member work/);
       await assert.rejects(read.execute({ path: "feat-a.txt" }, f.context), /ENOENT|no such file/i);
@@ -474,7 +474,7 @@ describe("fleet task worktrees", () => {
       await assert.rejects(read.execute({ path: "README.md", taskId: f.taskB }, f.context), rejectsWith("COPILOT_GOAL_INPUT_INVALID"));
     });
 
-    it("goal_integrate_task: refused while running or unverified, then integrates; update_task passes needs integration", async () => {
+    it("fleet_integrate_task: refused while running or unverified, then integrates; update_task passes needs integration", async () => {
       const f = tracked(fixture());
       const before = projectState(f.projectDir);
       const goalWs = await ready(f);
@@ -482,7 +482,7 @@ describe("fleet task worktrees", () => {
       fs.writeFileSync(path.join(a.path, "feat-a.txt"), "a\n");
       const notReady = rejectsWith("COPILOT_GOAL_TASK_NOT_READY");
       await assert.rejects(integrate.execute({ taskId: f.taskA }, f.context), notReady, "no verify record");
-      await checks("goal_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
+      await checks("fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
       f.db.prepare("UPDATE fleet_tasks SET dispatched_session_id='s', dispatch_status='running', dispatch_updated_at=? WHERE id=?").run(Date.now(), f.taskA);
       await assert.rejects(integrate.execute({ taskId: f.taskA }, f.context), notReady, "dispatch running");
       f.db.prepare("UPDATE fleet_tasks SET dispatch_status='completed' WHERE id=?").run(f.taskA);
@@ -516,9 +516,9 @@ describe("fleet task worktrees", () => {
     it("is a lead-only, approval-free tool outside every grant and the coding sub-run surface", () => {
       assert.equal(integrate.risk, "read");
       assert.equal(integrate.requiresApproval, false);
-      assert.ok(GOAL_TOOLS.has("goal_integrate_task"));
-      assert.equal(CODING_READS.has("goal_integrate_task"), false);
-      for (const tools of Object.values(GOAL_GRANT_TOOLS)) assert.equal(tools.includes("goal_integrate_task"), false);
+      assert.ok(GOAL_TOOLS.has("fleet_integrate_task"));
+      assert.equal(CODING_READS.has("fleet_integrate_task"), false);
+      for (const tools of Object.values(GOAL_GRANT_TOOLS)) assert.equal(tools.includes("fleet_integrate_task"), false);
     });
   });
 

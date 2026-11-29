@@ -48,6 +48,11 @@ const baselines = [
   // have a loadable playbook; it names create_session first and keeps the
   // server-bound stop discipline of session-dispatch.
   {"name":"session-lifecycle","version":"1.0.0","digest":"f11be305f81d96d303d24deb4bdf2fa957fb02924d7fe977df85cc42218b67b9","commit":"bundled-2026-11-11"},
+  // 2026-11-29: pm_prepare_task_packet and list_memory left the Copilot catalog
+  // (MCP keeps them), so these playbooks drop them from requiredTools; the
+  // version bumps let unmodified copies auto-update instead of turning incompatible.
+  {"name":"autonomous-work-item-loop","version":"4.2.0","digest":"8f6223ea3bff2a0f3a4f353eee113a75bde21d44ea10ddb5e7081a310b3e9cad","commit":"bundled-2026-11-29"},
+  {"name":"memory-playbook","version":"3.1.0","digest":"dd2b3b89350276cbe5e705de414f9103a0ae832f86e0c1faa001f5931d2b8b75","commit":"bundled-2026-11-29"},
 ] as const;
 
 export function isUnmodifiedBuiltin(snapshot: CopilotSkillSnapshot): boolean {

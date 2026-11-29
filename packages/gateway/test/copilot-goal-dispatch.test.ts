@@ -78,7 +78,7 @@ function dispatchFixture(grants: string[] = []): DispatchFixture {
   const [task] = store.addTasks(goalId, [{ description: "Dispatch task", acceptance: ["The CLI did the work"] }]);
   const [verifyTask] = store.addTasks(goalId, [{ description: "Verified dispatch task", verifyCommand: "make check", acceptance: ["make check passes"] }]);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
-  const tool = createGoalDelegateTools().find(entry => entry.name === "goal_dispatch_task")!;
+  const tool = createGoalDelegateTools().find(entry => entry.name === "fleet_dispatch_task")!;
   const sessionManager = claudeSessionManager();
   return {
     db, userId: user.id, goalId, taskId: task.id, verifyTaskId: verifyTask.id,
@@ -96,7 +96,7 @@ function roster(...members: TeamMember[]): void {
   setCopilotTeamRoster({ maxParallelWriters: 3, members });
 }
 
-describe("goal_dispatch_task on a fleet", () => {
+describe("fleet_dispatch_task on a fleet", () => {
   const dbs: Database.Database[] = [];
   function tracked(fixture: DispatchFixture) { dbs.push(fixture.db); return fixture; }
 
@@ -398,7 +398,7 @@ describe("goal_dispatch_task on a fleet", () => {
           calls += 1;
           const emit = request.onEvent as (event: AgentLlmStreamEvent) => void;
           if (calls === 1) {
-            emit({ type: "tool_call", toolCall: { id: "d-1", name: "goal_dispatch_task", arguments: toolArgs } });
+            emit({ type: "tool_call", toolCall: { id: "d-1", name: "fleet_dispatch_task", arguments: toolArgs } });
             return { message: "" };
           }
           return { message: "done" };
@@ -439,11 +439,11 @@ describe("goal_dispatch_task on a fleet", () => {
     await orchestratorWith.executeRun(withGrant.userId, runIdWith);
     assert.equal(new CopilotConversationLog(withGrant.db, withGrant.userId).getRun(runIdWith)?.status, "completed");
     assert.ok(withGrant.store.listTasks(withGrant.goalId).find(entry => entry.id === withGrant.taskId)?.dispatched_session_id);
-    assert.ok(withGrant.store.recentJournal(withGrant.goalId).some(entry => entry.note.includes("自动执行 goal_dispatch_task")));
+    assert.ok(withGrant.store.recentJournal(withGrant.goalId).some(entry => entry.note.includes("自动执行 fleet_dispatch_task")));
   });
 
   it("is registered as an operate-risk, approval-gated tool", () => {
-    const tool = createGoalDelegateTools().find(entry => entry.name === "goal_dispatch_task")!;
+    const tool = createGoalDelegateTools().find(entry => entry.name === "fleet_dispatch_task")!;
     assert.equal(tool.risk, "operate");
     assert.equal(tool.requiresApproval, true);
     assert.equal(tool.inputSchema instanceof z.ZodType, true);

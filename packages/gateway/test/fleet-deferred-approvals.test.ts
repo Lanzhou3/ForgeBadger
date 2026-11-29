@@ -111,7 +111,7 @@ function fixture() {
     return runId;
   };
   const task = (description = "Feature") => store.addTask(fleet.id, { description, acceptance: ["It works"], createdBy: "owner" });
-  const dispatch = (taskId: string, instructions = "go") => ({ tool: "goal_dispatch_task", args: { taskId, memberId: "claude-a", instructions } });
+  const dispatch = (taskId: string, instructions = "go") => ({ tool: "fleet_dispatch_task", args: { taskId, memberId: "claude-a", instructions } });
   const actions = () => db.prepare("SELECT * FROM copilot_pending_actions WHERE user_id=? ORDER BY created_at, rowid").all(user.id) as Array<{ id: string; status: string; run_id: string; step_id: string; input_json: string; decided_at: number | null }>;
   const results = (runId: string) => log.listMessages(fleet.conversation_id).filter(message => message.runId === runId && message.kind === "tool_result").map(message => message.content);
   return { db, user, store, fleet, deps, log, turns, requests, leadRun, pumpAndRun, task, dispatch, actions, results, projectDir };
@@ -164,7 +164,7 @@ describe("fleet deferred approvals", () => {
     // The model's first request in that run already has the event line and the call's result in its latest turn.
     const firstRequest = f.requests.at(-1)!;
     assert.match(firstRequest, /runs as the first step of this run/);
-    assert.match(firstRequest, /goal_dispatch_task/);
+    assert.match(firstRequest, /fleet_dispatch_task/);
     assert.ok(f.results(third).length === 1 && !f.results(third)[0]!.includes("Denied"), "one executed result");
 
     // Nothing left to seed: the next pump finds no event and no approval.
@@ -178,7 +178,7 @@ describe("fleet deferred approvals", () => {
     await f.leadRun();
     const [deferred] = f.actions();
     decideFleetApproval(f.db, f.user.id, f.fleet.id, deferred!.id, true);
-    const step = { id: "s", tool_call_id: `fbd_${deferred!.id.replace(/-/g, "")}`, tool_name: "goal_dispatch_task",
+    const step = { id: "s", tool_call_id: `fbd_${deferred!.id.replace(/-/g, "")}`, tool_name: "fleet_dispatch_task",
       input_json: deferred!.input_json, input_digest: (f.db.prepare("SELECT input_digest FROM copilot_pending_actions WHERE id=?").get(deferred!.id) as { input_digest: string }).input_digest } as never;
     assert.equal(seededApprovalUsable(f.db, f.user.id, f.fleet.id, step, true), true);
     assert.equal(seededApprovalUsable(f.db, f.user.id, f.fleet.id, step, true), false);
@@ -195,7 +195,7 @@ describe("fleet deferred approvals", () => {
     const [deferred] = f.actions();
     decideFleetApproval(f.db, f.user.id, f.fleet.id, deferred!.id, false);
     const runId = await f.pumpAndRun();
-    assert.match(f.requests.at(-1)!, /The owner rejected your deferred goal_dispatch_task call/);
+    assert.match(f.requests.at(-1)!, /The owner rejected your deferred fleet_dispatch_task call/);
     assert.equal(f.results(runId).length, 0);
     assert.equal(f.store.getTask(f.fleet.id, t.id)!.dispatch_status, null);
   });

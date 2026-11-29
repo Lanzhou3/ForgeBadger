@@ -56,7 +56,7 @@ export class FeishuApprovalService {
             && value?.observationId === target.observationId && value?.expectedTitle === target.taskTitle);
         if (complete) detail = `停止目标（整个会话进程组）：\n${JSON.stringify(target, null, 2)}\n\n参数：\n${detail}`;
       }
-      if (action.tool === 'goal_run_checks' && isUnsandboxedCheckRequest(input))
+      if (action.tool === 'fleet_run_checks' && isUnsandboxedCheckRequest(input))
         detail = `⚠ 无隔离执行：该命令将直接在宿主机上运行，不受系统沙箱限制。\n\n${detail}`;
     } catch { complete = false; }
     const safe = redactAgentText(detail);

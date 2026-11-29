@@ -17,7 +17,7 @@ export function assertTaskAcceptance(task: FleetTaskRow): string[] {
   const acceptance = parseAcceptance(task.acceptance_json);
   if (!acceptance.length)
     throw new AgentError('FLEET_TASK_ACCEPTANCE_REQUIRED',
-      `Task #${task.seq} has no acceptance criteria; set 1-10 checkable criteria with goal_update_task (acceptance) before dispatching it`);
+      `Task #${task.seq} has no acceptance criteria; set 1-10 checkable criteria with fleet_update_task (acceptance) before dispatching it`);
   return acceptance;
 }
 

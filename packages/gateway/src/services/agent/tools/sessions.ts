@@ -39,6 +39,19 @@ function toolDb(context: AgentToolContext): { db: Database; userId: string } {
   return { db: context.db as Database, userId: context.userId as string };
 }
 
+type WriterProbe = Pick<InMemorySessionManager, 'getSession' | 'assertManualInputAllowed'>;
+
+/** Whether a programmatic writer currently holds the session's input (automated) or not (manual). */
+export function sessionWriterMode(manager: WriterProbe, userId: string, sessionId: string): 'manual' | 'automated' {
+  if (!manager.getSession(sessionId)) return 'manual';
+  try { manager.assertManualInputAllowed(userId, sessionId); }
+  catch (error) {
+    if (!(error instanceof Error) || error.message !== 'SESSION_WRITER_BUSY') throw error;
+    return 'automated';
+  }
+  return 'manual';
+}
+
 export function createSessionTools(): AgentTool[] {
   return [
     {
@@ -62,7 +75,7 @@ export function createSessionTools(): AgentTool[] {
     },
     {
       name: "get_session",
-      description: "Get a single session by id with status and details.",
+      description: "Get a single session by id with status, details and writer (manual, or automated while a programmatic writer holds its input).",
       risk: "read",
       requiresApproval: false,
       inputSchema: getSessionInput,
@@ -71,7 +84,8 @@ export function createSessionTools(): AgentTool[] {
         const { db, userId } = toolDb(context);
         const session = getSessionDetail(db, userId, sessionId);
         if (!session) return { found: false, session: null };
-        return { found: true, session };
+        const manager = context.sessionManager as WriterProbe | undefined;
+        return { found: true, session, ...(manager ? { writer: sessionWriterMode(manager, userId, sessionId) } : {}) };
       }
     },
     {

@@ -482,7 +482,7 @@ describe("fleet inbox and worker", () => {
       .run(runId, f.userId, f.conversationId, f.fleetId, Date.now(), Date.now());
     const actionId = randomUUID();
     f.db.prepare(`INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)`)
-      .run(actionId, runId, f.userId, "goal_dispatch_task", "{}", "d", Date.now(), Date.now());
+      .run(actionId, runId, f.userId, "fleet_dispatch_task", "{}", "d", Date.now(), Date.now());
 
     const worker = attachFleetWorker(f.deps, { enqueue: f.enqueue, intervalMs: 0 });
     try {
@@ -491,7 +491,7 @@ describe("fleet inbox and worker", () => {
       worker.sweep();
       const notes = notifications(f).filter(n => JSON.parse(n.payload).kind === "approval_required");
       assert.equal(notes.length, 1);
-      assert.match(notes[0]!.message, /waits for your approval \(goal_dispatch_task\)/);
+      assert.match(notes[0]!.message, /waits for your approval \(fleet_dispatch_task\)/);
     } finally { worker.stop(); }
   });
 
@@ -524,7 +524,7 @@ describe("fleet inbox and worker", () => {
     f.inbox.enqueue(f.fleetId, { kind: "timer_due", dedupeKey: "tool-step", payload: { note: "n" } });
     const r3 = pumpFleet(f.deps, f.userId, f.fleetId, { enqueue: f.enqueue });
     f.db.prepare("INSERT INTO copilot_run_steps(id,user_id,run_id,ordinal,kind,status,tool_name,effect,attempt,fence) VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(randomUUID(), f.userId, r3.runId, 1, "tool", "completed", "goal_integrate_task", "read", 1, 0);
+      .run(randomUUID(), f.userId, r3.runId, 1, "tool", "completed", "fleet_integrate_task", "read", 1, 0);
     finishRun(f, r3.runId!, "completed");
     settleLeadRun(f.db, f.userId, r3.runId!);
     assert.equal(f.store.getFleet(f.fleetId)!.idle_lead_runs, 0);

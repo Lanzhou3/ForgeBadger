@@ -16,7 +16,7 @@ import { createPlatformTools } from '../src/services/agent/tools/index.js';
 import { computeToolSurface, MACHINE_ROOT_DEPENDENT_TOOLS } from '../src/services/agent/tool-surface.js';
 import { ForgeBadgerEventBus } from '../src/services/event-bus.js';
 
-const ENTRY_POINTS = ['register_machine_root', 'list_machine_roots'];
+const ENTRY_POINTS = ['register_machine_root'];
 
 it('hides root-dependent machine tools only when the owner is known to have no root', () => {
   const registry = createAgentToolRegistry(createPlatformTools());

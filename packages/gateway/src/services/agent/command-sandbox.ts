@@ -6,7 +6,7 @@ import path from 'node:path';
 import { AgentError } from './types.js';
 
 /**
- * Opt-in OS isolation for `goal_run_checks` (macOS seatbelt).
+ * Opt-in OS isolation for `fleet_run_checks` (macOS seatbelt).
  *
  * The admin "goal check isolation" switch (runtime setting
  * `goal_check_sandbox`, Copilot settings page) runs every check inside
@@ -309,5 +309,5 @@ export function goalCheckSandboxStartupWarning(): string | null {
   if (goalCheckSandboxMode() !== 'on') return null;
   const probe = goalCheckSandboxCapability();
   return probe.available ? null
-    : `Goal check isolation is on but this host cannot isolate goal checks (${probe.reason}); every goal_run_checks call will need unsandboxed: true and owner approval.`;
+    : `Goal check isolation is on but this host cannot isolate goal checks (${probe.reason}); every fleet_run_checks call will need unsandboxed: true and owner approval.`;
 }

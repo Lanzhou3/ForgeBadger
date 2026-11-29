@@ -53,9 +53,9 @@ describe("fleet workspace file tools", () => {
 
   it("writes, reads and edits sandbox files without touching the real project", async () => {
     const fixture = tracked();
-    const write = fixture.tool("goal_file_write");
-    const read = fixture.tool("goal_file_read");
-    const edit = fixture.tool("goal_file_edit");
+    const write = fixture.tool("fleet_file_write");
+    const read = fixture.tool("fleet_file_read");
+    const edit = fixture.tool("fleet_file_edit");
     await write.execute({ path: "docs/guide.md", content: "# Guide\nstep one\n" }, fixture.context);
     assert.equal(fs.readFileSync(path.join(fixture.sandboxDir, "docs", "guide.md"), "utf8"), "# Guide\nstep one\n");
     assert.equal(fs.existsSync(path.join(fixture.projectDir, "docs", "guide.md")), false);
@@ -69,8 +69,8 @@ describe("fleet workspace file tools", () => {
 
   it("rejects edit when old_string is missing or ambiguous", async () => {
     const fixture = tracked();
-    const write = fixture.tool("goal_file_write");
-    const edit = fixture.tool("goal_file_edit");
+    const write = fixture.tool("fleet_file_write");
+    const edit = fixture.tool("fleet_file_edit");
     await write.execute({ path: "a.txt", content: "one two one\n" }, fixture.context);
     await assert.rejects(edit.execute({ path: "a.txt", old_string: "three", new_string: "x" }, fixture.context),
       (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_EDIT_NO_MATCH");
@@ -93,15 +93,15 @@ describe("fleet workspace file tools", () => {
     assert.throws(() => writeSandboxFile(fixture.sandboxDir, "escape-link/nested.txt", "x"));
     assert.equal(fs.readFileSync(outside, "utf8"), "secret");
     // The same guards hold through the tools (they resolve the fleet worktree themselves).
-    await assert.rejects(fixture.tool("goal_file_write").execute({ path: "../tool-escape.txt", content: "x" }, fixture.context));
-    await assert.rejects(fixture.tool("goal_file_read").execute({ path: "escape-link" }, fixture.context));
+    await assert.rejects(fixture.tool("fleet_file_write").execute({ path: "../tool-escape.txt", content: "x" }, fixture.context));
+    await assert.rejects(fixture.tool("fleet_file_read").execute({ path: "escape-link" }, fixture.context));
   });
 
   it("keeps file tools away from git metadata and CLI configuration", async () => {
     const fixture = tracked();
     await fixture.provision();
     for (const target of [".git", ".git/config", ".claude/settings.local.json", ".codex/hooks.json", ".mcp.json"])
-      await assert.rejects(fixture.tool("goal_file_write").execute({ path: target, content: "{}" }, fixture.context),
+      await assert.rejects(fixture.tool("fleet_file_write").execute({ path: target, content: "{}" }, fixture.context),
         (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_PATH_INVALID", target);
   });
 
@@ -131,7 +131,7 @@ describe("fleet workspace file tools", () => {
   it("refuses file tools outside a fleet run context", async () => {
     const fixture = tracked();
     // A run id that belongs to no fleet run resolves to no fleet context.
-    const read = fixture.tool("goal_file_read");
+    const read = fixture.tool("fleet_file_read");
     await assert.rejects(read.execute({ path: "README.md" }, { ...fixture.context, runId: randomUUID() }),
       (error: unknown) => error instanceof AgentError && error.code === "COPILOT_GOAL_CONTEXT_REQUIRED");
   });

@@ -14,7 +14,7 @@ vi.mock("@/lib/fleet-api", async (original) => ({
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const approval = (patch: Partial<api.FleetApproval> = {}): api.FleetApproval => ({
-  id: "a1", runId: "r1", tool: "goal_dispatch_task", input: { taskId: "t1", instructions: "Implement the retry" }, taskId: "t1",
+  id: "a1", runId: "r1", tool: "fleet_dispatch_task", input: { taskId: "t1", instructions: "Implement the retry" }, taskId: "t1",
   status: "pending", createdAt: 1, decidedAt: null, ...patch,
 });
 const mount = () => render(

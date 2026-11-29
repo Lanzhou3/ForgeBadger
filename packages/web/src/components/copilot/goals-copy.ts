@@ -36,13 +36,13 @@ const zh = {
   grantsTitle: "自动授权",
   grantsHint: "勾选后，目标运行期间对应类别的操作不再逐次请求批准。",
   grantLabels: {
-    operate_sessions: "会话启停",
+    operate_sessions: "停止会话",
     terminal_run: "终端命令",
     pm_dispatch: "任务派发",
     sandbox_checks: "沙箱校验命令",
   } as Record<string, string>,
   grantTooltips: {
-    operate_sessions: "允许目标运行期间启动和停止 CLI 会话",
+    operate_sessions: "允许舰队运行期间停止 CLI 会话（成员会话由派发启动）",
     terminal_run: "允许目标运行期间在终端执行命令",
     pm_dispatch: "允许目标运行期间向项目看板任务派发执行",
     sandbox_checks: "允许目标在其工作区中执行校验命令（宿主 shell，无系统级隔离）",
@@ -183,13 +183,13 @@ const en: typeof zh = {
   grantsTitle: "Auto-grants",
   grantsHint: "When checked, the matching category of actions runs without per-action approval for the whole goal run.",
   grantLabels: {
-    operate_sessions: "Session start/stop",
+    operate_sessions: "Session stop",
     terminal_run: "Terminal commands",
     pm_dispatch: "Board dispatch",
     sandbox_checks: "Sandbox checks",
   },
   grantTooltips: {
-    operate_sessions: "Allow starting and stopping CLI sessions during the goal run",
+    operate_sessions: "Allow stopping CLI sessions during the fleet run (member sessions start through dispatch)",
     terminal_run: "Allow running terminal commands during the goal run",
     pm_dispatch: "Allow dispatching project board tasks during the goal run",
     sandbox_checks: "Allow running verify commands in the goal workspace (host shell, no OS-level isolation)",
@@ -330,13 +330,13 @@ const zhTW: typeof zh = {
   grantsTitle: "自動授權",
   grantsHint: "勾選後，目標執行期間對應類別的操作不再逐次請求批准。",
   grantLabels: {
-    operate_sessions: "會話啟停",
+    operate_sessions: "停止會話",
     terminal_run: "終端命令",
     pm_dispatch: "任務派發",
     sandbox_checks: "沙箱校驗命令",
   },
   grantTooltips: {
-    operate_sessions: "允許目標執行期間啟動和停止 CLI 會話",
+    operate_sessions: "允許艦隊執行期間停止 CLI 會話（成員會話由派發啟動）",
     terminal_run: "允許目標執行期間在終端執行命令",
     pm_dispatch: "允許目標執行期間向專案看板任務派發執行",
     sandbox_checks: "允許目標在其工作區中執行校驗命令（宿主 shell，無系統級隔離）",

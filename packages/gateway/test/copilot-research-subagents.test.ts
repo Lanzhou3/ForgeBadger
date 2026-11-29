@@ -268,13 +268,13 @@ for (const role of ['active', 'unset', 'inactive'] as const) {
       if (request.tools.some(tool => tool.name === 'research_project')) {
         if (parentCalls++ === 0) {
           call(request, 'research', 'research_project', { projectId: f.projectId, goal: 'Inspect project' });
-          call(request, 'code', 'goal_delegate', { taskId: task.id, instructions: 'Review the task' });
+          call(request, 'code', 'fleet_delegate', { taskId: task.id, instructions: 'Review the task' });
         }
         return { message: 'Parent finished' };
       }
-      const coding = request.tools.some(tool => tool.name === 'goal_delegate');
+      const coding = request.tools.some(tool => tool.name === 'fleet_delegate');
       observed.push([coding ? 'coding' : 'research', request.modelId]);
-      if (coding && codingCalls++ === 0) call(request, 'nested', 'goal_delegate', { taskId: other.id, instructions: 'Try nested delegation' });
+      if (coding && codingCalls++ === 0) call(request, 'nested', 'fleet_delegate', { taskId: other.id, instructions: 'Try nested delegation' });
       return { message: 'Child finished' };
     });
 
@@ -286,6 +286,6 @@ for (const role of ['active', 'unset', 'inactive'] as const) {
     const coding = children.find(child => child.max_steps === 24);
     assert.ok(coding);
     assert.deepEqual(f.children(coding.id), []);
-    assert.match(f.ledger.steps(coding.id).find(step => step.tool_name === 'goal_delegate')?.result_json ?? '', /Nested or cross-project research is not allowed/);
+    assert.match(f.ledger.steps(coding.id).find(step => step.tool_name === 'fleet_delegate')?.result_json ?? '', /Nested or cross-project research is not allowed/);
   });
 }

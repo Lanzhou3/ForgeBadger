@@ -25,7 +25,7 @@ import { FleetInbox } from './fleet-inbox.js';
  */
 
 /** Fleet execution tools without a platform intent; platform-command tools keep the classic park. */
-export const DEFERRABLE_TOOLS: ReadonlySet<string> = new Set(['goal_dispatch_task', 'goal_review_task', 'goal_run_checks']);
+export const DEFERRABLE_TOOLS: ReadonlySet<string> = new Set(['fleet_dispatch_task', 'fleet_review_task', 'fleet_run_checks']);
 export const MAX_UNDECIDED_PER_FLEET = 3;
 /** An approved call must start within this window after the decision, or it expires. */
 export const APPROVED_EXECUTE_WINDOW_MS = 15 * 60_000;

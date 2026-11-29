@@ -772,7 +772,7 @@ describe("0160 drop copilot goals", () => {
       insertRun.run("r-goal-done", "u1", "completed", "g1", null, null, now, now);
       insertRun.run("r-fleet", "u1", "running", "fleet-id-not-a-goal", "owner", now + 1000, now, now);
       insertRun.run("r-plain", "u1", "running", null, "owner", now + 1000, now, now);
-      const insertAction = db.prepare("INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,'u1','goal_file_write','{}','d',?,?,?)");
+      const insertAction = db.prepare("INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,'u1','fleet_file_write','{}','d',?,?,?)");
       insertAction.run("a-goal", "r-goal-waiting", "pending", now, now);
       insertAction.run("a-fleet", "r-fleet", "pending", now, now);
 
@@ -794,6 +794,53 @@ describe("0160 drop copilot goals", () => {
       assert.equal(actions.get("a-fleet"), "pending");
       assert.deepEqual(db.pragma("foreign_key_check"), []);
       run(orm(db), { migrationsFolder: source });
+    } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+});
+
+describe("0166 copilot fleet tool names", () => {
+  it("renames persisted goal_* fleet tool names to fleet_* and leaves other names alone", async () => {
+    const { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const nodePath = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const Sqlite = (await import("better-sqlite3")).default;
+    const { drizzle: orm } = await import("drizzle-orm/better-sqlite3");
+    const { migrate: run } = await import("drizzle-orm/better-sqlite3/migrator");
+    const source = fileURLToPath(new URL("../src/db/migrations", import.meta.url));
+    const dir = mkdtempSync(nodePath.join(tmpdir(), "fb-0166-"));
+    const before = nodePath.join(dir, "before");
+    cpSync(source, before, { recursive: true });
+    rmSync(nodePath.join(before, "0166_copilot_fleet_tool_names.sql"));
+    const journalPath = nodePath.join(before, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ tag: string }> };
+    journal.entries = journal.entries.filter(entry => entry.tag < "0166_copilot_fleet_tool_names");
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const db = new Sqlite(nodePath.join(dir, "fixture.db"));
+    try {
+      db.pragma("foreign_keys=ON");
+      run(orm(db), { migrationsFolder: before });
+      const now = Date.now();
+      db.prepare("INSERT INTO users(id,username,email,password_hash) VALUES('u1','u1','u1@test.dev','hash')").run();
+      db.prepare("INSERT INTO copilot_conversations(id,user_id,status,created_at,updated_at) VALUES('c1','u1','active',?,?)").run(now, now);
+      db.prepare("INSERT INTO copilot_runs(id,user_id,conversation_id,status,created_at,updated_at) VALUES('r1','u1','c1','awaiting_approval',?,?)").run(now, now);
+      db.prepare("INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES('a1','r1','u1','goal_run_checks','{}','d','pending',?,?)").run(now, now);
+      const insertStep = db.prepare("INSERT INTO copilot_run_steps(id,user_id,run_id,ordinal,kind,status,tool_name) VALUES(?, 'u1', 'r1', ?, 'tool', 'completed', ?)");
+      insertStep.run("s1", 1, "goal_dispatch_task");
+      insertStep.run("s2", 2, "goal_write_journal");
+      insertStep.run("s3", 3, "terminal_run");
+      db.prepare("INSERT INTO copilot_messages(id,conversation_id,user_id,role,kind,content,tool_name,sequence,created_at) VALUES('m1','c1','u1','assistant','tool_call','','goal_file_edit',1,?)").run(now);
+      db.prepare("INSERT INTO copilot_tool_preferences(user_id,tool_name,enabled,updated_at) VALUES('u1','goal_review_task',0,?)").run(now);
+
+      run(orm(db), { migrationsFolder: source });
+
+      assert.equal((db.prepare("SELECT tool FROM copilot_pending_actions WHERE id='a1'").get() as { tool: string }).tool, "fleet_run_checks");
+      const steps = db.prepare("SELECT id,tool_name FROM copilot_run_steps ORDER BY ordinal").all() as Array<{ id: string; tool_name: string }>;
+      assert.deepEqual(steps.map(step => step.tool_name), ["fleet_dispatch_task", "goal_write_journal", "terminal_run"], "removed and unrelated names are untouched");
+      assert.equal((db.prepare("SELECT tool_name FROM copilot_messages WHERE id='m1'").get() as { tool_name: string }).tool_name, "fleet_file_edit");
+      assert.deepEqual(db.prepare("SELECT tool_name,enabled FROM copilot_tool_preferences").all(), [{ tool_name: "fleet_review_task", enabled: 0 }]);
+      assert.deepEqual(db.pragma("foreign_key_check"), []);
     } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });

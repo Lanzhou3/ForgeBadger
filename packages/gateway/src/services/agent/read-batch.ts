@@ -4,7 +4,7 @@ import type { AgentToolRegistry } from './tool-registry.js';
 // Registration as "read" alone is insufficient: external tools, delegation,
 // terminal reads and discovery can carry additional effects or ordering needs.
 const PARALLEL_READS = new Set(['get_project_git_status','get_project','list_project_files','read_project_file',
-  'search_project_files','machine_search','read_machine_file','machine_tree','verify_retrieval_evidence','read_project_diff']);
+  'search_project_files','machine_search','read_machine_file','machine_tree','read_project_diff']);
 
 function batchKind(step: RunStep, registry: AgentToolRegistry): 'research' | 'read' | 'single' {
   const tool = registry.tools.get(step.tool_name!);

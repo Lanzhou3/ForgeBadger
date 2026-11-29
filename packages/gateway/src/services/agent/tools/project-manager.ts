@@ -12,6 +12,7 @@ import {
 } from "../../../db/repositories/project-manager-repository.js";
 import type { Database } from "../../../db/types.js";
 import type { AgentTool, AgentToolContext } from "../tool-registry.js";
+import { safeProjection } from "./platform-coverage.js";
 import {
   buildTaskPacket,
   resolveTaskPacketSession,
@@ -110,7 +111,7 @@ export function createProjectManagerTools(): AgentTool[] {
     {
       name: "pm_get_task_packet",
       description:
-        "Get one Project Manager task packet by work item id: full prompt, acceptance criteria, expected verification, evidence requirements, runtime adapter, and linked-session status.",
+        "Get one Project Manager task packet by work item id: full prompt, acceptance criteria, expected verification, evidence requirements, runtime adapter and linked-session status, plus the work item's description, priority, stage, details and declared (not verified) evidence references.",
       risk: "read",
       requiresApproval: false,
       inputSchema: getPacketInput,
@@ -121,7 +122,9 @@ export function createProjectManagerTools(): AgentTool[] {
         const loaded = loadWorkItem(db, userId, projectId, workItemId);
         if ("error" in loaded) return { found: false, ...loaded.error };
         const session = resolveTaskPacketSession(db, userId, projectId, loaded.workItem);
-        return { found: true, taskPacket: buildTaskPacket({ project: loaded.project, workItem: loaded.workItem, session }) };
+        const { description, priority, stageId, details, evidenceRefs } = loaded.workItem;
+        return { found: true, taskPacket: buildTaskPacket({ project: loaded.project, workItem: loaded.workItem, session }),
+          workItem: safeProjection({ description, priority, stageId, details, evidenceRefs }), evidenceSource: 'declared' };
       }
     },
     {

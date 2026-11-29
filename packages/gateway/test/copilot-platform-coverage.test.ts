@@ -47,10 +47,13 @@ it('registers bounded schemas and enforces owner/runtime/source visibility',()=>
       assert.equal(visibleToolSchemas(f.registry,options).some(t=>t.name==='takeover_session'),false);
     }
     assert.equal(visibleToolSchemas(f.registry,{hasSessionManager:false}).some(t=>t.name==='get_session_writer'),false);
-    for(const name of names.slice(0,5)){
+    for(const name of ['pm_get_goal','pm_list_ledger']){
       assert.equal(visibleToolSchemas(f.registry,{hasSessionManager:true,scheduled:true}).some(t=>t.name===name),true);
       assert.equal(visibleToolSchemas(f.registry,{hasSessionManager:true,isToolDisabled:t=>t===name}).some(t=>t.name===name),false);
     }
+    // Registered for MCP; Copilot reads them through pm_get_task_packet, pm_overview and get_session, and takeover is the owner's UI action.
+    for(const name of ['pm_get_work_item','pm_get_management','get_session_writer','takeover_session'])
+      assert.equal(visibleToolSchemas(f.registry,{hasSessionManager:true}).some(t=>t.name===name),false,name);
     assert.ok(f.registry.tools.get('pm_list_ledger')!.inputSchema.safeParse({projectId:f.project.id,limit:100}).success);
     assert.equal(f.registry.tools.get('pm_list_ledger')!.inputSchema.safeParse({projectId:f.project.id,limit:101}).success,false);
   }finally{f.db.close();}
@@ -87,15 +90,12 @@ async function takeoverRun(f:ReturnType<typeof fixture>,options:{source?:'user'|
   const runId=await orchestrator.runTurn({userId:f.user.id,conversationId:conversation.id,userText:'Take over this session',...(options.source?{source:options.source}:{})});
   return {ledger,orchestrator,runId};
 }
-it('takeover executes through an exact persisted owner approval once',async()=>{
+it('a Copilot run cannot take over a session: no approval and no effect',async()=>{
   const f=fixture();try{
-    const r=await takeoverRun(f);assert.equal(r.ledger.get(r.runId)?.status,'awaiting_approval');assert.equal(f.takenOver(),0);
-    const action=r.ledger.log.listPendingActions(r.runId)[0]!;
-    await r.orchestrator.resumeAfterApproval({userId:f.user.id,runId:r.runId,actionId:action.id,approved:true});
-    assert.equal(f.takenOver(),1);assert.equal(r.ledger.get(r.runId)?.status,'completed');
-    await r.orchestrator.resumeAfterApproval({userId:f.user.id,runId:r.runId,actionId:action.id,approved:true});assert.equal(f.takenOver(),1);
-    assert.deepEqual((await f.call('get_session_writer',{sessionId:f.session.id})).output,{sessionId:f.session.id,mode:'manual'});
-    const receipts=f.db.prepare('SELECT * FROM platform_action_receipts WHERE user_id=?').all(f.user.id);assert.equal(receipts.length,1);
+    const r=await takeoverRun(f);
+    assert.equal(r.ledger.log.listPendingActions(r.runId).length,0);assert.equal(f.takenOver(),0);
+    assert.match(JSON.stringify(f.db.prepare('SELECT result_json FROM copilot_run_steps WHERE run_id=?').all(r.runId)),/MCP_ONLY/);
+    assert.equal(f.db.prepare('SELECT intent_id FROM platform_action_receipts WHERE user_id=?').all(f.user.id).length,0);
   }finally{f.db.close();}
 });
 it('scheduled, reactive and disabled takeover never create approval or effects',async()=>{
@@ -107,19 +107,6 @@ it('scheduled, reactive and disabled takeover never create approval or effects',
     for(const context of [{...f.ctx,source:'scheduled'},{...f.ctx,source:'reactive'}])assert.equal((await f.call('takeover_session',{sessionId:f.session.id},context)).ok,false);
   }finally{f.db.close();}
 });
-it('disabled takeover after pending approval has no effect',async()=>{
-  const f=fixture();try{
-    let disabled=false;const r=await takeoverRun(f,{disabled:()=>disabled});const action=r.ledger.log.listPendingActions(r.runId)[0]!;
-    assert.ok(action);disabled=true;
-    await assert.rejects(r.orchestrator.resumeAfterApproval({userId:f.user.id,runId:r.runId,actionId:action.id,approved:true}),
-      {code:'COPILOT_TOOL_DISABLED'});
-    assert.equal(f.takenOver(),0);
-    assert.equal(r.ledger.get(r.runId)?.status,'awaiting_approval');
-    assert.equal(r.ledger.log.getPendingAction(action.id)?.status,'pending');
-    assert.equal(f.db.prepare('SELECT intent_id FROM platform_action_receipts WHERE user_id=?').all(f.user.id).length,0);
-  }finally{f.db.close();}
-});
-
 it('redacts historical metadata keys and secret-shaped text before returning reads',async()=>{
   const f=fixture();try{
     f.db.prepare('UPDATE project_manager_goals SET details_json=?,summary=? WHERE project_id=? AND user_id=?').run(JSON.stringify({nested:{attachToken:'HISTORICAL_ATTACH',api_key:'HISTORICAL_KEY',note:'Bearer OLD_PRIVATE_TOKEN'}}),'legacy sk-ABCDEFG123',f.project.id,f.user.id);

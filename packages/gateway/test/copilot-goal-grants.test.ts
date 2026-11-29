@@ -66,9 +66,9 @@ function grantFixture(grants?: string[]): GrantFixture {
   const user = new UserRepository(db).create("goal-grants@example.com", "hash");
   const log = new CopilotConversationLog(db, user.id);
   const conversation = log.createConversation();
-  // goal_run_checks is an operate-class goal tool visible to fleet runs; the fixture tool replaces its execution so only the gate is under test.
+  // fleet_run_checks is an operate-class goal tool visible to fleet runs; the fixture tool replaces its execution so only the gate is under test.
   const registry = createAgentToolRegistry([{
-    name: "goal_run_checks",
+    name: "fleet_run_checks",
     description: "operate fixture",
     risk: "operate",
     requiresApproval: true,
@@ -76,7 +76,7 @@ function grantFixture(grants?: string[]): GrantFixture {
     async execute() { return { exitCode: 0 }; }
   }]);
   const orchestrator = createCopilotOrchestrator({
-    db, masterKey, toolRegistry: registry, llm: toolCallingLlm("goal_run_checks", JSON.stringify({ command: "true" })), eventBus: new ForgeBadgerEventBus(),
+    db, masterKey, toolRegistry: registry, llm: toolCallingLlm("fleet_run_checks", JSON.stringify({ command: "true" })), eventBus: new ForgeBadgerEventBus(),
     sessionManager: new InMemorySessionManager({
       async createSession() {}, async killSession() {}, async capturePane() { return ""; }, async listSessions() { return []; }
     } as never)
@@ -108,22 +108,22 @@ describe("fleet authorization grants in the approval gate", () => {
 
   it("auto-approves a covered operate tool inside a granted fleet run and journals it", async () => {
     const fixture = tracked(grantFixture(["sandbox_checks"]));
-    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "goal_run_checks"), "sandbox_checks");
-    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "goal_dispatch_task"), null, "a grant covers only its own tool set");
+    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "fleet_run_checks"), "sandbox_checks");
+    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "fleet_dispatch_task"), null, "a grant covers only its own tool set");
     const runId = await fixture.admitRun(fixture.fleetId);
     await driveRun(fixture, runId);
     // The gate auto-approved: the run completed with a tool receipt and no pending action exists.
     assert.equal(fixture.log.getRun(runId)?.status, "completed");
     assert.equal(fixture.log.listPendingActions(runId).length, 0);
     const journal = fixture.store.recentJournal(fixture.fleetId);
-    assert.ok(journal.some(entry => entry.note.includes("自动执行 goal_run_checks") && entry.note.includes("sandbox_checks")));
+    assert.ok(journal.some(entry => entry.note.includes("自动执行 fleet_run_checks") && entry.note.includes("sandbox_checks")));
     const toolResult = fixture.log.listMessages(fixture.fleetConversationId).find(message => message.kind === "tool_result");
     assert.ok(toolResult);
   });
 
   it("does not cover tools outside the granted set", async () => {
     const fixture = tracked(grantFixture(["pm_dispatch"]));
-    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "goal_run_checks"), null);
+    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "fleet_run_checks"), null);
     const runId = await fixture.admitRun(fixture.fleetId);
     await driveRun(fixture, runId);
     assert.equal(fixture.log.getRun(runId)?.status, "awaiting_approval");
@@ -145,7 +145,7 @@ describe("fleet authorization grants in the approval gate", () => {
   it("stops covering tools once the fleet is paused (P1-3)", async () => {
     const fixture = tracked(grantFixture(["sandbox_checks"]));
     fixture.store.setStatus(fixture.fleetId, "paused", "owner");
-    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "goal_run_checks"), null);
+    assert.equal(goalGrantForTool(fixture.db, fixture.userId, fixture.fleetId, "fleet_run_checks"), null);
     // An in-flight run of the paused fleet stops immediately and never reaches the operate tool.
     const runId = await fixture.admitRun(fixture.fleetId);
     await driveRun(fixture, runId);
@@ -157,7 +157,7 @@ describe("fleet authorization grants in the approval gate", () => {
 
   it("maps every grant to an auditable tool set", () => {
     assert.deepEqual(Object.keys(GOAL_GRANT_TOOLS).sort(), ["operate_sessions", "pm_dispatch", "sandbox_checks", "terminal_run"]);
-    assert.ok(GOAL_GRANT_TOOLS.pm_dispatch!.includes("goal_dispatch_task"));
-    assert.deepEqual(GOAL_GRANT_TOOLS.sandbox_checks, ["goal_run_checks"]);
+    assert.ok(GOAL_GRANT_TOOLS.pm_dispatch!.includes("fleet_dispatch_task"));
+    assert.deepEqual(GOAL_GRANT_TOOLS.sandbox_checks, ["fleet_run_checks"]);
   });
 });

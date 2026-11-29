@@ -147,7 +147,7 @@ export class CompanionCommandService {
         throw new CompanionError(pending?.inputDigest === payload.inputDigest ? 'COMPANION_AUTHORITY_REJECTED' : 'COMPANION_APPROVAL_STALE', 409);
       }
       // The mobile screen cannot label a host-run (unsandboxed) goal check, so approving one stays a console decision.
-      if (payload.approved && pending.tool === 'goal_run_checks' && isUnsandboxedCheckRequest(parseJsonOrNull(pending.inputJson)))
+      if (payload.approved && pending.tool === 'fleet_run_checks' && isUnsandboxedCheckRequest(parseJsonOrNull(pending.inputJson)))
         throw new CompanionError('COMPANION_AUTHORITY_REJECTED', 409);
       const resumed = await buildAgentStack(this.agentDeps, userId).orchestrator.resumeAfterApproval({
         userId,

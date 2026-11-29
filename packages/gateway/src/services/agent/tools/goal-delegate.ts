@@ -28,12 +28,12 @@ import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 /**
  * Goal delegation tools (M3).
  *
- * - `goal_delegate` spawns a write-capable coding sub-run whose tool surface
+ * - `fleet_delegate` spawns a write-capable coding sub-run whose tool surface
  *   is the goal sandbox tools plus read-only platform tools, budgeted from
  *   the parent run. The sub-run is orchestration-owned (context
  *   `runCodingDelegate`), so it executes on the real ReAct loop with durable
  *   steps and trace, and its report returns as this tool's result.
- * - `goal_dispatch_task` hands a task to a real CLI session working inside the
+ * - `fleet_dispatch_task` hands a task to a real CLI session working inside the
  *   goal workspace (the same tree the sandbox tools and verify commands use).
  *   The session is launched through the shared session runtime (adapter
  *   gating + CLI lifecycle hooks), reused while the task's previous session
@@ -161,8 +161,8 @@ function briefFor(task: FleetTaskRow): { wrap: (instructions: string, extras?: s
 export function createGoalDelegateTools(): AgentTool[] {
   return [
     {
-      name: 'goal_delegate',
-      description: 'Delegate one task (it needs acceptance criteria) to a coding sub-run that edits the fleet workspace with goal_file_*/goal_run_checks and read-only platform reads (24 steps), using the same task brief as a CLI dispatch. Its report returns as the result; a failed delegate does not block the fleet. 把单个任务委派给 coding 子 run。',
+      name: 'fleet_delegate',
+      description: 'Delegate one task (it needs acceptance criteria) to a coding sub-run that edits the fleet workspace with fleet_file_*/fleet_run_checks and read-only platform reads (24 steps), using the same task brief as a CLI dispatch. Its report returns as the result; a failed delegate does not block the fleet. 把单个任务委派给 coding 子 run。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: delegateInput,
@@ -177,13 +177,13 @@ export function createGoalDelegateTools(): AgentTool[] {
           | ((delegate: { goalId: string; projectId: string; taskId: string; instructions: string }) => Promise<CodingDelegateResult>)
           | undefined;
         if (typeof runCodingDelegate !== 'function')
-          throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'goal_delegate is only available inside an orchestrated goal run');
+          throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'fleet_delegate is only available inside an orchestrated goal run');
         return runCodingDelegate({ goalId, projectId, taskId, instructions: brief ? brief.wrap(instructions) : instructions });
       }
     },
     {
-      name: 'goal_dispatch_task',
-      description: 'Dispatch one task to a member CLI in the fleet workspace (reuses the task\'s running session or starts one) and submit your instructions with delivery confirmation; the fleet waits for the member\'s turn to end. The task needs acceptance criteria: the platform sends the member a brief (description, details, acceptance, verifyCommand, fileScope) and a report format, so instructions add only approach and context. Needs an enabled writer member (give memberId, or aiTool for the first writer on that CLI) and the pm_dispatch grant or owner approval. parallel: true (needs a verifyCommand) gives the task its own worktree so members write concurrently: verify with goal_run_checks {taskId}, then goal_integrate_task. Dispatch is not completion. 把任务派发给成员 CLI 执行。',
+      name: 'fleet_dispatch_task',
+      description: 'Dispatch one task to a member CLI in the fleet workspace (reuses the task\'s running session or starts one) and submit your instructions with delivery confirmation; the fleet waits for the member\'s turn to end. The task needs acceptance criteria: the platform sends the member a brief (description, details, acceptance, verifyCommand, fileScope) and a report format, so instructions add only approach and context. Needs an enabled writer member (give memberId, or aiTool for the first writer on that CLI) and the pm_dispatch grant or owner approval. parallel: true (needs a verifyCommand) gives the task its own worktree so members write concurrently: verify with fleet_run_checks {taskId}, then fleet_integrate_task. Dispatch is not completion. 把任务派发给成员 CLI 执行。',
       risk: 'operate',
       requiresApproval: true,
       inputSchema: dispatchInput,

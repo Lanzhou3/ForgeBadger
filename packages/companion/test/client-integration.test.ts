@@ -106,10 +106,10 @@ it('restores an encrypted read-only client through pairing, scope reset, reconne
     new CopilotConversationLog(db, owner.id).updateRun(run.id, { status: 'awaiting_approval' });
     const inputJson = JSON.stringify({ path: 'note.txt', content: 'approved' });
     const inputDigest = createHash('sha256').update(inputJson).digest('hex');
-    const action = new CopilotConversationLog(db, owner.id).createPendingAction({ runId: run.id, tool: 'goal_file_write', inputJson, inputDigest });
+    const action = new CopilotConversationLog(db, owner.id).createPendingAction({ runId: run.id, tool: 'fleet_file_write', inputJson, inputDigest });
     const stepId = randomUUID();
     db.prepare(`INSERT INTO copilot_run_steps(id,user_id,run_id,ordinal,kind,status,tool_call_id,tool_name,input_json,input_digest,effect)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(stepId, owner.id, run.id, 1, 'tool', 'awaiting_approval', 'call-1', 'goal_file_write', inputJson, inputDigest, 'write');
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(stepId, owner.id, run.id, 1, 'tool', 'awaiting_approval', 'call-1', 'fleet_file_write', inputJson, inputDigest, 'write');
     db.prepare('UPDATE copilot_pending_actions SET step_id=?,tool_call_id=? WHERE id=?').run(stepId, 'call-1', action.id);
     const approvalReceipt = await client.executeCommand('approval.decide', {
       runId: run.id, actionId: action.id, approved: true, inputDigest

@@ -37,7 +37,7 @@ async function createFixture(): Promise<ChecksFixture> {
   const goalId = fleet.id;
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
   await ensureGoalWorkspace(db, user.id, store.getGoal(goalId)!, { id: projectId, path: projectDir });
-  const tool = createGoalSandboxTools().find(entry => entry.name === "goal_run_checks")!;
+  const tool = createGoalSandboxTools().find(entry => entry.name === "fleet_run_checks")!;
   const context = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return {
     db, userId: user.id, goalId, runId, sandboxDir: path.join(goalWorktreeBase(db), goalId), store,
@@ -46,7 +46,7 @@ async function createFixture(): Promise<ChecksFixture> {
   };
 }
 
-describe("goal_run_checks execution on a fleet", () => {
+describe("fleet_run_checks execution on a fleet", () => {
   const dbs: Database.Database[] = [];
   async function tracked(): Promise<ChecksFixture> { const fixture = await createFixture(); dbs.push(fixture.db); return fixture; }
 
@@ -149,7 +149,7 @@ describe("verify_command gating on task passes (fleet)", () => {
     assert.match(evidence, /verify: grep 1\+1 calc\.txt/);
   });
 
-  it("goal_add_tasks accepts both plain strings and verifyCommand objects", async () => {
+  it("fleet_add_tasks accepts both plain strings and verifyCommand objects", async () => {
     const fixture = await tracked();
     const tasks = fixture.store.addTasks(fixture.goalId, ["legacy string", { description: "with verify", verifyCommand: "make test" }]);
     assert.equal(tasks[0]!.verify_command, null);

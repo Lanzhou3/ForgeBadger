@@ -10,6 +10,7 @@ import { normalizeAdapter } from '../../session-launch-plan.js';
 import type { InMemorySessionManager } from '../../session-manager.js';
 import { redactAgentText } from '../redaction.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
+import { sessionWriterMode } from './sessions.js';
 
 const id = z.string().min(1).max(128);
 const projectInput = z.object({ projectId: id }).strict();
@@ -75,18 +76,10 @@ function writerStatus(context: AgentToolContext, sessionId: string) {
   requireProject(context, session.projectId);
   const manager = context.sessionManager as Pick<InMemorySessionManager, 'getSession' | 'assertManualInputAllowed'> | undefined;
   if (!manager) throw new Error('Session runtime unavailable');
-  let mode: 'manual' | 'automated' = 'manual';
-  if (manager.getSession(sessionId)) {
-    try { manager.assertManualInputAllowed(context.userId, sessionId); }
-    catch (error) {
-      if (!(error instanceof Error) || error.message !== 'SESSION_WRITER_BUSY') throw error;
-      mode = 'automated';
-    }
-  }
-  return { sessionId, mode };
+  return { sessionId, mode: sessionWriterMode(manager, context.userId, sessionId) };
 }
 /** Defensive projection also covers historical metadata predating write sanitizers. */
-function safeProjection(value: unknown): unknown {
+export function safeProjection(value: unknown): unknown {
   if (typeof value === 'string') return redactAgentText(value);
   if (Array.isArray(value)) return value.map(safeProjection);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key,

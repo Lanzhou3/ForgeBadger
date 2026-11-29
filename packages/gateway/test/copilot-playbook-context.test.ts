@@ -67,12 +67,12 @@ function assistantText(messages: Awaited<ReturnType<ReturnType<typeof fixture>['
 }
 
 it('slash /playbooks obeys disabled listing and dependencies using the actual registry', async () => {
-  const f = fixture(new Set(['list_playbooks']));
+  const f = fixture(new Set(['load_playbook']));
   try {
     const hidden = assistantText(await f.turn('/playbooks'));
     assert.equal(hidden, 'Available Copilot playbooks (0):');
     assert.equal(f.requests.length, 0);
-    f.disabled.delete('list_playbooks');
+    f.disabled.delete('load_playbook');
     f.disabled.add('get_project');
     const text = assistantText(await f.turn('/playbooks'));
     const summaries = listEnabledCopilotPlaybookSummaries(f.db, f.user.id, { availableToolNames: f.effective() });
@@ -125,7 +125,9 @@ it('playbook listing and forged direct loads expose only the owner\'s available 
     assert.equal(results[0]!.body, canonical.content);
     assert.ok(!JSON.stringify(messages).includes('CLASSIFIED'));
     assert.ok(!JSON.stringify(f.requests).includes('CLASSIFIED'));
-    assert.ok(f.requests[0]!.tools.some(tool => tool.name === 'list_playbooks'));
+    // The skill summaries ride the cached prefix; list_playbooks stays an MCP tool.
+    assert.equal(f.requests[0]!.tools.some(tool => tool.name === 'list_playbooks'), false);
+    assert.ok(JSON.stringify(f.requests[0]!.messages).includes('Available skills (summaries only'));
     assert.ok(f.requests[0]!.tools.some(tool => tool.name === 'load_playbook'));
   } finally { f.db.close(); }
 });

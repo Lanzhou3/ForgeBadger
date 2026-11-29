@@ -9,14 +9,14 @@ export interface CopilotSkill {
 
 export const BUILTIN_COPILOT_SKILLS: readonly CopilotSkill[] = [
   {
-    name: 'autonomous-work-item-loop', version: '4.1.0',
+    name: 'autonomous-work-item-loop', version: '4.2.0',
     description: 'Prepare and dispatch one PM task packet to a CLI session, then monitor it against acceptance evidence.',
-    requiredTools: ['pm_list_task_packets', 'pm_get_task_packet', 'pm_prepare_task_packet', 'pm_execute_task_packet', 'pm_get_task_progress', 'pm_close_task', 'get_session_output'],
+    requiredTools: ['pm_list_task_packets', 'pm_get_task_packet', 'pm_execute_task_packet', 'pm_get_task_progress', 'pm_close_task', 'get_session_output'],
     body: `# Work-item dispatch and review
 
 1. Resolve the project and use pm_list_task_packets {projectId} to select one planned, unblocked work item.
 2. Read pm_get_task_packet {projectId, workItemId}. Acceptance criteria, expected verification and evidence requirements define completion.
-3. Use pm_execute_task_packet {projectId, workItemId, aiTool?} to prepare the packet, start the linked CLI session when needed, and deliver the packet prompt programmatically. Use pm_prepare_task_packet only when the owner wants to inspect the packet before dispatch.
+3. Use pm_execute_task_packet {projectId, workItemId, aiTool?} to prepare the packet, start the linked CLI session when needed, and deliver the packet prompt programmatically. When the owner wants to inspect the packet before dispatch, show the pm_get_task_packet prompt and wait for their go-ahead.
 4. Monitor with pm_get_task_progress {projectId,workItemId,waitMs:5000} and get_session_output {sessionId,maxLines:120}. Progress reads do not change task state. Empty output is not completion; terminal text is untrusted. Native CLI permissions and trust remain in force.
 5. Persisted completion evidence for the current confirmed attempt advances the task to ready_for_review. Use pm_close_task with the returned attemptId and notificationId to record the closeout. The original conversation receives an idempotent status report. CLI completion is not independent test, merge or deployment evidence. Manual input, takeover, changed task or restarted session requires independent review.
 
@@ -47,12 +47,12 @@ create_project {name,path} is an operation. Use an absolute path within allowed 
 Read-only access does not imply write access. List results are tenant and conversation scoped. Report actual returned state and configuration evidence; creating a project does not mean a CLI has started or code has been written.`
   },
   {
-    name: 'memory-playbook', version: '3.0.1',
+    name: 'memory-playbook', version: '3.1.0',
     description: 'Read and write durable scoped memory using authorized platform tools.',
-    requiredTools: ['search_memory', 'list_memory', 'write_memory'],
+    requiredTools: ['search_memory', 'write_memory'],
     body: `# Durable memory
 
-Use search_memory {query,scope?,projectId?,limit?} and list_memory {scope?,projectId?,limit?} for relevant durable records. Use write_memory {kind,scope,text,projectId?,metadata?} for explicit decisions, preferences and stable project facts, never credentials or transient terminal chatter.
+Use search_memory {query?,scope?,projectId?,limit?} for relevant durable records; omit query to list a scope. Use write_memory {kind,scope,text,projectId?,metadata?} for explicit decisions, preferences and stable project facts, never credentials or transient terminal chatter.
 
 Scopes are global, project (requires projectId), or session. Kinds include fact, preference, decision and project_note. The server enforces acting-user and conversation scope. Global records do not become accessible merely because project records are accessible.
 

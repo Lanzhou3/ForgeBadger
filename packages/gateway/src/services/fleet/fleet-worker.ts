@@ -113,7 +113,7 @@ function eventLine(event: FleetEventRow, tasks: Map<string, FleetTaskRow>, appro
     case 'task_cancelled': return `[owner] ${task}: cancelled by the owner (a CLI session still working on it was not stopped).`;
     case 'member_turn_ended': return `[member-untrusted] ${task}: member ${text(payload.memberId, 64) || 'CLI'} ended its turn (${text(payload.outcome, 20)}); its report is in the journal. A finished turn is not verification.${outOfScopeNote(payload)}`;
     case 'member_session_ended': return `[member-untrusted] ${task}: the member's CLI session ${payload.reason === 'timeout' ? 'sent no turn-end report in time' : 'ended without reporting a finished turn'}; nobody is working on it now.${outOfScopeNote(payload)}`;
-    case 'review_settled': return `[reviewer-untrusted] ${task}: review attempt ${Number(payload.attempt) || '?'} settled (${text(payload.outcome, 20)}${typeof payload.verdict === 'string' ? `, verdict ${text(payload.verdict, 20)}` : ''}); read it with goal_get_review.`;
+    case 'review_settled': return `[reviewer-untrusted] ${task}: review attempt ${Number(payload.attempt) || '?'} settled (${text(payload.outcome, 20)}${typeof payload.verdict === 'string' ? `, verdict ${text(payload.verdict, 20)}` : ''}); read it with fleet_get_review.`;
     case 'timer_due': return `[timer] Your follow-up timer fired${task ? ` for ${task}` : ''}: ${text(payload.note, 1000)}`;
     case 'fleet_resumed': return '[owner] The owner resumed the fleet.';
     case 'merge_done': return `[owner] The owner merged the fleet branch into the project${typeof payload.commit === 'string' ? ` at ${payload.commit.slice(0, 12)}` : ''}.`;
@@ -255,7 +255,7 @@ function trackProgress(db: Database, userId: string, fleetId: string, runId: str
       AND NOT (dispatch_updated_at IS NOT NULL AND dispatch_updated_at = updated_at AND dispatch_status IN ('completed','failed','ended')) LIMIT 1`)
     .get(userId, fleetId, run.created_at);
   const toolProgressed = !!db.prepare(`SELECT 1 FROM copilot_run_steps WHERE user_id=? AND run_id=? AND status='completed'
-      AND tool_name IN ('goal_add_tasks','goal_update_task','goal_dispatch_task','goal_integrate_task','goal_review_task','goal_run_checks','fleet_hold_task') LIMIT 1`)
+      AND tool_name IN ('fleet_add_tasks','fleet_update_task','fleet_dispatch_task','fleet_integrate_task','fleet_review_task','fleet_run_checks','fleet_hold_task') LIMIT 1`)
     .get(userId, runId);
   if (boardChanged || toolProgressed || events.some(event => OWNER_EVENT_KINDS.has(event.kind))) {
     db.prepare('UPDATE fleets SET idle_lead_runs=0 WHERE user_id=? AND id=?').run(userId, fleetId);

@@ -114,12 +114,12 @@ function delegateFixture(steps: ScriptStep[] | ((ids: DelegateIds) => ScriptStep
 }
 
 function checkStepResult(fixture: DelegateFixture, runId: string): string {
-  const row = fixture.db.prepare("SELECT result_json FROM copilot_run_steps WHERE user_id=? AND run_id=? AND tool_name='goal_run_checks'")
+  const row = fixture.db.prepare("SELECT result_json FROM copilot_run_steps WHERE user_id=? AND run_id=? AND tool_name='fleet_run_checks'")
     .get(fixture.userId, runId) as { result_json: string | null } | undefined;
   return row?.result_json ?? "";
 }
 
-describe("goal_delegate coding sub-run on a fleet", () => {
+describe("fleet_delegate coding sub-run on a fleet", () => {
   const dbs: Database.Database[] = [];
   function tracked(fixture: DelegateFixture) { dbs.push(fixture.db); return fixture; }
 
@@ -127,8 +127,8 @@ describe("goal_delegate coding sub-run on a fleet", () => {
 
   it("runs a write-capable child inside the sandbox and returns the report to the parent", async () => {
     const fixture2 = tracked(delegateFixture((ids) => [
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.taskId, instructions: "Write delegated.txt with the fix" } } },
-      { tool: { name: "goal_file_write", arguments: { path: "delegated.txt", content: "fixed by delegate\n" } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.taskId, instructions: "Write delegated.txt with the fix" } } },
+      { tool: { name: "fleet_file_write", arguments: { path: "delegated.txt", content: "fixed by delegate\n" } } },
       { text: "delegate report: wrote delegated.txt" },
       { text: "parent acknowledged" }
     ]));
@@ -138,7 +138,7 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     assert.equal(parent.status, "completed");
     // Result flows back into the parent's tool_result.
     const parentMessages = fixture2.log.listMessages(fixture2.conversationId);
-    const toolResult = parentMessages.find(message => message.kind === "tool_result" && message.toolName === "goal_delegate");
+    const toolResult = parentMessages.find(message => message.kind === "tool_result" && message.toolName === "fleet_delegate");
     assert.ok(toolResult);
     assert.match(toolResult.content, /delegate report: wrote delegated\.txt/);
 
@@ -158,10 +158,10 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     assert.equal(fs.existsSync(path.join(fixture2.projectDir, "delegated.txt")), false);
   });
 
-  it("lets a delegate run goal_run_checks under the goal's sandbox_checks grant", async () => {
+  it("lets a delegate run fleet_run_checks under the goal's sandbox_checks grant", async () => {
     const run = tracked(delegateFixture((ids) => [
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.taskId, instructions: "verify the task" } } },
-      { tool: { name: "goal_run_checks", arguments: { command: "true", taskId: ids.taskId } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.taskId, instructions: "verify the task" } } },
+      { tool: { name: "fleet_run_checks", arguments: { command: "true", taskId: ids.taskId } } },
       { text: "delegate verified" },
       { text: "parent done" }
     ], ["sandbox_checks"]));
@@ -172,13 +172,13 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     assert.equal(child.status, "completed");
     assert.match(checkStepResult(run, child.id), /"exitCode":\s*0/);
     const journal = new FleetStore(run.db, run.userId).recentJournal(run.goalId);
-    assert.ok(journal.some(entry => entry.note.includes("自动执行 goal_run_checks") && entry.note.includes("sandbox_checks")));
+    assert.ok(journal.some(entry => entry.note.includes("自动执行 fleet_run_checks") && entry.note.includes("sandbox_checks")));
   });
 
-  it("refuses goal_run_checks in a delegate without the grant instead of parking for approval", async () => {
+  it("refuses fleet_run_checks in a delegate without the grant instead of parking for approval", async () => {
     const run = tracked(delegateFixture((ids) => [
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.taskId, instructions: "verify the task" } } },
-      { tool: { name: "goal_run_checks", arguments: { command: "touch should-not-exist.txt" } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.taskId, instructions: "verify the task" } } },
+      { tool: { name: "fleet_run_checks", arguments: { command: "touch should-not-exist.txt" } } },
       { text: "delegate gave up" },
       { text: "parent done" }
     ]));
@@ -192,9 +192,9 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     assert.equal(fs.existsSync(path.join(run.sandboxDir, "should-not-exist.txt")), false);
   });
 
-  it("parks goal_run_checks for owner approval in an ungranted goal run", async () => {
+  it("parks fleet_run_checks for owner approval in an ungranted goal run", async () => {
     const run = tracked(delegateFixture([
-      { tool: { name: "goal_run_checks", arguments: { command: "touch approved-only.txt" } } },
+      { tool: { name: "fleet_run_checks", arguments: { command: "touch approved-only.txt" } } },
       { text: "checked" }
     ]));
     const runId = await run.driveParent();
@@ -207,9 +207,9 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     assert.equal(fs.existsSync(path.join(run.sandboxDir, "approved-only.txt")), true);
   });
 
-  it("applies the shell denylist to goal_run_checks even under the grant", async () => {
+  it("applies the shell denylist to fleet_run_checks even under the grant", async () => {
     const run = tracked(delegateFixture([
-      { tool: { name: "goal_run_checks", arguments: { command: "rm -rf /" } } },
+      { tool: { name: "fleet_run_checks", arguments: { command: "rm -rf /" } } },
       { text: "checked" }
     ], ["sandbox_checks"]));
     const runId = await run.driveParent();
@@ -222,16 +222,16 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     const registry = createAgentToolRegistry(createPlatformTools());
     const surface = computeToolSurface({ executionMode: "coding" }, { registry, hasSessionManager: true });
     const visible = new Set(surface.visible.map(tool => tool.name));
-    for (const allowed of ["goal_file_write", "goal_file_edit", "goal_file_read", "goal_run_checks", "goal_update_task", "goal_write_journal", "read_project_file", "list_project_files", "goal_delegate"])
+    for (const allowed of ["fleet_file_write", "fleet_file_edit", "fleet_file_read", "fleet_run_checks", "fleet_update_task", "read_project_file", "list_project_files", "fleet_delegate"])
       assert.ok(visible.has(allowed), `${allowed} must be visible in coding mode`);
-    for (const forbidden of ["terminal_run", "start_session", "takeover_session", "write_memory", "create_project", "pm_create_work_item", "goal_add_tasks", "goal_dispatch_task"])
+    for (const forbidden of ["terminal_run", "start_session", "takeover_session", "write_memory", "create_project", "pm_create_work_item", "fleet_add_tasks", "fleet_dispatch_task"])
       assert.equal(visible.has(forbidden), false, `${forbidden} must be hidden in coding mode`);
   });
 
-  it("scopes goal_update_task to the delegated task id", async () => {
+  it("scopes fleet_update_task to the delegated task id", async () => {
     const run = tracked(delegateFixture((ids) => [
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.taskId, instructions: "update the wrong task" } } },
-      { tool: { name: "goal_update_task", arguments: { taskId: ids.otherTaskId, status: "in_progress" } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.taskId, instructions: "update the wrong task" } } },
+      { tool: { name: "fleet_update_task", arguments: { taskId: ids.otherTaskId, status: "in_progress" } } },
       { text: "delegate done" },
       { text: "parent done" }
     ]));
@@ -239,12 +239,12 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     const child = run.db.prepare(`SELECT r.conversation_id FROM copilot_runs r JOIN copilot_research_jobs j ON j.child_run_id=r.id AND j.user_id=r.user_id
       WHERE r.user_id=? AND j.origin_run_id=?`).get(run.userId, parentRunId) as { conversation_id: string };
     const childToolResult = run.log.listMessages(child.conversation_id)
-      .find(message => message.kind === "tool_result" && message.toolName === "goal_update_task");
+      .find(message => message.kind === "tool_result" && message.toolName === "fleet_update_task");
     assert.match(childToolResult?.content ?? "", /may only update task/);
     // The delegated task itself is still updatable by the child.
     const scopedRun = tracked(delegateFixture((ids) => [
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.taskId, instructions: "update my task" } } },
-      { tool: { name: "goal_update_task", arguments: { taskId: ids.taskId, status: "in_progress" } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.taskId, instructions: "update my task" } } },
+      { tool: { name: "fleet_update_task", arguments: { taskId: ids.taskId, status: "in_progress" } } },
       { text: "delegate done" },
       { text: "parent done" }
     ]));
@@ -267,7 +267,7 @@ describe("goal_delegate coding sub-run on a fleet", () => {
         calls += 1;
         const emit = request.onEvent as (event: import("../src/services/agent/orchestrator-types.js").AgentLlmStreamEvent) => void;
         if (calls === 1) {
-          emit({ type: "tool_call", toolCall: { id: "d-1", name: "goal_delegate", arguments: JSON.stringify({ taskId: task.id, instructions: "long work" }) } });
+          emit({ type: "tool_call", toolCall: { id: "d-1", name: "fleet_delegate", arguments: JSON.stringify({ taskId: task.id, instructions: "long work" }) } });
           return { message: "" };
         }
         if (calls === 2) { await childBlocked; return { message: "child finished late" }; }
@@ -302,8 +302,8 @@ describe("goal_delegate coding sub-run on a fleet", () => {
 
   it("forbids nesting a delegate inside a delegate (existing parent-chain rule)", async () => {
     const run = tracked(delegateFixture((ids) => [
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.taskId, instructions: "nest" } } },
-      { tool: { name: "goal_delegate", arguments: { taskId: ids.otherTaskId, instructions: "nested delegate" } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.taskId, instructions: "nest" } } },
+      { tool: { name: "fleet_delegate", arguments: { taskId: ids.otherTaskId, instructions: "nested delegate" } } },
       { text: "delegate done" },
       { text: "parent done" }
     ]));
@@ -311,7 +311,7 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     const child = run.db.prepare(`SELECT r.conversation_id FROM copilot_runs r JOIN copilot_research_jobs j ON j.child_run_id=r.id AND j.user_id=r.user_id
       WHERE r.user_id=? AND j.origin_run_id=?`).get(run.userId, parentRunId) as { conversation_id: string };
     const nestedResult = run.log.listMessages(child.conversation_id)
-      .find(message => message.kind === "tool_result" && message.toolName === "goal_delegate");
+      .find(message => message.kind === "tool_result" && message.toolName === "fleet_delegate");
     assert.match(nestedResult?.content ?? "", /Nested or cross-project research is not allowed/);
     // A failed delegate does not block the fleet run: the parent still completed.
     assert.equal(run.log.getRun(parentRunId)?.status, "completed");

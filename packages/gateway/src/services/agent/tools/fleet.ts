@@ -98,7 +98,7 @@ export function createFleetTools(): AgentTool[] {
     },
     {
       name: 'fleet_write_note',
-      description: 'Replace one fleet note (fleet runs only; max 4000 chars, whole note replaced). task = progress of a task (refId = task id: what was done, what is left); member = what a team member should know about this project or got wrong before (refId = member id; appended to that member\'s future dispatches, first 1500 chars). The project memo is the project memory (update_project_memory). The context shows only a 160-char index; read full notes with fleet_read_note. 写舰队备忘（整条替换）。',
+      description: 'Replace one fleet note (max 4000 chars). scope task (refId = task id): what was done and what is left; the owner\'s hold answers are appended here, so keep them when you rewrite it. scope member (refId = member id): what that member should know, appended to its future dispatches (first 1500 chars). Durable project knowledge belongs in update_project_memory. The context shows a 160-char index; fleet_read_note returns the full note. 写舰队备忘（整条替换）。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: writeNoteInput,

@@ -15,10 +15,10 @@ import type { Database } from "../../../db/types.js";
 import type { AgentTool, AgentToolContext } from "../tool-registry.js";
 
 const searchMemoryInput = z.object({
-  query: z.string().min(1).max(512),
+  query: z.string().min(1).max(512).optional(),
   scope: z.enum(["global", "project", "session"]).default("global"),
   projectId: z.string().max(128).optional(),
-  limit: z.number().int().min(1).max(20).optional()
+  limit: z.number().int().min(1).max(50).optional()
 }).strict();
 
 const writeMemoryInput = z.object({
@@ -43,20 +43,21 @@ export function createMemoryTools(): AgentTool[] {
   return [
     {
       name: "search_memory",
-      description: "Search Copilot's scoped memory (global, project, or session) by keyword. 搜索记忆，回忆之前保存的事实、偏好和约定。",
+      description: "Search Copilot's scoped memory (global, project, or session) by keyword; without a query, list the scope's entries (newest first). 搜索或列出记忆：之前保存的事实、偏好和约定。",
       risk: "read",
       requiresApproval: false,
       inputSchema: searchMemoryInput,
       async execute(input, context) {
         const { query, scope, projectId, limit } = searchMemoryInput.parse(input);
         const { db, userId } = toolDb(context);
-        const entries = searchMemoryEntries(db, userId, {
-          query,
+        const filters = {
           scope,
           ...(scope === "session" && context.conversationId ? { conversationId: context.conversationId } : {}),
-          ...(projectId !== undefined ? { projectId } : {}),
-          ...(limit !== undefined ? { limit } : {})
-        });
+          ...(projectId !== undefined ? { projectId } : {})
+        };
+        const entries = query === undefined
+          ? listMemoryEntries(db, userId, { ...filters, ...(limit !== undefined ? { limit } : {}) })
+          : searchMemoryEntries(db, userId, { ...filters, query, ...(limit !== undefined ? { limit: Math.min(limit, 20) } : {}) });
         return { entries };
       }
     },

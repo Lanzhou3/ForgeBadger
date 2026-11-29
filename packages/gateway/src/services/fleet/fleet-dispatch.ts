@@ -10,8 +10,8 @@ import { FleetNotes } from './fleet-notes.js';
 import { parseFileScope, type FleetStore, type FleetTaskRow } from './fleet-store.js';
 
 /**
- * Fleet-only additions to the shared member dispatch (goal_dispatch_task) and
- * task integration (goal_integrate_task):
+ * Fleet-only additions to the shared member dispatch (fleet_dispatch_task) and
+ * task integration (fleet_integrate_task):
  * - held/cancelled tasks are refused (spec §3.4),
  * - parallel fileScope leases stay held across running AND unintegrated tasks
  *   and out-of-scope edits are refused at integration,
@@ -93,8 +93,8 @@ export function assertFleetTaskDispatchable(task: FleetTaskRow): void {
 
 /**
  * Fleet scope only (goal stores pass through): refuse work on a held or
- * cancelled task. Used by goal_delegate, goal_dispatch_task,
- * goal_integrate_task and goal_review_task.
+ * cancelled task. Used by fleet_delegate, fleet_dispatch_task,
+ * fleet_integrate_task and fleet_review_task.
  */
 export function assertScopeTaskOpen(store: WorkStore, scopeId: string, taskId: string): void {
   if (!isFleetStore(store)) return;

@@ -204,14 +204,14 @@ describe("goal check sandbox mode", () => {
   });
 });
 
-/** LLM that requests goal_run_checks exactly once, then answers with text. */
+/** LLM that requests fleet_run_checks exactly once, then answers with text. */
 function checkCallingLlm(argumentsJson: string): AgentLlmClient {
   let calls = 0;
   return {
     async stream(request) {
       calls += 1;
       if (calls === 1) {
-        (request.onEvent as (event: AgentLlmStreamEvent) => void)({ type: "tool_call", toolCall: { id: "op-1", name: "goal_run_checks", arguments: argumentsJson } });
+        (request.onEvent as (event: AgentLlmStreamEvent) => void)({ type: "tool_call", toolCall: { id: "op-1", name: "fleet_run_checks", arguments: argumentsJson } });
         return { message: "" };
       }
       return { message: "done" };
@@ -226,7 +226,7 @@ describe("unsandboxed checks in the approval gate", () => {
   after(() => { for (const db of dbs) if (db.open) db.close(); });
   afterEach(() => setMode(undefined));
 
-  /** A granted fleet run whose model asks for one goal_run_checks call; the tool body is a stub, the gate is real. */
+  /** A granted fleet run whose model asks for one fleet_run_checks call; the tool body is a stub, the gate is real. */
   async function gateRun(input: Record<string, unknown>, admission: { executionMode?: "coding" } = {}) {
     const db = createDb();
     dbs.push(db);
@@ -237,7 +237,7 @@ describe("unsandboxed checks in the approval gate", () => {
     const conversation = { id: fleet.conversation_id };
     let executed = 0;
     const registry = createAgentToolRegistry([{
-      name: "goal_run_checks", description: "gate fixture", risk: "operate", requiresApproval: true,
+      name: "fleet_run_checks", description: "gate fixture", risk: "operate", requiresApproval: true,
       inputSchema: z.object({ command: z.string(), unsandboxed: z.boolean().optional() }).strict(),
       async execute() { executed += 1; return { exitCode: 0 }; }
     }]);
@@ -245,7 +245,7 @@ describe("unsandboxed checks in the approval gate", () => {
       db, masterKey: process.env.FORGEBADGER_MASTER_KEY!, toolRegistry: registry, llm: checkCallingLlm(JSON.stringify(input)), eventBus: new ForgeBadgerEventBus()
     });
     const goalId = fleet.id;
-    // A coding sub-run is admitted under a live parent fleet run of the same project (as goal_delegate does).
+    // A coding sub-run is admitted under a live parent fleet run of the same project (as fleet_delegate does).
     let delegation = {};
     let runConversationId = conversation.id;
     if (admission.executionMode === "coding") {
@@ -259,7 +259,7 @@ describe("unsandboxed checks in the approval gate", () => {
     }
     const coding = admission.executionMode === "coding";
     const runId = await orchestrator.enqueue({ userId: user.id, conversationId: runConversationId, userText: "verify", source: "user", clientRequestId: randomUUID(), ...(coding ? {} : { goalId }), ...delegation });
-    // goal_delegate binds the goal to the child run row after admission; the sub-run input never names it.
+    // fleet_delegate binds the goal to the child run row after admission; the sub-run input never names it.
     if (coding) db.prepare("UPDATE copilot_runs SET goal_id=? WHERE user_id=? AND id=?").run(goalId, user.id, runId);
     await new Promise(resolve => setImmediate(resolve));
     await orchestrator.executeRun(user.id, runId);
@@ -337,12 +337,12 @@ async function toolFixture(): Promise<ToolFixture> {
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
   await ensureGoalWorkspace(db, user.id, store.getGoal(goalId)!, { id: projectId, path: projectDir });
   const sandboxDir = path.join(goalWorktreeBase(db), goalId);
-  const tool = createGoalSandboxTools().find(entry => entry.name === "goal_run_checks")!;
+  const tool = createGoalSandboxTools().find(entry => entry.name === "fleet_run_checks")!;
   const base = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return { db, goalId, projectDir, sandboxDir, store, run: (input, context) => tool.execute(input, { ...base, ...context }) as Promise<Record<string, unknown>> };
 }
 
-describe("goal_run_checks under the isolation mode on a fleet", () => {
+describe("fleet_run_checks under the isolation mode on a fleet", () => {
   const dbs: Database.Database[] = [];
   async function tracked(): Promise<ToolFixture> { const fixture = await toolFixture(); dbs.push(fixture.db); return fixture; }
   after(() => { for (const db of dbs) if (db.open) db.close(); });

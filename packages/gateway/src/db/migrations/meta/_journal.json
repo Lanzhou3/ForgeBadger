@@ -1156,6 +1156,13 @@
       "when": 1795400000000,
       "tag": "0165_fleet_task_acceptance",
       "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1795500000000,
+      "tag": "0166_copilot_fleet_tool_names",
+      "breakpoints": true
     }
   ]
 }

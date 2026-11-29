@@ -6,6 +6,7 @@ import { redactAgentErrorMessage, redactAgentValue } from "./redaction.js";
 import { checkAgentScope } from "../platform-commands/agent-scope.js";
 import { channelToolContext } from '../channels/channel-run-scope.js';
 import { executeAgentAction, TOOL_COMMANDS } from "../platform-commands/agent-actions.js";
+import { toolErrorDetail, type ToolErrorDetail } from "./tool-errors.js";
 /**
  * Tool registry for the Copilot harness.
  *
@@ -92,7 +93,7 @@ export async function executeAgentTool(
   tool: AgentTool,
   rawInput: unknown,
   context: AgentToolContext
-): Promise<{ ok: boolean; output?: unknown; error?: string; artifactContent?: string }> {
+): Promise<{ ok: boolean; output?: unknown; error?: string; errorDetail?: ToolErrorDetail; artifactContent?: string }> {
   const parsed = tool.inputSchema.safeParse(rawInput);
   if (!parsed.success) {
     throw new AgentToolValidationError(tool.inputSchema.safeParse(rawInput).error?.message ?? "Tool input is invalid");
@@ -113,19 +114,34 @@ export async function executeAgentTool(
     const serialized = JSON.stringify(redacted);
     const eligible = tool.risk === 'read' && ARCHIVABLE_TOOLS.has(tool.name);
     const oversized = serialized !== undefined && Buffer.byteLength(serialized) > MAX_TOOL_OUTPUT_BYTES;
-    return { ok: true, output: capOutput(redacted, eligible),
+    return { ok: true, output: capOutput(redacted, eligible, tool),
       ...(eligible && oversized && Buffer.byteLength(serialized) <= MAX_ARTIFACT_BYTES ? { artifactContent: serialized } : {}) };
   } catch (error) {
-    return { ok: false, error: redactAgentErrorMessage(error instanceof Error ? error.message : "Tool execution failed") };
+    return { ok: false, error: redactAgentErrorMessage(error instanceof Error ? error.message : "Tool execution failed"), errorDetail: toolErrorDetail(error) };
   }
 }
 
-function capOutput(value: unknown, eligible: boolean): unknown {
+/** Arguments that shrink a result, offered back to the model when its output was cut. */
+const NARROWING_ARGUMENTS = ['offset', 'limit', 'length', 'maxLines', 'maxResults', 'startLine', 'endLine', 'path', 'paths', 'glob', 'pattern', 'query', 'q'];
+
+function inputShape(schema: z.ZodType<unknown>): Record<string, unknown> {
+  if (schema instanceof z.ZodEffects) return inputShape(schema.innerType());
+  return schema instanceof z.ZodObject ? schema.shape as Record<string, unknown> : {};
+}
+
+function truncationHint(tool: AgentTool): string {
+  const shape = inputShape(tool.inputSchema);
+  const narrowing = NARROWING_ARGUMENTS.filter(name => name in shape);
+  return `Output exceeded ${MAX_TOOL_OUTPUT_BYTES / 1024} KiB and was cut to this preview. `
+    + (narrowing.length ? `Call again with a narrower ${narrowing.join(' / ')}.` : 'Call again with a narrower request.');
+}
+
+function capOutput(value: unknown, eligible: boolean, tool: AgentTool): unknown {
   const json = JSON.stringify(value);
   if (json === undefined) return value;
   if (Buffer.byteLength(json, "utf8") <= MAX_TOOL_OUTPUT_BYTES) return value;
   // A small JSON-safe preview leaves room for metadata even with heavily escaped text.
-  return { truncated: true, preview: `${json.slice(0, 4096)}…`, artifact: {
+  return { truncated: true, hint: truncationHint(tool), preview: `${json.slice(0, 4096)}…`, artifact: {
     status: eligible && Buffer.byteLength(json) > MAX_ARTIFACT_BYTES ? 'too_large' : 'unavailable',
     bytes: Buffer.byteLength(json),
   } };

@@ -58,7 +58,8 @@ it('filters model schemas for owner switches, runtime availability and scheduled
     assert.equal(visible.includes('list_projects'),false);
     assert.equal(visible.includes('get_session_output'),false);
     assert.equal(visible.includes('pm_prepare_task_packet'),false);
-    assert.ok(visible.includes('list_playbooks'));
+    assert.ok(visible.includes('load_playbook'));
+    assert.equal(visible.includes('list_playbooks'),false);
   } finally {db.close();}
 });
 

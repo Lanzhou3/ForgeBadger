@@ -424,20 +424,6 @@ export async function openCopilotShell(
   return { sessionId: dbSession.id, reused: false };
 }
 
-/** Stop a persistent Copilot shell session and mark its row exited. */
-export async function closeCopilotShell(
-  db: Database,
-  userId: string,
-  sessionManager: InMemorySessionManager,
-  session: Session
-): Promise<void> {
-  const live = await sessionManager.hasLiveTerminal(session.id, session.runtimeSessionName ?? undefined);
-  if (live) {
-    await stopAndConfirm(db, userId, sessionManager, session.id, session.runtimeSessionName ?? sessionManager.getSession(session.id)?.runtimeSessionName ?? "");
-  }
-  new SessionRepository(db, userId).updateStatus(session.id, "exited");
-}
-
 /**
  * Resolve a session id to a persistent Copilot shell session owned by the
  * user. Terminal sessions created by the user from the console are NOT

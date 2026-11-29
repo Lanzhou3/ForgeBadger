@@ -70,7 +70,7 @@ describe("copilot role prompts", () => {
     assert.match(systemPromptFor("planner"), /submit_plan/);
     assert.match(systemPromptFor("fleet_lead"), /Never mark a task passes on a member's word/);
     assert.match(systemPromptFor("researcher"), /submit_research_report/);
-    assert.match(systemPromptFor("coder"), /goal_file_edit/);
+    assert.match(systemPromptFor("coder"), /fleet_file_edit/);
   });
 
   it("sends the assistant prompt in Execute Mode and the planner prompt in Plan Mode", async () => {

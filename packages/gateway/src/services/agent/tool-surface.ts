@@ -13,23 +13,32 @@ import type { TurnInput } from './run-ledger.js';
  * behavior there.
  */
 export const RETIRED_TOOLS = new Set(['pm_start_task_packet', 'list_skills', 'load_skill']);
+/**
+ * Registered for the external MCP surface (mcp-server.ts builds it from the same
+ * registry) but kept out of Copilot's catalog: each duplicates a Copilot tool or
+ * context message (pm_overview carries management; get_session carries the writer;
+ * search_memory without a query lists; project_graph_impact takes paths;
+ * pm_get_task_packet carries the work item; pm_execute_task_packet prepares;
+ * the skill summaries ride the cached prefix) or is an owner action the Web UI owns
+ * (takeover_session).
+ */
+export const MCP_ONLY_TOOLS: ReadonlySet<string> = new Set(['pm_get_management', 'get_session_writer', 'takeover_session',
+  'list_memory', 'project_graph_affected_paths', 'pm_get_work_item', 'pm_prepare_task_packet', 'list_playbooks']);
 /** Local paths and contents stay out of channel-originated model context. */
-export const LOCAL_MACHINE_ROOT_TOOLS = new Set(['machine_search', 'read_machine_file', 'machine_tree',
-  'list_machine_roots', 'register_machine_root', 'unregister_machine_root', 'verify_retrieval_evidence']);
+export const LOCAL_MACHINE_ROOT_TOOLS = new Set(['machine_search', 'read_machine_file', 'machine_tree', 'register_machine_root']);
 /**
  * Tools that only work against an owner-registered local root. Until the
  * owner has at least one root they are dead weight in the catalog (~3.5 KB of
- * schema, 5 of ~60 tools), so they stay out of it; register_machine_root and
- * list_machine_roots remain as the entry points. Visibility only: execution
+ * schema), so they stay out of it; register_machine_root remains the entry point
+ * and the registered roots ride the cached prefix. Visibility only: execution
  * is still guarded by the root lookup in agent-scope.
  */
-export const MACHINE_ROOT_DEPENDENT_TOOLS = new Set(['machine_search', 'read_machine_file', 'machine_tree',
-  'verify_retrieval_evidence', 'unregister_machine_root']);
-export const SESSION_RUNTIME_TOOLS = new Set(['takeover_session', 'get_session_writer', 'get_session_output', 'start_session', 'stop_session', 'dispatch_task_to_session', 'create_session', 'pm_execute_task_packet', 'terminal_run', 'terminal_open', 'terminal_close']);
-/** Fleet board and workspace tools (goal_* names predate the merge into fleets): only runs carrying a fleet scope (or a coding sub-run) see them. */
-export const GOAL_TOOLS = new Set(['goal_add_tasks', 'goal_update_task', 'goal_write_journal',
-  'goal_file_read', 'goal_file_write', 'goal_file_edit', 'goal_run_checks', 'goal_delegate', 'goal_dispatch_task', 'goal_integrate_task',
-  'goal_review_task', 'goal_get_review']);
+export const MACHINE_ROOT_DEPENDENT_TOOLS = new Set(['machine_search', 'read_machine_file', 'machine_tree']);
+export const SESSION_RUNTIME_TOOLS = new Set(['takeover_session', 'get_session_writer', 'get_session_output', 'start_session', 'stop_session', 'dispatch_task_to_session', 'create_session', 'pm_execute_task_packet', 'terminal_run']);
+/** Fleet board and workspace tools: only runs carrying a fleet scope (or a coding sub-run) see them. */
+export const GOAL_TOOLS = new Set(['fleet_add_tasks', 'fleet_update_task',
+  'fleet_file_read', 'fleet_file_write', 'fleet_file_edit', 'fleet_run_checks', 'fleet_delegate', 'fleet_dispatch_task', 'fleet_integrate_task',
+  'fleet_review_task', 'fleet_get_review']);
 /**
  * Fleet lead tools (tools/fleet.ts): visible only in runs whose scope is a
  * fleet (ToolSurfaceInput.fleet); each tool also refuses a non-fleet run itself.
@@ -54,23 +63,23 @@ export const TODO_TOOLS: ReadonlySet<string> = new Set(['update_todos']);
  */
 export const PROJECT_STATE_TOOLS: ReadonlySet<string> = new Set(['update_project_memory', 'write_handoff']);
 /** Read-only project task catalog (research sub-runs). */
-export const PROJECT_READS = new Set(['get_project_git_status', 'read_project_diff', 'read_tool_result', 'get_project', 'list_project_files', 'read_project_file', 'search_project_files', 'machine_search', 'read_machine_file', 'machine_tree', 'list_machine_roots', 'verify_retrieval_evidence',
+export const PROJECT_READS = new Set(['get_project_git_status', 'read_project_diff', 'read_tool_result', 'get_project', 'list_project_files', 'read_project_file', 'search_project_files', 'machine_search', 'read_machine_file', 'machine_tree',
   'project_graph_search', 'project_graph_symbol_detail', 'project_graph_impact', 'project_graph_affected_paths',
   'pm_get_task_progress']);
 /**
  * Coding sub-run surface: the goal sandbox/self tools named by the delegate
- * contract, plus goal_delegate itself (a nested delegate attempt is refused
+ * contract, plus fleet_delegate itself (a nested delegate attempt is refused
  * at admission with COPILOT_RESTRICTED_ORIGIN — the parent-chain depth rule).
- * goal_add_tasks / goal_dispatch_task / goal_review_task stay parent-only.
+ * fleet_add_tasks / fleet_dispatch_task / fleet_review_task stay parent-only.
  */
 export const CODING_READS: ReadonlySet<string> = new Set([...PROJECT_READS,
-  'goal_file_read', 'goal_file_write', 'goal_file_edit', 'goal_run_checks', 'goal_update_task', 'goal_write_journal', 'goal_delegate']);
+  'fleet_file_read', 'fleet_file_write', 'fleet_file_edit', 'fleet_run_checks', 'fleet_update_task', 'fleet_delegate']);
 /**
  * Operate-class tools a coding sub-run may still call. They keep the normal
  * approval gate (or the goal's sandbox_checks grant); restricted mode only
  * decides visibility.
  */
-export const CODING_OPERATES: ReadonlySet<string> = new Set(['goal_run_checks']);
+export const CODING_OPERATES: ReadonlySet<string> = new Set(['fleet_run_checks']);
 /** Layer names in evaluation order. */
 export const TOOL_SURFACE_LAYERS = ['retired', 'scheduled-readonly', 'restricted-mode', 'session-runtime', 'mcp-source', 'fleet-authority', 'owner-disabled', 'goal-catalog', 'context-catalog'] as const;
 export type ToolSurfaceLayer = (typeof TOOL_SURFACE_LAYERS)[number];
@@ -108,8 +117,13 @@ export interface ToolSurface {
   unavailableReason: (toolName: string) => string | null;
 }
 
-const NON_USER_HIDDEN_TOOLS = ['takeover_session'];
-const FLEET_AUTHORITY_HIDDEN_TOOLS: ReadonlySet<string> = new Set([...NON_USER_HIDDEN_TOOLS, 'register_machine_root', 'unregister_machine_root']);
+/**
+ * Fleet runs never see owner-only tools, nor the direct CLI paths that would
+ * bypass the fleet workspace, writer roster and dispatch settlement
+ * (fleet_dispatch_task is the fleet's dispatch).
+ */
+const FLEET_AUTHORITY_HIDDEN_TOOLS: ReadonlySet<string> = new Set(['register_machine_root',
+  'create_session', 'start_session', 'dispatch_task_to_session', 'pm_execute_task_packet']);
 /** Model-initiated mode tools: only owner-driven top-level runs (no goal/fleet/sub-run scope) may use them. */
 export const MODE_TOOLS: ReadonlySet<string> = new Set(['enter_plan_mode', 'propose_mode_switch']);
 
@@ -120,7 +134,7 @@ function modeToolAvailable(input: ToolSurfaceInput, name: string): boolean {
   return input.mode === 'plan' || !!input.projectId;
 }
 const PLAN_BOARD_READS = new Set(['pm_get_plan', 'pm_get_handoff']);
-const PLAN_BLOCKED_TOOLS = new Set(['write_memory', 'register_machine_root', 'unregister_machine_root',
+const PLAN_BLOCKED_TOOLS = new Set(['write_memory', 'register_machine_root',
   ...SESSION_RUNTIME_TOOLS, ...GOAL_TOOLS, ...FLEET_TOOLS,
   ...[...BOARD_PLANNING_TOOLS].filter(name => !PLAN_BOARD_READS.has(name))]);
 
@@ -129,7 +143,8 @@ function exclusionReasons(input: ToolSurfaceInput, context: ToolSurfaceContext, 
   const nonUser = scheduled || input.source === 'reactive';
   const verdicts: ToolExclusion[] = [];
   if (RETIRED_TOOLS.has(name)) verdicts.push({ layer: 'retired', reason: 'TOOL_RETIRED' });
-  if (nonUser && (NON_USER_HIDDEN_TOOLS.includes(name) || name.startsWith('mcp_'))) verdicts.push({ layer: 'scheduled-readonly', reason: 'NON_USER_SOURCE_HIDDEN' });
+  if (MCP_ONLY_TOOLS.has(name)) verdicts.push({ layer: 'retired', reason: 'MCP_ONLY' });
+  if (nonUser && name.startsWith('mcp_')) verdicts.push({ layer: 'scheduled-readonly', reason: 'NON_USER_SOURCE_HIDDEN' });
   if (scheduled && risk !== 'read') verdicts.push({ layer: 'scheduled-readonly', reason: 'SCHEDULED_READ_ONLY' });
   if (input.channelScope && LOCAL_MACHINE_ROOT_TOOLS.has(name))
     verdicts.push({ layer: 'restricted-mode', reason: 'CHANNEL_LOCAL_MACHINE_ROOTS_CLOSED' });

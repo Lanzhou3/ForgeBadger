@@ -12,7 +12,6 @@ import { SessionWriterLeases } from "../src/services/session-writer-leases.js";
 import type { TerminalBackendClient } from "../src/services/terminal-backend.js";
 import {
   COPILOT_SHELL_NAME,
-  closeCopilotShell,
   openCopilotShell,
   runShellCommand,
   runShellCommandInSession,
@@ -729,7 +728,7 @@ describe("runShellCommandInSession (persistent)", () => {
   });
 });
 
-describe("openCopilotShell / closeCopilotShell", () => {
+describe("openCopilotShell", () => {
   it("reuses the live replacement after a previous shell exits", async () => {
     const db = testDb();
     const { user, project, repo } = makeCopilotShellFixture(db, "retired-shell");
@@ -805,33 +804,6 @@ describe("openCopilotShell / closeCopilotShell", () => {
     assert.equal(
       new SessionRepository(db, user.id).getById(first.sessionId)?.status,
       "exited"
-    );
-  });
-
-  it("closeCopilotShell stops the backend session and marks the row exited", async () => {
-    const db = testDb();
-    const user = new UserRepository(db).create("shell@test.dev", "hash");
-    const project = new ProjectRepository(db, user.id).create({
-      name: "p",
-      path: WORKDIR,
-      aiTool: "claude"
-    });
-    const manager = new InMemorySessionManager(fakeBackend({}));
-    const opened = await openCopilotShell(db, user.id, manager, {
-      id: project.id,
-      path: WORKDIR
-    });
-    const session = new SessionRepository(db, user.id).getById(opened.sessionId)!;
-
-    await closeCopilotShell(db, user.id, manager, session);
-
-    assert.equal(
-      new SessionRepository(db, user.id).getById(opened.sessionId)?.status,
-      "exited"
-    );
-    assert.equal(
-      await manager.hasLiveTerminal(opened.sessionId),
-      false
     );
   });
 });

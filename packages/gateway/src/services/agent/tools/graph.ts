@@ -27,27 +27,32 @@ const symbolDetailInput = z.object({
   symbolId: z.string().min(1).max(256)
 }).strict();
 
+const graphPaths = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(256)
+      .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), {
+        message: "paths must be project-relative without traversal segments"
+      })
+  )
+  .min(1)
+  .max(50);
+
 const impactInput = z.object({
   projectId: z.string().min(1).max(128),
-  symbolId: z.string().min(1).max(256),
+  symbolId: z.string().min(1).max(256).optional(),
+  paths: graphPaths.optional(),
   depth: z.number().int().min(1).max(3).optional()
-}).strict();
+}).strict().refine((value) => (value.symbolId === undefined) !== (value.paths === undefined), {
+  message: "pass exactly one of symbolId or paths"
+});
 
 const affectedPathsInput = z.object({
   projectId: z.string().min(1).max(128),
-  paths: z
-    .array(
-      z
-        .string()
-        .trim()
-        .min(1)
-        .max(256)
-        .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), {
-          message: "paths must be project-relative without traversal segments"
-        })
-    )
-    .min(1)
-    .max(50),
+  paths: graphPaths,
   depth: z.number().int().min(1).max(3).optional()
 }).strict();
 
@@ -85,14 +90,15 @@ export function createGraphTools(): AgentTool[] {
     {
       name: "project_graph_impact",
       description:
-        "Compute the blast radius of changing one code symbol: the reverse call/reference closure up to `depth` hops, with affected file paths and lines.",
+        "Compute the blast radius of a change up to `depth` hops (reverse call/reference closure, with affected file paths and lines). Pass exactly one of symbolId (one code symbol) or paths (project-relative files, e.g. from git status, for the symbols those files affect).",
       risk: "read",
       requiresApproval: false,
       inputSchema: impactInput,
       async execute(input, context) {
         const parsed = impactInput.parse(input);
         const depth = parsed.depth ?? 2;
-        return getProjectGraphSymbolImpact(context.db, context.userId, parsed.projectId, parsed.symbolId, depth);
+        if (parsed.paths) return getProjectGraphAffectedPaths(context.db, context.userId, parsed.projectId, parsed.paths, depth);
+        return getProjectGraphSymbolImpact(context.db, context.userId, parsed.projectId, parsed.symbolId!, depth);
       }
     },
     {

@@ -137,15 +137,14 @@ it('real orchestrator excludes global recall, unknown tools and other-project re
     mkdirSync(machineRoot);
     const registeredRoot = new CopilotMachineRootRepository(f.db, f.user.id).register('private', machineRoot)!;
     const surface = computeToolSurface(f.turn(), { registry: f.registry, hasSessionManager: true });
-    assert.equal(surface.visible.some(tool => tool.name === 'machine_search' || tool.name === 'list_machine_roots'), false);
-    assert.equal((await f.call('list_machine_roots', {})).ok, false);
+    assert.equal(surface.visible.some(tool => tool.name === 'machine_search' || tool.name === 'register_machine_root'), false);
     assert.equal((await f.call('machine_search', { root: registeredRoot.id, query: 'secret' })).ok, false);
     const llm: AgentLlmClient = {
       async stream(request) {
         contexts.push(JSON.stringify(request.messages));
         assert.equal(request.tools.some(tool => tool.name === 'get_usage_summary'), true);
         assert.equal(request.tools.some(tool => tool.name.startsWith('terminal_')), false);
-        assert.equal(request.tools.some(tool => tool.name === 'machine_search' || tool.name === 'list_machine_roots'), false);
+        assert.equal(request.tools.some(tool => tool.name === 'machine_search' || tool.name === 'register_machine_root'), false);
         if (calls++ === 0) request.onEvent({ type: 'tool_call', toolCall: { id: 'cross-project', name: 'get_project', arguments: JSON.stringify({ projectId: f.b.id }) } });
         else request.onEvent({ type: 'text_delta', text: 'scope done' });
         return { message: calls === 1 ? '' : 'scope done' };

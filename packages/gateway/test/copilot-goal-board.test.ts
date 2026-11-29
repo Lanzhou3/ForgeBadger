@@ -49,11 +49,11 @@ function fixture(): Fixture {
 }
 
 async function addTasks(f: Fixture, descriptions: unknown[]) {
-  return (await f.tool("goal_add_tasks").execute({ descriptions }, f.context) as { tasks: Array<{ id: string; work_item_id: string | null }> }).tasks;
+  return (await f.tool("fleet_add_tasks").execute({ descriptions }, f.context) as { tasks: Array<{ id: string; work_item_id: string | null }> }).tasks;
 }
 
 async function updateTask(f: Fixture, taskId: string, status: string, evidence?: string) {
-  return f.tool("goal_update_task").execute({ taskId, status, ...(evidence ? { evidence } : {}) }, f.context);
+  return f.tool("fleet_update_task").execute({ taskId, status, ...(evidence ? { evidence } : {}) }, f.context);
 }
 
 function rejectsWith(code: string) {
@@ -159,7 +159,7 @@ describe("fleet tasks on the project board", () => {
       const apiItem = f.board.createWorkItem(f.projectId, { title: "API", acceptanceCriteria: ["x"] });
       const [, api] = await addTasks(f, [{ workItemId: schemaItem.id }, { workItemId: apiItem.id }]);
       f.board.addWorkItemDependency(f.projectId, apiItem.id, schemaItem.id);
-      await assert.rejects(f.tool("goal_dispatch_task").execute({ taskId: api!.id, aiTool: "claude", instructions: "build the API" }, f.context),
+      await assert.rejects(f.tool("fleet_dispatch_task").execute({ taskId: api!.id, aiTool: "claude", instructions: "build the API" }, f.context),
         (error: unknown) => rejectsWith("COPILOT_GOAL_TASK_BLOCKED")(error) && /Schema/.test((error as Error).message));
     } finally { setCopilotTeamRoster(defaultCopilotTeam()); }
   });

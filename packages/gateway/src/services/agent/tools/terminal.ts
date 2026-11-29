@@ -1,20 +1,17 @@
 /**
- * Terminal tools for the Copilot harness — the "terminal" seam.
+ * Terminal tool for the Copilot harness — the "terminal" seam.
  *
- * - `terminal_run` executes a shell command and returns exit code + output.
- *   Without `sessionId` it uses a short-lived session per command; with
- *   `sessionId` (from `terminal_open`) it reuses the project's persistent
- *   Copilot shell, retaining cwd/env across commands.
- * - `terminal_open` opens (or reuses) the per-project persistent shell.
- * - `terminal_close` stops a persistent shell.
+ * `terminal_run` executes a shell command and returns exit code + output.
+ * By default it uses a short-lived session per command; with
+ * `persistent: true` it opens (or reuses) the project's one persistent
+ * Copilot shell, retaining cwd/env across commands.
  *
- * All three are `operate`-risk tools routed through the platform command
- * catalog (terminal.run / terminal.open / terminal.close, effect: external),
- * so they inherit intent/receipt idempotency and restricted-run gating
- * automatically. While a command
- * runs, the workspace writer lease makes the browser terminal read-only;
- * the owner can take over at any time, which transfers control with
- * userTookOver=true. A persistent command may still be running.
+ * It is an `operate`-risk tool routed through the platform command catalog
+ * (terminal.run, effect: external), so it inherits intent/receipt idempotency
+ * and restricted-run gating automatically. While a command runs, the
+ * workspace writer lease makes the browser terminal read-only; the owner can
+ * take over at any time, which transfers control with userTookOver=true. A
+ * persistent command may still be running.
  */
 import { z } from "zod";
 import type { AgentTool } from "../tool-registry.js";
@@ -24,15 +21,7 @@ const terminalRunInput = z.object({
   projectId: z.string().min(1).max(128),
   command: z.string().min(1).max(SHELL_COMMAND_MAX_LENGTH),
   timeoutMs: z.number().int().min(1).max(SHELL_COMMAND_MAX_TIMEOUT_MS).optional(),
-  sessionId: z.string().min(1).max(128).optional()
-}).strict();
-
-const terminalOpenInput = z.object({
-  projectId: z.string().min(1).max(128)
-}).strict();
-
-const terminalCloseInput = z.object({
-  sessionId: z.string().min(1).max(128)
+  persistent: z.boolean().optional()
 }).strict();
 
 export function createTerminalTools(): AgentTool[] {
@@ -40,16 +29,10 @@ export function createTerminalTools(): AgentTool[] {
     {
       name: "terminal_run",
       description:
-        "Execute a shell command in the project's working directory via a terminal session. " +
-        "Returns { exitCode, output, timedOut, userTookOver, sessionId }. " +
-        "Without sessionId a short-lived session is used per command. " +
-        "With sessionId (from terminal_open) the command runs in the persistent shell, " +
-        "which keeps cwd/env/package-manager state across commands — prefer it for " +
-        "multi-step work (install then build, cd then test). " +
-        "Avoid commands that block on interactive input; if the user takes over the terminal " +
-        "mid-command, userTookOver=true means the command may still be running; do not retry automatically. " +
-        "A timeout stops the shell; reopen a persistent shell before continuing. " +
-        "Output is redacted and capped; prefer focused commands over long pipelines.",
+        "Run a shell command in the project's working directory. Returns { exitCode, output, timedOut, userTookOver, sessionId }. " +
+        "persistent: true runs it in the project's one persistent shell (opened or reused), keeping cwd/env across calls — use it for multi-step work. " +
+        "Avoid interactive commands. userTookOver=true means the owner took the terminal and the command may still be running: do not retry. " +
+        "Output is redacted and capped.",
       risk: "operate",
       requiresApproval: true,
       inputSchema: terminalRunInput,
@@ -58,31 +41,6 @@ export function createTerminalTools(): AgentTool[] {
         // (terminal.run) via executeAgentAction in the tool registry, which
         // applies idempotency / restricted-run gating.
         throw new Error("terminal_run must be dispatched through the platform command catalog");
-      }
-    },
-    {
-      name: "terminal_open",
-      description:
-        "Open (or reuse) the project's persistent Copilot shell session and return { sessionId, reused }. " +
-        "One persistent shell per project: it keeps cwd/env/package-manager state across terminal_run calls. " +
-        "Pass the returned sessionId to terminal_run. Close it with terminal_close when the work is done.",
-      risk: "operate",
-      requiresApproval: true,
-      inputSchema: terminalOpenInput,
-      async execute() {
-        throw new Error("terminal_open must be dispatched through the platform command catalog");
-      }
-    },
-    {
-      name: "terminal_close",
-      description:
-        "Stop and close a persistent Copilot shell previously opened with terminal_open. " +
-        "Only accepts sessionId values returned by terminal_open.",
-      risk: "operate",
-      requiresApproval: true,
-      inputSchema: terminalCloseInput,
-      async execute() {
-        throw new Error("terminal_close must be dispatched through the platform command catalog");
       }
     }
   ];

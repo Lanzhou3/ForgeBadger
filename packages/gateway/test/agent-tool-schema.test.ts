@@ -9,7 +9,8 @@ it('preserves actual tool constraints and default optionality', () => {
   const session = schemas.find(t => t.name === 'get_session_output')!.inputSchema;
   assert.deepEqual((session.properties as Record<string,unknown>).maxLines, {type:'integer',minimum:1,maximum:500});
   const memory = schemas.find(t => t.name === 'search_memory')!.inputSchema;
-  assert.ok(!(memory.required as string[]).includes('scope'));
+  assert.ok(!((memory.required ?? []) as string[]).includes('scope'));
+  assert.ok(!((memory.required ?? []) as string[]).includes('query'), 'search_memory without a query lists the scope');
   assert.deepEqual((memory.properties as Record<string,unknown>).scope, {type:'string',enum:['global','project','session'],default:'global'});
 });
 it('preserves strict objects, string/array bounds, nullable and descriptions', () => {

@@ -364,7 +364,7 @@ function journalNote(task: GoalTaskRow, attempt: ReviewAttempt): string {
   }
   return `Review of task '${task.id}' by ${who} finished: verdict ${report.verdict}, findings: ${severityCounts(report.findings)}.`
     + (shown ? ` Findings (from the reviewer, unverified):${shown}` : '')
-    + ` Read all of them with goal_get_review; hand the ones that matter for this task back to the writer with goal_dispatch_task.${tail}`;
+    + ` Read all of them with fleet_get_review; hand the ones that matter for this task back to the writer with fleet_dispatch_task.${tail}`;
 }
 
 /** Settle a running attempt from what is on disk. Returns the settled attempt, or undefined when it was not running any more. */

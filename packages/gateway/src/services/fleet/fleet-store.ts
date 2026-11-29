@@ -294,7 +294,7 @@ export class FleetStore implements WorkStore {
       .all(this.userId, fleetId) as FleetTaskRow[];
   }
 
-  /** Lead-created tasks (goal_add_tasks in a fleet run). */
+  /** Lead-created tasks (fleet_add_tasks in a fleet run). */
   addTasks(fleetId: string, tasks: ReadonlyArray<string | GoalTaskInput>): FleetTaskRow[] {
     const inputs = normalizeTaskInputs(tasks);
     return this.db.transaction(() => inputs.map(task => this.insertTask(fleetId, {
@@ -315,7 +315,7 @@ export class FleetStore implements WorkStore {
     if (status === 'passes') {
       if (existing.verify_command) {
         if (existing.verified_at === null || existing.verify_exit_code !== 0)
-          throw new AgentError('COPILOT_GOAL_VERIFY_REQUIRED', `Task '${existing.description}' requires its verify_command to exit 0 (goal_run_checks with taskId) before it can pass`);
+          throw new AgentError('COPILOT_GOAL_VERIFY_REQUIRED', `Task '${existing.description}' requires its verify_command to exit 0 (fleet_run_checks with taskId) before it can pass`);
       } else if (!evidence?.trim() && !existing.evidence?.trim()) {
         throw new AgentError('COPILOT_GOAL_EVIDENCE_REQUIRED', 'A passes task must carry evidence');
       }

@@ -72,7 +72,7 @@ function dispatchFixture(): DispatchFixture {
   const [task] = store.addTasks(goalId, [{ description: "Dispatch task", acceptance: ["The CLI did the work"] }]);
   const [verifyTask] = store.addTasks(goalId, [{ description: "Verified dispatch task", verifyCommand: "make check", acceptance: ["make check passes"] }]);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
-  const tool = createGoalDelegateTools().find(entry => entry.name === "goal_dispatch_task")!;
+  const tool = createGoalDelegateTools().find(entry => entry.name === "fleet_dispatch_task")!;
   const sessionManager = claudeSessionManager();
   return {
     db, userId: user.id, goalId, taskId: task.id, verifyTaskId: verifyTask.id,

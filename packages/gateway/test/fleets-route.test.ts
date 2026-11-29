@@ -338,10 +338,10 @@ describe("fleets routes", () => {
       .run(leadRun, userId, conversation, fleetId, Date.now(), Date.now());
     const pendingActionId = randomUUID();
     db.prepare("INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)")
-      .run(pendingActionId, leadRun, userId, "goal_dispatch_task", "{}", "digest", Date.now(), Date.now());
+      .run(pendingActionId, leadRun, userId, "fleet_dispatch_task", "{}", "digest", Date.now(), Date.now());
     const detailWithApproval = (await call<Json>(token, "GET", `/${fleetId}`)).body.data!;
     assert.equal(detailWithApproval.leadActive, true);
-    assert.deepEqual(detailWithApproval.leadApproval, { runId: leadRun, conversationId: conversation, pendingActionId, toolName: "goal_dispatch_task" });
+    assert.deepEqual(detailWithApproval.leadApproval, { runId: leadRun, conversationId: conversation, pendingActionId, toolName: "fleet_dispatch_task" });
     const busy = await call(token, "POST", `/${fleetId}/merge`);
     assert.deepEqual([busy.status, busy.body.details?.code], [409, "COPILOT_GOAL_STATE"]);
     db.prepare("UPDATE copilot_runs SET status='completed' WHERE id=?").run(leadRun);
@@ -391,12 +391,12 @@ describe("fleets routes", () => {
     const inputJson = JSON.stringify({ taskId: "t-1", memberId: "claude-a", instructions: "go" });
     db.prepare("INSERT INTO copilot_runs(id,user_id,conversation_id,status,goal_id,runtime_version,input_json,created_at,updated_at) VALUES(?,?,?,'completed',?,1,'{}',?,?)")
       .run(runId, owner.userId, conversationId, fleet.id, Date.now(), Date.now());
-    db.prepare(`INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,'goal_dispatch_task',?,?,'deferred',?,?)`)
+    db.prepare(`INSERT INTO copilot_pending_actions(id,run_id,user_id,tool,input_json,input_digest,status,created_at,updated_at) VALUES(?,?,?,'fleet_dispatch_task',?,?,'deferred',?,?)`)
       .run(actionId, runId, owner.userId, inputJson, inputDigest(inputJson), Date.now(), Date.now());
 
     const listed = await call<{ approvals: Json[] }>(owner.token, "GET", `/${fleet.id}/approvals`);
     assert.equal(listed.status, 200);
-    assert.deepEqual(listed.body.data!.approvals.map(item => [item.id, item.status, item.tool, item.taskId]), [[actionId, "pending", "goal_dispatch_task", "t-1"]]);
+    assert.deepEqual(listed.body.data!.approvals.map(item => [item.id, item.status, item.tool, item.taskId]), [[actionId, "pending", "fleet_dispatch_task", "t-1"]]);
     assert.deepEqual(keys(listed.body.data!.approvals[0]), ["createdAt", "decidedAt", "id", "input", "runId", "status", "taskId", "tool"]);
 
     assert.equal((await call(stranger.token, "GET", `/${fleet.id}/approvals`)).status, 404);

@@ -24,7 +24,7 @@ export function checkAgentScope(context: AgentToolContext, name: string, raw: un
         }
         throw error;
     }
-    if (name === 'machine_search' || name === 'read_machine_file' || name === 'machine_tree' || name === 'verify_retrieval_evidence') {
+    if (name === 'machine_search' || name === 'read_machine_file' || name === 'machine_tree') {
         const input = raw as { root?: string };
         if (typeof input.root !== 'string' || !new CopilotMachineRootRepository(context.db, context.userId).getById(input.root))
             throw new Error('MACHINE_ROOT_NOT_FOUND: register this local path first with register_machine_root');

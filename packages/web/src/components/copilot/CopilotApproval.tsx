@@ -30,7 +30,7 @@ function approvalRemedy(error: unknown): TranslationKey {
 
 /** A goal check the model asked to run on the host instead of inside the OS sandbox. */
 function isUnsandboxedCheck(action: CopilotPendingAction): boolean {
-  if (action.tool !== 'goal_run_checks') return false;
+  if (action.tool !== 'fleet_run_checks') return false;
   try {
     const input = JSON.parse(action.inputJson) as { unsandboxed?: unknown } | null;
     return input?.unsandboxed === true;

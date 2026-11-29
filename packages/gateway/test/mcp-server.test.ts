@@ -232,7 +232,7 @@ describe("mcp endpoint", () => {
     for (const token of [readToken, operateToken]) {
       const listing = await mcpRpc(port, token, 'tools/list');
       const names = listing.messages[0]?.result?.tools?.map((tool: { name: string }) => tool.name) ?? [];
-      for (const name of ['terminal_run', 'terminal_open', 'terminal_close']) {
+      for (const name of ['terminal_run']) {
         assert.equal(names.includes(name), false, name);
         const result = await mcpRpc(port, token, 'tools/call', { name, arguments: { projectId: 'fixture', command: 'printf harmless' } });
         assert.equal(result.messages[0]?.result?.isError, true);

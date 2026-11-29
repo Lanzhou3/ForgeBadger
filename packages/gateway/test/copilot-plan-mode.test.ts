@@ -52,8 +52,8 @@ it("offers project reads and proposals in Plan Mode and excludes operate, sessio
   assert.deepEqual(execute.exclusion("submit_plan"), { layer: "restricted-mode", reason: "PLAN_MODE_REQUIRED" });
 
   const fleetPlan = computeToolSurface({ mode: "plan", goalId: "fleet-fixture", fleet: true }, context);
-  for (const name of ["write_memory", "register_machine_root", "unregister_machine_root", "get_session_output",
-    "terminal_run", "pm_set_goal", "goal_file_read", "goal_file_write", "fleet_read_note"]) {
+  for (const name of ["write_memory", "register_machine_root", "get_session_output",
+    "terminal_run", "pm_set_goal", "fleet_file_read", "fleet_file_write", "fleet_read_note"]) {
     assert.ok(registry.tools.has(name), name);
     assert.deepEqual(fleetPlan.exclusion(name), { layer: "restricted-mode", reason: "PLAN_MODE_READ_ONLY" }, name);
   }

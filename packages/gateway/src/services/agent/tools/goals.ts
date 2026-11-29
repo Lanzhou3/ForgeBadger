@@ -9,7 +9,7 @@ import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
  * Board self-management tools of a fleet lead run. They mutate only
- * Copilot-owned fleet state (tasks and the handover journal), so they execute
+ * Copilot-owned fleet state (board tasks), so they execute
  * without owner approval. The fleet id is resolved from the current run row
  * (copilot_runs.goal_id); calls outside a fleet run fail with a guidance error.
  */
@@ -42,9 +42,6 @@ const updateTaskInput = z.object({
 }).strict().refine(value => value.status !== undefined || value.acceptance !== undefined, { message: 'status or acceptance is required' })
   .refine(value => value.evidence === undefined || value.status !== undefined, { message: 'evidence goes with a status' });
 
-const writeJournalInput = z.object({
-  note: z.string().trim().min(1).max(8000)
-}).strict();
 
 /** A task with its own worktree (directory or kept branch) may only pass once that work is in the goal branch; otherwise the owner would merge a goal branch missing it. */
 async function assertTaskIntegrated(db: Database, store: WorkStore, goalId: string, taskId: string): Promise<void> {
@@ -54,8 +51,8 @@ async function assertTaskIntegrated(db: Database, store: WorkStore, goalId: stri
   if (!state.exists && !state.lost) return;
   if (state.integrated) return;
   throw new AgentError('COPILOT_GOAL_TASK_NOT_INTEGRATED', state.lost
-    ? 'The worktree directory of this task is missing and its branch holds work that is not in the goal branch; run goal_integrate_task (it restores the worktree) or re-dispatch the task, then mark it passes'
-    : `This task works in its own worktree and its changes are ${state.dirty ? 'not committed and ' : ''}not in the goal branch yet; run goal_integrate_task first, then mark it passes`);
+    ? 'The worktree directory of this task is missing and its branch holds work that is not in the goal branch; run fleet_integrate_task (it restores the worktree) or re-dispatch the task, then mark it passes'
+    : `This task works in its own worktree and its changes are ${state.dirty ? 'not committed and ' : ''}not in the goal branch yet; run fleet_integrate_task first, then mark it passes`);
 }
 
 /** The lead replaces a task's criteria; a real change is journaled. */
@@ -89,8 +86,8 @@ function scopeStore(context: AgentToolContext, scopeId: string): WorkStore {
 export function createGoalTools(): AgentTool[] {
   return [
     {
-      name: 'goal_add_tasks',
-      description: 'Add tasks to the fleet board. Optional per task: acceptance (1-10 checkable criteria, required before dispatch or delegation), verifyCommand (must exit 0 via goal_run_checks before the task can pass), details, fileScope (repository-relative path prefixes; parallel dispatches with overlapping scopes are refused). {workItemId} adopts an open board work item (see pm_get_plan); no work items are created. Each entry is a plain description string or an object, e.g. {"descriptions":["Fix README typo",{"description":"Retry failed fetches","acceptance":["3 retries on 5xx"],"verifyCommand":"pnpm test retry","fileScope":["src/net/"]}]}. 向舰队看板添加任务。',
+      name: 'fleet_add_tasks',
+      description: 'Add tasks to the fleet board. Optional per task: acceptance (1-10 checkable criteria, required before dispatch or delegation), verifyCommand (must exit 0 via fleet_run_checks before the task can pass), details, fileScope (repository-relative path prefixes; parallel dispatches with overlapping scopes are refused). {workItemId} adopts an open board work item (see pm_get_plan); no work items are created. Each entry is a plain description string or an object, e.g. {"descriptions":["Fix README typo",{"description":"Retry failed fetches","acceptance":["3 retries on 5xx"],"verifyCommand":"pnpm test retry","fileScope":["src/net/"]}]}. 向舰队看板添加任务。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: addTasksInput,
@@ -111,8 +108,8 @@ export function createGoalTools(): AgentTool[] {
       }
     },
     {
-      name: 'goal_update_task',
-      description: 'Set a fleet task\'s status (pending/in_progress/passes/failed) and/or replace its acceptance criteria (1-10; not from a delegated sub-run). passes needs evidence, an exit-0 goal_run_checks with that taskId when the task has a verifyCommand, and goal_integrate_task first when it has its own worktree. Give status and/or acceptance; evidence only together with a status, e.g. {"taskId":"…","status":"passes","evidence":"goal_run_checks exit 0: pnpm test"}. 推进舰队任务状态。',
+      name: 'fleet_update_task',
+      description: 'Set a fleet task\'s status (pending/in_progress/passes/failed) and/or replace its acceptance criteria (1-10; not from a delegated sub-run). passes needs evidence, an exit-0 fleet_run_checks with that taskId when the task has a verifyCommand, and fleet_integrate_task first when it has its own worktree. Give status and/or acceptance; evidence only together with a status, e.g. {"taskId":"…","status":"passes","evidence":"fleet_run_checks exit 0: pnpm test"}. 推进舰队任务状态。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: updateTaskInput,
@@ -139,19 +136,6 @@ export function createGoalTools(): AgentTool[] {
           return updated;
         }).immediate();
         return { task };
-      }
-    },
-    {
-      name: 'goal_write_journal',
-      description: 'Write a handover journal note for the current goal so the next run can pick up context. 为当前 Goal 写交接笔记。',
-      risk: 'read',
-      requiresApproval: false,
-      inputSchema: writeJournalInput,
-      async execute(input, context) {
-        const goalId = goalIdForRun(context);
-        const note = writeJournalInput.parse(input).note;
-        const journal = scopeStore(context, goalId).appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null, note);
-        return { journal };
       }
     }
   ];
