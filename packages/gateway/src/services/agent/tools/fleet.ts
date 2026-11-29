@@ -98,7 +98,7 @@ export function createFleetTools(): AgentTool[] {
     },
     {
       name: 'fleet_write_note',
-      description: 'Replace one fleet note (fleet runs only; max 4000 chars, whole note replaced). scope fleet = your project memo (no refId); task = progress of a task (refId = task id: what was done, what is left); member = what a team member should know about this project or got wrong before (refId = member id; appended to that member\'s future dispatches, first 1500 chars). The context shows only a 160-char index; read full notes with fleet_read_note. 写舰队备忘（整条替换）。',
+      description: 'Replace one fleet note (fleet runs only; max 4000 chars, whole note replaced). task = progress of a task (refId = task id: what was done, what is left); member = what a team member should know about this project or got wrong before (refId = member id; appended to that member\'s future dispatches, first 1500 chars). The project memo is the project memory (update_project_memory). The context shows only a 160-char index; read full notes with fleet_read_note. 写舰队备忘（整条替换）。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: writeNoteInput,
@@ -117,7 +117,7 @@ export function createFleetTools(): AgentTool[] {
     },
     {
       name: 'fleet_read_note',
-      description: 'Read the full text of one fleet note (fleet runs only): scope fleet (no refId), task (refId = task id) or member (refId = member id). Returns note: null when none was written. 读取舰队备忘全文。',
+      description: 'Read the full text of one fleet note (fleet runs only): scope task (refId = task id) or member (refId = member id). Returns note: null when none was written. 读取舰队备忘全文。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: readNoteInput,

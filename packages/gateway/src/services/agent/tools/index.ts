@@ -35,6 +35,7 @@ import { createFleetTools } from "./fleet.js";
 import { createFollowupTimerTools } from "./followup-timers.js";
 import { createPlanTools } from "./plan.js";
 import { createTodoTools } from "./todos.js";
+import { createProjectMemoryTools } from "./project-memory.js";
 import { createModeTools } from "./mode.js";
 
 export function createPlatformTools(): AgentTool[] {
@@ -69,6 +70,7 @@ export function createPlatformTools(): AgentTool[] {
     ...createFollowupTimerTools(),
     ...createPlanTools(),
     ...createTodoTools(),
+    ...createProjectMemoryTools(),
     ...createModeTools(),
   ];
 }

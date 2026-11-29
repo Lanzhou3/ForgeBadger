@@ -109,9 +109,8 @@ describe("fleet notes", () => {
     f.notes.write(f.fleetId, "task", task.id, "second");
     assert.equal(f.notes.read(f.fleetId, "task", task.id)!.body, "second");
     assert.equal((f.db.prepare("SELECT count(*) AS c FROM fleet_notes WHERE fleet_id=?").get(f.fleetId) as { c: number }).c, 1);
-    f.notes.write(f.fleetId, "fleet", undefined, "memo");
-    assert.equal(f.notes.read(f.fleetId, "fleet", "")!.body, "memo");
-    assert.throws(() => f.notes.write(f.fleetId, "fleet", "ref", "x"), rejectsCode("FLEET_INPUT_INVALID"));
+    // The fleet memo scope moved to the project memory document (migration 0162).
+    assert.throws(() => f.notes.write(f.fleetId, "fleet" as never, undefined, "memo"), rejectsCode("FLEET_INPUT_INVALID"));
     assert.throws(() => f.notes.write(f.fleetId, "task", randomUUID(), "x"), rejectsCode("COPILOT_NOT_FOUND"));
     assert.throws(() => f.notes.write(f.fleetId, "member", "Bad Id!", "x"), rejectsCode("FLEET_INPUT_INVALID"));
     assert.throws(() => f.notes.write(f.fleetId, "member", "claude-a", "x".repeat(MAX_NOTE_BODY + 1)), rejectsCode("FLEET_INPUT_INVALID"));
@@ -124,26 +123,25 @@ describe("fleet notes", () => {
     const f = fixture();
     const task = f.store.addTask(f.fleetId, { description: "T", createdBy: "owner" });
     const long = `${"a".repeat(NOTE_PREVIEW_CHARS)}SECRET-TAIL`;
-    f.notes.write(f.fleetId, "fleet", undefined, long);
     f.notes.write(f.fleetId, "task", task.id, long);
+    f.notes.write(f.fleetId, "member", "claude-b", long);
     f.notes.write(f.fleetId, "member", "claude-a", "short");
     const index = f.notes.index(f.fleetId);
-    assert.deepEqual(index.map(entry => [entry.scope, entry.refId]), [["fleet", ""], ["task", task.id], ["member", "claude-a"]]);
+    assert.deepEqual(index.map(entry => [entry.scope, entry.refId]), [["task", task.id], ["member", "claude-a"], ["member", "claude-b"]]);
     assert.equal(index[0]!.preview, `${"a".repeat(NOTE_PREVIEW_CHARS)}…`);
     const context = fleetContextMessage(f.db, f.userId, f.fleetId)!;
     assert.equal(context.includes("SECRET-TAIL"), false);
-    assert.match(context, /"notes":\[\{"scope":"fleet","preview"/);
-    assert.match(context, /"refId":"claude-a","preview":"short"/);
+    assert.match(context, /"notes":\[\{"scope":"member","refId":"claude-a","preview":"short"/);
   });
 
   it("isolates tenants", () => {
     const a = fixture();
     const b = fixture(a.db);
-    a.notes.write(a.fleetId, "fleet", undefined, "private");
-    assert.throws(() => b.notes.read(a.fleetId, "fleet", undefined), rejectsCode("COPILOT_NOT_FOUND"));
-    assert.throws(() => b.notes.write(a.fleetId, "fleet", undefined, "overwrite"), rejectsCode("COPILOT_NOT_FOUND"));
+    a.notes.write(a.fleetId, "member", "claude-a", "private");
+    assert.throws(() => b.notes.read(a.fleetId, "member", "claude-a"), rejectsCode("COPILOT_NOT_FOUND"));
+    assert.throws(() => b.notes.write(a.fleetId, "member", "claude-a", "overwrite"), rejectsCode("COPILOT_NOT_FOUND"));
     assert.deepEqual(b.notes.index(a.fleetId), []);
-    assert.equal(a.notes.read(a.fleetId, "fleet", undefined)!.body, "private");
+    assert.equal(a.notes.read(a.fleetId, "member", "claude-a")!.body, "private");
   });
 
   it("appends the member memo (clipped) after the role preamble of a fleet dispatch", async () => {

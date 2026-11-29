@@ -153,11 +153,13 @@ describe("fleet lead tools", () => {
     await assert.rejects(run(f.context, "fleet_cancel_timer", { timerId: randomUUID() }), rejectsWith("COPILOT_NOT_FOUND"));
 
     await run(f.context, "fleet_write_note", { scope: "task", refId: task.id, body: "Did A; B left." });
-    await run(f.context, "fleet_write_note", { scope: "fleet", body: "Project memo" });
+    await run(f.context, "fleet_write_note", { scope: "member", refId: "claude-b", body: "Runs tests before reporting." });
     const read = await run<{ note: { body: string } | null }>(f.context, "fleet_read_note", { scope: "task", refId: task.id });
     assert.equal(read.note!.body, "Did A; B left.");
     assert.equal((await run<{ note: unknown }>(f.context, "fleet_read_note", { scope: "member", refId: "claude-a" })).note, null);
-    await assert.rejects(run(f.context, "fleet_write_note", { scope: "fleet", refId: "x", body: "y" }), rejectsWith("FLEET_INPUT_INVALID"));
+    // The project memo moved to the project memory document (update_project_memory).
+    await assert.rejects(run(f.context, "fleet_write_note", { scope: "fleet", body: "y" }), /Invalid enum value/);
+    await assert.rejects(run(f.context, "fleet_write_note", { scope: "member", refId: "Not A Member!", body: "y" }), rejectsWith("FLEET_INPUT_INVALID"));
     await assert.rejects(run(f.context, "fleet_write_note", { scope: "task", refId: randomUUID(), body: "y" }), rejectsWith("COPILOT_NOT_FOUND"));
   });
 
@@ -172,7 +174,7 @@ describe("fleet lead tools", () => {
     ];
     const inputs: Array<[string, Record<string, unknown>]> = [
       ["fleet_hold_task", { taskId: task.id, question: "?" }], ["fleet_set_timer", { minutes: 5, note: "n" }], ["fleet_cancel_timer", { timerId: randomUUID() }],
-      ["fleet_write_note", { scope: "fleet", body: "b" }], ["fleet_read_note", { scope: "fleet" }]
+      ["fleet_write_note", { scope: "member", refId: "claude-a", body: "b" }], ["fleet_read_note", { scope: "member", refId: "claude-a" }]
     ];
     for (const context of contexts) for (const [name, input] of inputs)
       await assert.rejects(run(context, name, input), rejectsWith("FLEET_CONTEXT_REQUIRED"), name);
@@ -258,7 +260,7 @@ describe("fleet lead tools", () => {
     assert.throws(() => orchestrator.enqueue({ userId: otherUser.id, conversationId: conversation.id, goalId: mine.fleetId, userText: "x", source: "user", clientRequestId: randomUUID() }),
       rejectsWith("COPILOT_NOT_FOUND"));
     const intruderRun = runRow(mine.db, otherUser.id, conversation.id, mine.fleetId);
-    await assert.rejects(run({ ...mine.context, userId: otherUser.id, runId: intruderRun } as AgentToolContext, "fleet_write_note", { scope: "fleet", body: "x" }),
+    await assert.rejects(run({ ...mine.context, userId: otherUser.id, runId: intruderRun } as AgentToolContext, "fleet_write_note", { scope: "member", refId: "claude-a", body: "x" }),
       rejectsWith("FLEET_CONTEXT_REQUIRED"));
   });
 

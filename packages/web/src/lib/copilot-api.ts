@@ -504,6 +504,21 @@ export function dismissAutomationSuggestion(suggestionId: string) {
 // Re-export the envelope helper for tests that assert on the HTTP envelope.
 export { fetchEnvelope };
 
+export interface CopilotProjectMemory {
+  revision: number; content: string; author: 'copilot' | 'owner'; reason: string | null; runId: string | null; createdAt: string;
+}
+const projectMemoryPath = (projectId: string) => `/api/v1/copilot/projects/${encodeURIComponent(projectId)}/memory`;
+/** The Copilot-owned project memory document (current revision, or null before the first write). */
+export function getProjectMemory(projectId: string) {
+  return fetchJson<{ memory: CopilotProjectMemory | null; maxChars: number }>(projectMemoryPath(projectId));
+}
+export function listProjectMemoryRevisions(projectId: string) {
+  return fetchJson<{ revisions: CopilotProjectMemory[] }>(`${projectMemoryPath(projectId)}/revisions`);
+}
+/** Owner edit or restore; `baseRevision` is the revision the edit started from (0 = none). 409 when it moved on. */
+export function saveProjectMemory(projectId: string, body: { content: string; baseRevision: number; restoredFrom?: number }) {
+  return fetchJson<{ memory: CopilotProjectMemory }>(projectMemoryPath(projectId), { method: 'PUT', body: JSON.stringify(body) });
+}
 export type CopilotTodoStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
 export interface CopilotTodo { title: string; status: CopilotTodoStatus; note?: string }
 /** The conversation's live todo list, kept by Copilot with update_todos (read-only here). */

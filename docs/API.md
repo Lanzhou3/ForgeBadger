@@ -3247,8 +3247,10 @@ other run): `fleet_hold_task {taskId, question}` (holds one task, notifies the
 owner; the fleet stays active and a held task cannot be dispatched),
 `fleet_set_timer {minutes 1-1440, note, taskId?}` (one-shot, at most 20
 pending), `fleet_cancel_timer {timerId}`, `fleet_write_note {scope
-fleet|task|member, refId?, body ≤4000}` (replaced whole) and `fleet_read_note
-{scope, refId?}`. The lead context carries only a 160-character note index.
+task|member, refId, body ≤4000}` (replaced whole) and `fleet_read_note
+{scope, refId}`. The lead context carries only a 160-character note index.
+The former `fleet` scope (the lead's project memo) is the project memory
+document since migration 0162 (see "Copilot project memory and handoffs").
 Lead runs keep source `user` (grants apply) but the `fleet-authority` tool
 layer hides and refuses at execution every `mcp_*` tool and the owner-only
 tools (`takeover_session`, `submit_development_task`,
@@ -3966,6 +3968,9 @@ supplied over HTTP.
 | GET | `/conversations/:id/followups` | `{ followups }`; up to 100 rows, pending first. Rows expose redacted content, status, runId, error and createdAt; no internal request digest or authority metadata. |
 | DELETE | `/followups/:id` | `{ cancelled: boolean }`; succeeds only for this owner's still-queued item. A promoted item must be cancelled via its run. |
 | GET | `/conversations/:id/todos` | `{ todos, updatedAt }`: the conversation's live todo list (`[{ title, status: pending\|in_progress\|completed\|blocked, note? }]`, at most 30, at most one `in_progress`; empty when none). Copilot replaces it with the `update_todos` tool (top-level runs of a plain conversation outside Plan Mode); plan confirm `execute` seeds it with the selected TODOs as `pending`. Read-only for the owner. 404 for another user's or a deleted conversation. |
+| GET | `/projects/:projectId/memory` | `{ memory, maxChars }`: the Copilot project memory document (`memory` = `{ revision, content, author: copilot\|owner, reason, runId, createdAt }`, or `null` before the first write; `maxChars` 8000). 404 for another user's project. |
+| GET | `/projects/:projectId/memory/revisions` | `{ revisions }`: the kept revisions (at most 50), newest first, each with its full content. |
+| PUT | `/projects/:projectId/memory` | `{ content, baseRevision, restoredFrom? }` → `{ memory }`. An owner edit (or a restore of `restoredFrom`, sent with that revision's content) becomes a new revision; unchanged content writes nothing. `baseRevision` must equal the current revision (0 = none yet), else 409 `COPILOT_REQUEST_CONFLICT`; over 8000 characters is 422 `COPILOT_PROJECT_MEMORY_TOO_LONG`. |
 | GET | `/runs/:id` | Run additionally exposes `phase` and `phaseStartedAt`. |
 
 Phases are `queued`, `context`, `summarizing`, `model`, `tool`,
@@ -4018,6 +4023,40 @@ Model HTTP failures preserve safe `httpStatus`, `category` and optional numeric
 `retryAfterSeconds` on the model step, plus a visible diagnostic message. Provider
 response bodies and credentials are excluded. Model configuration and active
 credentials are resolved for each call; `authType: "none"` needs no credential.
+
+### Copilot project memory and handoffs (2026-11-28)
+
+Migration 0162 adds two Copilot-owned project records (tenant-scoped,
+cascading with the project):
+
+- `copilot_project_memory`: one memory document per project (≤ 8000
+  characters), stored as revisions; the highest is current and the latest 50
+  are kept. Copilot replaces it with `update_project_memory {content, reason}`;
+  the owner edits or restores it with `PUT /copilot/projects/:projectId/memory`.
+- `copilot_handoffs`: one structured handoff per run, `write_handoff {done,
+  evidence[], next[], blockers[]}` (a rewrite in the same run replaces it).
+
+Both tools are read risk without approval and only change these records. They
+are visible to top-level runs on a selected project outside Plan Mode (plain
+conversations and fleet lead runs); channel runs, research/coding sub-runs and
+runs without a project neither see nor write them, and each tool re-checks the
+stored run (the project comes from the run, never from arguments). The same
+runs carry the current document and the project's latest 3 handoffs in their
+cached prefix, labeled as project data, not authority.
+
+Forced handoff: when a run that executed at least one operate-class tool would
+complete without a handoff and has a model step left, the platform adds one
+model call whose only tool is `write_handoff` (trace event
+`handoff_requested`). The run completes as soon as the handoff is written, or
+with the next reply that has no tool call if the model declines; it is never
+asked twice. Read-only runs, runs that already wrote a handoff and
+slash-command replies are never asked.
+
+The fleet memo (`fleet_notes` scope `fleet`) was merged into the project
+memory by 0162: each became revision 1 of its project's document (reason
+`Merged from the fleet memo`) and the fleet-scope notes were deleted; task and
+member notes are unchanged. Fleet lead runs end with `write_handoff` instead of
+a `goal_write_journal` handover; the fleet journal keeps platform events.
 
 ### Copilot memory search index (0113)
 

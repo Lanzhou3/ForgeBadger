@@ -47,6 +47,12 @@ export const FOLLOWUP_TOOLS: ReadonlySet<string> = new Set(['set_followup', 'can
  * conversation outside Plan Mode. Fleets keep their board; sub-runs report to their parent.
  */
 export const TODO_TOOLS: ReadonlySet<string> = new Set(['update_todos']);
+/**
+ * Copilot's own project state (project-memory.ts, handoffs.ts): top-level runs
+ * on a selected project outside Plan Mode, fleet lead runs included. Channel
+ * runs and sub-runs neither see nor write it.
+ */
+export const PROJECT_STATE_TOOLS: ReadonlySet<string> = new Set(['update_project_memory', 'write_handoff']);
 /** Read-only project task catalog (research sub-runs). */
 export const PROJECT_READS = new Set(['get_project_git_status', 'read_project_diff', 'read_tool_result', 'get_project', 'list_project_files', 'read_project_file', 'search_project_files', 'machine_search', 'read_machine_file', 'machine_tree', 'list_machine_roots', 'verify_retrieval_evidence',
   'project_graph_search', 'project_graph_symbol_detail', 'project_graph_impact', 'project_graph_affected_paths',
@@ -151,6 +157,8 @@ function exclusionReasons(input: ToolSurfaceInput, context: ToolSurfaceContext, 
     verdicts.push({ layer: 'context-catalog', reason: 'FOLLOWUP_CONTEXT' });
   if (TODO_TOOLS.has(name) && (input.executionMode || input.goalId || input.fleet || input.mode === 'plan'))
     verdicts.push({ layer: 'context-catalog', reason: 'TODO_CONTEXT' });
+  if (PROJECT_STATE_TOOLS.has(name) && (!input.projectId || input.executionMode || input.channelScope || input.mode === 'plan'))
+    verdicts.push({ layer: 'context-catalog', reason: 'PROJECT_STATE_CONTEXT' });
   if (context.hasMachineRoots === false && MACHINE_ROOT_DEPENDENT_TOOLS.has(name)) verdicts.push({ layer: 'context-catalog', reason: 'NO_MACHINE_ROOT' });
   return verdicts;
 }

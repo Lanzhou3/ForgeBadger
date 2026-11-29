@@ -45,6 +45,7 @@ import { listFleets } from "@/lib/fleet-api";
 import { normalizeSessionStatus } from "@/lib/session-status";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { ProjectCopilotMemoryCard } from "./ProjectCopilotMemoryCard";
 
 export type ProjectOverviewTarget =
   | { tab: "project-manager"; workItemId?: string }
@@ -530,7 +531,7 @@ export function ProjectOverviewPanel({
       </div>
 
       {/* Focused Engineering Snapshot Sidebar (no duplicate file tree) */}
-      <aside className="w-full shrink-0 lg:w-[320px] xl:w-[340px]">
+      <aside className="w-full shrink-0 space-y-4 lg:w-[320px] xl:w-[340px]">
         <section className="space-y-3 rounded-lg border bg-card p-4 shadow-card">
           <h2 className="text-sm font-semibold">{t("projects.overviewProperties")}</h2>
 
@@ -650,6 +651,8 @@ export function ProjectOverviewPanel({
             </div>
           </div>
         </section>
+
+        <ProjectCopilotMemoryCard projectId={project.id} />
       </aside>
     </div>
   );

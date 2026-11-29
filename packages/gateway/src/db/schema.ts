@@ -1700,7 +1700,7 @@ export const fleetNotes = sqliteTable("fleet_notes", {
   id: text("id").primaryKey().notNull(),
   userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   fleetId: text("fleet_id").notNull(),
-  scope: text("scope").notNull(), // fleet | task | member
+  scope: text("scope").notNull(), // task | member (fleet-scope notes merged into copilot_project_memory by 0162)
   refId: text("ref_id").notNull().default(""),
   body: text("body").notNull(),
   updatedAt: integer("updated_at").notNull()
@@ -1708,6 +1708,41 @@ export const fleetNotes = sqliteTable("fleet_notes", {
   ref: uniqueIndex("idx_fleet_notes_ref").on(table.fleetId, table.scope, table.refId),
   fleetParent: foreignKey({ columns: [table.userId, table.fleetId], foreignColumns: [fleets.userId, fleets.id] }).onDelete("cascade"),
   scopeCheck: check("fleet_notes_scope_check", sql`${table.scope} IN ('fleet','task','member')`)
+}));
+
+/** Copilot project memory document (migration 0162): one row per revision; the highest revision is current. */
+export const copilotProjectMemory = sqliteTable("copilot_project_memory", {
+  id: text("id").primaryKey().notNull(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  projectId: text("project_id").notNull(),
+  revision: integer("revision").notNull(),
+  content: text("content").notNull(),
+  author: text("author").notNull(), // copilot | owner
+  reason: text("reason"),
+  runId: text("run_id"),
+  createdAt: integer("created_at").notNull()
+}, (table) => ({
+  revision: uniqueIndex("idx_copilot_project_memory_revision").on(table.userId, table.projectId, table.revision),
+  projectParent: foreignKey({ columns: [table.userId, table.projectId], foreignColumns: [projects.userId, projects.id] }).onDelete("cascade"),
+  authorCheck: check("copilot_project_memory_author_check", sql`${table.author} IN ('copilot','owner')`)
+}));
+
+/** Structured end-of-run handoff (migration 0162): one per run, read back by later runs on the project. */
+export const copilotHandoffs = sqliteTable("copilot_handoffs", {
+  id: text("id").primaryKey().notNull(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  projectId: text("project_id").notNull(),
+  conversationId: text("conversation_id").notNull(),
+  runId: text("run_id").notNull(),
+  done: text("done").notNull(),
+  evidenceJson: text("evidence_json").notNull().default("[]"),
+  nextJson: text("next_json").notNull().default("[]"),
+  blockersJson: text("blockers_json").notNull().default("[]"),
+  createdAt: integer("created_at").notNull()
+}, (table) => ({
+  run: uniqueIndex("idx_copilot_handoffs_run").on(table.userId, table.runId),
+  projectLookup: index("idx_copilot_handoffs_project").on(table.userId, table.projectId, table.createdAt),
+  projectParent: foreignKey({ columns: [table.userId, table.projectId], foreignColumns: [projects.userId, projects.id] }).onDelete("cascade")
 }));
 
 export const fleetJournal = sqliteTable("fleet_journal", {

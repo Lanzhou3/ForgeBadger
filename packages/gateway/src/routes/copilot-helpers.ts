@@ -54,7 +54,11 @@ export function domainError(res: Response, error: unknown): void {
     res.status(403).json({ code: 1, message: error.message, details: { code: error.code } });
     return;
   }
-  if(error instanceof AgentError && error.code === "COPILOT_NOT_FOUND")return notFound(res);
+  if(error instanceof AgentError && (error.code === "COPILOT_NOT_FOUND" || error.code === "COPILOT_PROJECT_NOT_FOUND"))return notFound(res);
+  if (error instanceof AgentError && error.code === "COPILOT_PROJECT_MEMORY_TOO_LONG") {
+    res.status(422).json({ code: 1, message: error.message, details: { code: error.code } });
+    return;
+  }
   // Goal-series errors surface their own message; everything else keeps the
   // fixed generic text so arbitrary provider/SQL text never leaks.
   if (error instanceof AgentError && (error.code.startsWith("COPILOT_GOAL_") || error.code === "FLEET_INPUT_INVALID")) {

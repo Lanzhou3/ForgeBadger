@@ -396,7 +396,7 @@ describe("fleet inbox and worker", () => {
         if (calls === 1) {
           // The owner pauses mid-run: the same store call POST /fleets/:id/pause makes.
           f.store.setStatus(f.fleetId, "paused", "owner");
-          (request.onEvent as (event: AgentLlmStreamEvent) => void)({ type: "tool_call", toolCall: { id: "c1", name: "fleet_read_note", arguments: JSON.stringify({ scope: "fleet" }) } });
+          (request.onEvent as (event: AgentLlmStreamEvent) => void)({ type: "tool_call", toolCall: { id: "c1", name: "fleet_read_note", arguments: JSON.stringify({ scope: "member", refId: "claude-a" }) } });
           return { message: "" };
         }
         return { message: "done" };
@@ -422,7 +422,7 @@ describe("fleet inbox and worker", () => {
         calls += 1;
         if (calls === 1) {
           f.db.prepare("DELETE FROM fleets WHERE id=?").run(f.fleetId);
-          (request.onEvent as (event: AgentLlmStreamEvent) => void)({ type: "tool_call", toolCall: { id: "c1", name: "fleet_read_note", arguments: JSON.stringify({ scope: "fleet" }) } });
+          (request.onEvent as (event: AgentLlmStreamEvent) => void)({ type: "tool_call", toolCall: { id: "c1", name: "fleet_read_note", arguments: JSON.stringify({ scope: "member", refId: "claude-a" }) } });
           return { message: "" };
         }
         return { message: "done" };

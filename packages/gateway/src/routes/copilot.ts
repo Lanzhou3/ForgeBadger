@@ -1,5 +1,6 @@
 import { CopilotFollowups } from "../services/agent/followups.js";
 import { readConversationTodos } from "../services/agent/conversation-todos.js";
+import { CopilotProjectMemory, MAX_PROJECT_MEMORY_CHARS } from "../services/agent/project-memory.js";
 import { publicModelResponse } from "../db/repositories/copilot-model-response-repository.js";
 import { provisionalText, clearProvisionalText } from '../services/agent/provisional-text.js';
 import { createCopilotSkillRoutes } from "./copilot-skills.js";
@@ -22,7 +23,8 @@ import { PlatformActionRepository } from "../db/repositories/platform-action-rep
  *
  * All access is user-scoped (repos constructed with req.userId from auth).
  */
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
+import { ProjectRepository } from "../db/repositories/project-repository.js";
 import { z } from "zod";
 
 import { authenticate } from "../auth/middleware.js";
@@ -309,6 +311,37 @@ export function createCopilotRoutes(deps: CopilotRouteDeps): Router {
       error: row.error, createdAt: row.created_at,
     }));
     res.json(ok({ followups }));
+  });
+  // Copilot project memory: the owner reads, edits and restores it; Copilot writes it with update_project_memory.
+  const projectMemorySchema = z.object({
+    content: z.string().max(MAX_PROJECT_MEMORY_CHARS * 2),
+    baseRevision: z.number().int().min(0),
+    restoredFrom: z.number().int().min(1).optional(),
+  }).strict();
+  const ownedProject = (req: Request, res: Response): string | undefined => {
+    const id = parseId(req.params.projectId, res); if (!id) return undefined;
+    if (!new ProjectRepository(deps.db, userId(req)).getById(id)) { notFound(res); return undefined; }
+    return id;
+  };
+  router.get('/projects/:projectId/memory', (req, res) => {
+    const projectId = ownedProject(req, res); if (!projectId) return;
+    res.json(ok({ memory: new CopilotProjectMemory(deps.db, userId(req)).current(projectId) ?? null, maxChars: MAX_PROJECT_MEMORY_CHARS }));
+  });
+  router.get('/projects/:projectId/memory/revisions', (req, res) => {
+    const projectId = ownedProject(req, res); if (!projectId) return;
+    res.json(ok({ revisions: new CopilotProjectMemory(deps.db, userId(req)).revisions(projectId) }));
+  });
+  router.put('/projects/:projectId/memory', (req, res) => {
+    const projectId = ownedProject(req, res); if (!projectId) return;
+    withBody(req.body, projectMemorySchema, res, value => {
+      try {
+        const memory = new CopilotProjectMemory(deps.db, userId(req)).write(projectId, {
+          content: value.content, author: 'owner', baseRevision: value.baseRevision,
+          reason: value.restoredFrom ? `Restored revision ${value.restoredFrom}` : 'Edited by the owner',
+        });
+        res.json(ok({ memory }));
+      } catch (error) { domainError(res, error); }
+    });
   });
   router.get('/conversations/:id/todos', (req, res) => {
     const id = parseId(req.params.id, res); if (!id) return;

@@ -4,15 +4,16 @@ import { AgentError } from '../agent/types.js';
 import { FleetStore } from './fleet-store.js';
 
 /**
- * Lead memory (spec §3.5). One note per (fleet, scope, ref): `fleet` (the
- * lead's own project memo, ref ''), `task` (progress of one board task, ref =
- * task id), `member` (what the lead learned about one roster member, ref =
- * member id). Each note is at most MAX_NOTE_BODY characters and replaced
+ * Lead memory (spec §3.5). One note per (fleet, scope, ref): `task` (progress
+ * of one board task, ref = task id), `member` (what the lead learned about one
+ * roster member, ref = member id). The lead's project memo is the project
+ * memory document (agent/project-memory.ts; migration 0162 merged the old
+ * `fleet` scope into it). Each note is at most MAX_NOTE_BODY characters and replaced
  * whole. The context only carries an index (NOTE_PREVIEW_CHARS per note);
  * fleet_read_note returns the full body.
  */
 
-export const FLEET_NOTE_SCOPES = ['fleet', 'task', 'member'] as const;
+export const FLEET_NOTE_SCOPES = ['task', 'member'] as const;
 export type FleetNoteScope = (typeof FLEET_NOTE_SCOPES)[number];
 export const MAX_NOTE_BODY = 4000;
 export const NOTE_PREVIEW_CHARS = 160;
@@ -42,10 +43,6 @@ export class FleetNotes {
     const store = new FleetStore(this.db, this.userId);
     if (!store.getFleet(fleetId)) throw new AgentError('COPILOT_NOT_FOUND', 'Fleet not found');
     const ref = (refId ?? '').trim();
-    if (scope === 'fleet') {
-      if (ref) throw invalid('A fleet note takes no refId');
-      return '';
-    }
     if (scope === 'task') {
       if (!ref || !store.getTask(fleetId, ref)) throw new AgentError('COPILOT_NOT_FOUND', 'A task note needs refId = a task id of this fleet');
       return ref;
@@ -69,10 +66,10 @@ export class FleetNotes {
     return this.get(fleetId, scope, this.resolveRef(fleetId, scope, refId));
   }
 
-  /** Every note of the fleet as a short preview (fleet first, then tasks, then members). */
+  /** Every note of the fleet as a short preview (tasks first, then members). */
   index(fleetId: string): Array<{ scope: FleetNoteScope; refId: string; preview: string; updatedAt: number }> {
     const rows = this.db.prepare(`SELECT * FROM fleet_notes WHERE user_id=? AND fleet_id=?
-        ORDER BY CASE scope WHEN 'fleet' THEN 0 WHEN 'task' THEN 1 ELSE 2 END, updated_at DESC, ref_id`)
+        ORDER BY CASE scope WHEN 'task' THEN 0 ELSE 1 END, updated_at DESC, ref_id`)
       .all(this.userId, fleetId) as FleetNoteRow[];
     return rows.map(row => ({ scope: row.scope, refId: row.ref_id, preview: clipText(row.body, NOTE_PREVIEW_CHARS), updatedAt: row.updated_at }));
   }

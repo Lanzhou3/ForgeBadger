@@ -70,7 +70,10 @@ for(const variant of ['read','write'] as const) it(`HTTP deduplicates running/co
       assert.ok(intent.expires_at>Date.now()&&intent.expires_at<Date.now()+15*60000+1000,'intent expires in 15 minutes');
     }
     const after=await f.post(payload);assert.equal(after.status,201);assert.equal((await after.json() as {data:{runId:string}}).data.runId,runId);
-    assert.equal(f.requests.length,2);assert.equal(f.ledger.steps(runId).filter(s=>s.kind==='tool').length,1);
+    // A run that changed the project gets one extra model call offering only write_handoff (the fixture model declines).
+    const modelCalls=variant==='write'?3:2;
+    assert.equal(f.requests.length,modelCalls);assert.equal(f.ledger.steps(runId).filter(s=>s.kind==='tool').length,1);
+    if(variant==='write')assert.deepEqual((JSON.parse(f.requests[2]!) as {tools:{function:{name:string}}[]}).tools.map(tool=>tool.function.name),['write_handoff']);
     assert.equal(f.ledger.log.listRuns(f.c.id).length,1);
     if(variant==='write'){
       assert.equal((f.db.prepare('SELECT count(*) n FROM platform_action_receipts WHERE user_id=?').get(f.user.id) as {n:number}).n,1);
@@ -82,6 +85,6 @@ for(const variant of ['read','write'] as const) it(`HTTP deduplicates running/co
     assert.ok(wire.messages.some(m=>m.content.includes(f.project.id)&&m.content.includes(f.project.name)),'selected project must exist without memories');
     for(const request of f.requests)assert.ok(estimateJsonTokens(JSON.parse(request))<=MAX_CONTEXT_TOKENS,'complete provider JSON fits the application bound');
     f.db.prepare("UPDATE users SET status='disabled' WHERE id=?").run(f.user.id);
-    assert.equal((await f.post(payload)).status,401);assert.equal(f.requests.length,2);
+    assert.equal((await f.post(payload)).status,401);assert.equal(f.requests.length,modelCalls);
   }finally{f.release();await f.app.close();}
 });
