@@ -25,6 +25,10 @@ export function isCopilotToggleShortcut(event: KeyLikeEvent): boolean {
   return hasPrimaryModifier(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "j";
 }
 
+export function isAttentionInboxShortcut(event: KeyLikeEvent): boolean {
+  return hasPrimaryModifier(event) && !event.altKey && Boolean(event.shiftKey) && event.key.toLowerCase() === "i";
+}
+
 function hasPrimaryModifier(event: KeyLikeEvent): boolean {
   return Boolean(event.ctrlKey || event.metaKey);
 }

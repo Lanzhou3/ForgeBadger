@@ -565,6 +565,17 @@ export const notifications = sqliteTable(
   })
 );
 
+export const attentionTriage = sqliteTable("attention_triage", {
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  itemKey: text("item_key").notNull(),
+  state: text("state").notNull(),
+  snoozeUntil: integer("snooze_until"),
+  updatedAt: integer("updated_at").notNull()
+}, (table) => ({
+  pk: primaryKey({ columns: [table.userId, table.itemKey] }),
+  userState: index("idx_attention_triage_user_state").on(table.userId, table.state, table.snoozeUntil)
+}));
+
 export const modelProviderBindings = sqliteTable(
   "model_provider_bindings",
   {

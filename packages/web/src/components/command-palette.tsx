@@ -5,10 +5,12 @@ import { usePathname, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
+  BellRing,
   Bot,
   FileCode2,
   FolderGit2,
   GitBranch,
+  Inbox,
   LayoutDashboard,
   ListChecks,
   Network,
@@ -16,6 +18,7 @@ import {
   PanelLeftOpen,
   Search,
   SquarePen,
+  TerminalSquare,
 } from "lucide-react";
 
 import {
@@ -30,7 +33,7 @@ import { Input } from "@/components/ui/input";
 import { navItems } from "@/components/layout/sidebar";
 import { useAuth } from "@/hooks/use-auth";
 import { useLanguage } from "@/hooks/use-language";
-import { listProjects } from "@/lib/api";
+import { getAttentionInbox, listProjects, listSessions } from "@/lib/api";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -76,11 +79,52 @@ export function CommandPalette({
     retry: false,
   });
 
+  const attentionQuery = useQuery({
+    queryKey: ["attention-inbox", user?.id, false],
+    queryFn: () => getAttentionInbox(),
+    enabled: open && Boolean(user),
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  const sessionsQuery = useQuery({
+    queryKey: ["sessions", user?.id],
+    queryFn: () => listSessions(),
+    enabled: open && Boolean(user),
+    staleTime: 15_000,
+    retry: false,
+  });
+
   const currentProjectId = useMemo(() => activeProjectIdFromPath(pathname), [pathname]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const visibleNavItems = navItems.filter((item) => !item.adminOnly || user?.role === "admin");
-    const list: PaletteCommand[] = [
+    const list: PaletteCommand[] = [];
+
+    for (const item of attentionQuery.data?.items ?? []) {
+      list.push({
+        id: `attention:${item.itemKey}`,
+        label: `${item.title} — ${item.subtitle}`,
+        group: t("commandPalette.attentionGroup"),
+        icon: BellRing,
+        action: () => {
+          router.push(item.href);
+          onOpenChange(false);
+        },
+      });
+    }
+
+    list.push(
+      {
+        id: "open-attention-inbox",
+        label: t("commandPalette.openAttention"),
+        group: t("commandPalette.actions"),
+        icon: Inbox,
+        action: () => {
+          window.dispatchEvent(new CustomEvent("forgebadger:open-attention-inbox"));
+          onOpenChange(false);
+        },
+      },
       {
         id: "toggle-copilot",
         label: t("commandPalette.openCopilot"),
@@ -115,7 +159,7 @@ export function CommandPalette({
           onOpenChange(false);
         },
       },
-    ];
+    );
 
     if (currentProjectId) {
       const projectGroup = t("projects.commandInProjectGroup");
@@ -155,6 +199,20 @@ export function CommandPalette({
       });
     }
 
+    for (const session of sessionsQuery.data?.sessions ?? []) {
+      const branchLabel = session.workspaceBranch ? ` · ${session.workspaceBranch}` : "";
+      list.push({
+        id: `session:${session.id}`,
+        label: `${session.name ?? session.id} (${session.aiTool ?? "cli"} · ${session.status}${branchLabel})`,
+        group: t("commandPalette.sessionsGroup"),
+        icon: TerminalSquare,
+        action: () => {
+          router.push(`/sessions/${encodeURIComponent(session.id)}`);
+          onOpenChange(false);
+        },
+      });
+    }
+
     for (const project of projectsQuery.data?.projects ?? []) {
       list.push({
         id: `project:${project.id}`,
@@ -170,12 +228,14 @@ export function CommandPalette({
 
     return list;
   }, [
+    attentionQuery.data?.items,
     currentProjectId,
     onOpenChange,
     onToggleSidebar,
     pathname,
     projectsQuery.data?.projects,
     router,
+    sessionsQuery.data?.sessions,
     sidebarCollapsed,
     t,
     user?.role,

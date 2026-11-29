@@ -42,6 +42,7 @@ import { createCliConfigRoutes } from "./cli-config.js";
 import { createClaudeRouteRoutes } from "./claude-route.js";
 import { createDashboardRoutes } from "./dashboard.js";
 import { createNotificationRoutes } from "./notifications.js";
+import { createAttentionRoutes } from "./attention.js";
 import { createSessionHookRoutes } from "./session-hooks.js";
 import { createDiagnosticsRoutes } from "./diagnostics.js";
 import { createFeishuIntegrationRoutes } from "./integrations-feishu.js";
@@ -137,6 +138,7 @@ export function mountRoutes(app: Express, deps: ServerDeps): void {
   }));
   app.use("/api/v1", createSkillRoutes(deps.db));
   app.use("/api/v1/notifications", createNotificationRoutes(deps.db,{masterKey:deps.masterKey}));
+  app.use("/api/v1/attention", createAttentionRoutes(deps.db, deps.eventBus));
   app.use("/api/v1/api-keys", createApiKeyRoutes(deps.db, deps.masterKey));
   app.use("/api/v1/cli-config", createCliConfigRoutes(deps.db, deps.masterKey, {
     eventBus: deps.eventBus

@@ -20,6 +20,7 @@ import {
   UsersRound,
   PanelLeftClose,
   PanelLeftOpen,
+  Inbox,
   type LucideIcon,
 } from "lucide-react";
 import { Tooltip } from "radix-ui";
@@ -300,9 +301,11 @@ function BrandMark({ className }: { className?: string }) {
 export function Sidebar({
   collapsed = false,
   onToggleCollapse,
+  attentionSummary,
 }: {
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  attentionSummary?: { total: number; urgent: number };
 }) {
   const { user, logout } = useAuth();
   const { t } = useLanguage();
@@ -376,6 +379,45 @@ export function Sidebar({
     </div>
   );
 
+  const totalAttention = attentionSummary?.total ?? 0;
+  const urgentAttention = attentionSummary?.urgent ?? 0;
+
+  const AttentionTriggerButton = (
+    <div className={cn("relative z-10 px-2 pb-2", collapsed && "flex justify-center")}>
+      <button
+        type="button"
+        onClick={() => {
+          window.dispatchEvent(new CustomEvent("forgebadger:toggle-attention-inbox"));
+          setOpen(false);
+        }}
+        aria-label={t("attention.title")}
+        title={t("attention.title")}
+        className={cn(
+          "relative flex items-center rounded-lg border border-border/60 bg-card/55 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-card hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          collapsed ? "size-8 justify-center" : "w-full justify-between gap-2 px-2.5 py-1.5",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Inbox className="size-3.5 shrink-0" />
+          {!collapsed && <span className="truncate">{t("attention.trigger")}</span>}
+        </span>
+        {totalAttention > 0 && (
+          <span
+            className={cn(
+              "inline-flex min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-semibold tabular-nums",
+              urgentAttention > 0
+                ? "bg-destructive text-destructive-foreground"
+                : "bg-primary/15 text-primary",
+              collapsed && "absolute -right-1 -top-1 px-1 leading-4",
+            )}
+          >
+            {totalAttention > 99 ? "99+" : totalAttention}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
   const UserSection = (
     <div className="relative z-10 mt-auto border-t border-border/60 px-2 pt-2.5">
       <div className="flex items-center gap-2.5 rounded-lg border border-border/50 bg-card/55 px-2 py-1.5 backdrop-blur-sm">
@@ -430,6 +472,7 @@ export function Sidebar({
               <SheetTitle className="sr-only">{t("nav.sheetTitle")}</SheetTitle>
               {MobileBrandHeader}
               <NavLinks onNavigate={() => setOpen(false)} />
+              {AttentionTriggerButton}
               {UserSection}
             </div>
           </SheetContent>
@@ -453,6 +496,7 @@ export function Sidebar({
             </div>
             <div className="relative z-10 mx-3 my-1.5 h-px bg-border/60" aria-hidden="true" />
             <NavLinks collapsed />
+            {AttentionTriggerButton}
             <div className="relative z-10 mt-auto flex flex-col items-center gap-2.5 border-t border-border/60 px-2 pt-3">
               <Avatar size="sm" className="size-6">
                 <AvatarFallback className="text-[10px]">{initials}</AvatarFallback>
@@ -473,6 +517,7 @@ export function Sidebar({
           <>
             {DesktopBrandHeader}
             <NavLinks unreadPreview />
+            {AttentionTriggerButton}
             {UserSection}
           </>
         )}

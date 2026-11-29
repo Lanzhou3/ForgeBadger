@@ -46,6 +46,7 @@ describe("db schema", () => {
     const names = tables.map((t) => t.name);
     assert.deepEqual(names, [
       "api_keys",
+      "attention_triage",
       "audit_logs",
       "auth_invites",
       "auth_sessions",

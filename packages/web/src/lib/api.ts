@@ -2856,6 +2856,83 @@ export async function sendSessionReviewFeedback(
   }) as Promise<{ sessionId: string; delivered: true; commentCount: number; markdown: string }>;
 }
 
+export type AttentionCategory =
+  | "copilot_approval"
+  | "fleet_approval"
+  | "session_permission"
+  | "session_error"
+  | "session_completed"
+  | "worktree_changes"
+  | "fleet_paused";
+
+export type AttentionUrgency = "urgent" | "high" | "normal";
+
+export interface AttentionInboxItem {
+  itemKey: string;
+  category: AttentionCategory;
+  urgency: AttentionUrgency;
+  priorityScore: number;
+  title: string;
+  subtitle: string;
+  href: string;
+  projectId?: string;
+  projectName?: string;
+  sessionId?: string;
+  fleetId?: string;
+  branch?: string;
+  updatedAt: number;
+  snoozedUntil?: number;
+}
+
+export interface AttentionInboxData {
+  items: AttentionInboxItem[];
+  counts: {
+    total: number;
+    urgent: number;
+    high: number;
+    normal: number;
+    snoozed: number;
+  };
+  snapshotAt: number;
+}
+
+export async function getAttentionInbox(
+  options: { includeSnoozed?: boolean } = {}
+): Promise<AttentionInboxData> {
+  const params = new URLSearchParams();
+  if (options.includeSnoozed) params.set("includeSnoozed", "true");
+  const suffix = params.size ? `?${params}` : "";
+  return fetchJson(`/api/v1/attention/inbox${suffix}`) as Promise<AttentionInboxData>;
+}
+
+export async function snoozeAttentionItem(
+  itemKey: string,
+  durationMinutes = 30
+): Promise<{ itemKey: string; state: "snoozed"; snoozeUntil: number }> {
+  return fetchJson("/api/v1/attention/snooze", {
+    method: "POST",
+    body: JSON.stringify({ itemKey, durationMinutes }),
+  }) as Promise<{ itemKey: string; state: "snoozed"; snoozeUntil: number }>;
+}
+
+export async function dismissAttentionItem(
+  itemKey: string
+): Promise<{ itemKey: string; state: "dismissed" }> {
+  return fetchJson("/api/v1/attention/dismiss", {
+    method: "POST",
+    body: JSON.stringify({ itemKey }),
+  }) as Promise<{ itemKey: string; state: "dismissed" }>;
+}
+
+export async function restoreAttentionItem(
+  itemKey: string
+): Promise<{ itemKey: string; restored: boolean }> {
+  return fetchJson("/api/v1/attention/restore", {
+    method: "POST",
+    body: JSON.stringify({ itemKey }),
+  }) as Promise<{ itemKey: string; restored: boolean }>;
+}
+
 export async function updateProjectAiConfigFile(
   id: string,
   relativePath: string,
