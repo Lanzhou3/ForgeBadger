@@ -8,10 +8,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { CommandPalettePopup, useCommandPalette } from "@/components/copilot/command-palette-popup";
 import { CopilotComposerToolbar } from "@/components/copilot/CopilotComposerToolbar";
 import { CopilotFollowupChips } from "@/components/copilot/CopilotFollowupChips";
+import { CopilotTodoPanel } from "@/components/copilot/CopilotTodoPanel";
 import { useAutoGrowTextarea } from "@/hooks/use-auto-grow-textarea";
 import { useLanguage } from "@/hooks/use-language";
 import type { Project } from "@/lib/api";
-import type { CopilotChatMode, CopilotFollowup } from "@/lib/copilot-api";
+import type { CopilotChatMode, CopilotFollowup, CopilotTodo } from "@/lib/copilot-api";
 import { cn } from "@/lib/utils";
 
 interface CopilotComposerProps {
@@ -36,6 +37,8 @@ interface CopilotComposerProps {
   modelOverrideId?: string | null;
   toolbarDisabled: boolean;
   followups: CopilotFollowup[];
+  /** The conversation todo list shown above the queued follow-ups. */
+  todos?: CopilotTodo[];
   onCancelFollowup: (id: string) => void;
   mode?: CopilotChatMode;
   onModeChange?: (mode: CopilotChatMode) => void;
@@ -69,6 +72,7 @@ export function CopilotComposer({
   modelOverrideId,
   toolbarDisabled,
   followups,
+  todos = [],
   onCancelFollowup,
   mode = "execute",
   onModeChange,
@@ -94,7 +98,10 @@ export function CopilotComposer({
   return (
     <div className="relative">
       {conversationId ? (
-        <CopilotFollowupChips items={followups} onCancel={onCancelFollowup} />
+        <>
+          <CopilotTodoPanel items={todos} running={isRunning} />
+          <CopilotFollowupChips items={followups} onCancel={onCancelFollowup} />
+        </>
       ) : null}
 
       <div className="relative">

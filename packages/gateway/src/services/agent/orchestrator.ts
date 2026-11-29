@@ -17,6 +17,7 @@ import { CopilotToolArtifactRepository } from '../../db/repositories/copilot-too
 import { setTimeout as delay } from 'node:timers/promises';
 import { readSource } from "./project-source.js";
 import { copilotRoleFor, systemPromptFor } from "./role-prompts.js";
+import { todosContextMessage } from "./conversation-todos.js";
 import { RunGovernance, type RunPhase } from "./run-governance.js";
 import { CopilotModelResponseRepository } from "../../db/repositories/copilot-model-response-repository.js";
 import type { LlmResult } from "./llm-response.js";
@@ -323,6 +324,8 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                 // Pending self-set follow-ups change between calls: volatile suffix, never the cached prefix.
                 const followups = availableToolNames.includes('set_followup') ? pendingFollowupsMessage(deps.db, input.userId, input.conversationId) : undefined;
                 if (followups) suffixMessages.push({ role: 'user', content: followups });
+                const todos = availableToolNames.includes('update_todos') ? todosContextMessage(deps.db, input.userId, input.conversationId) : undefined;
+                if (todos) suffixMessages.push({ role: 'user', content: todos });
                 if (input.projectId) {
                     const project = new ProjectRepository(deps.db, input.userId).getById(input.projectId);
                     if (!project) throw new AgentError("PROJECT_NOT_FOUND", "Selected project no longer exists");

@@ -16,6 +16,7 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { createCopilotRoutes } from "../src/routes/copilot.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
+import { readConversationTodos } from "../src/services/agent/conversation-todos.js";
 import { CopilotRunLedger } from "../src/services/agent/run-ledger.js";
 import { parseRunInput } from "../src/services/agent/run-authorization.js";
 import { createAgentToolRegistry, executeAgentTool } from "../src/services/agent/tool-registry.js";
@@ -216,6 +217,7 @@ it("confirms a stored plan once, keeps its project binding, and preserves the ex
     assert.equal(db.prepare("SELECT max_steps FROM copilot_runs WHERE id=?").pluck().get(executionReceipt.runId), 20);
     assert.match(execution.userText, /Unselected work/);
     assert.doesNotMatch(execution.userText, /Write examples/);
+    assert.deepEqual(readConversationTodos(db, userId, conversationId)?.todos, [{ title: "Unselected work", status: "pending" }]);
     assert.deepEqual((await (await execute(executionInput)).json()).data.confirmation, executionReceipt);
     assert.equal((await execute({ ...executionInput, modelId: "changed-model" })).status, 409);
     await orchestrator.cancelRun({ userId, runId: executionReceipt.runId });
@@ -235,6 +237,7 @@ it("confirms a stored plan once, keeps its project binding, and preserves the ex
     assert.equal(task?.verify_command, "pnpm test");
     assert.equal(repo.getWorkItem(projectId, task!.work_item_id!)?.title, "Write examples");
     assert.deepEqual((await (await handToFleet(fleetInput)).json()).data.confirmation, fleetReceipt);
+    assert.deepEqual(readConversationTodos(db, userId, conversationId)?.todos.map(todo => todo.title), ["Unselected work"], "a fleet hand-off leaves the conversation list alone");
     assert.equal(fleets.listTasks(fleet.id).length, 1);
     assert.equal(repo.listWorkItems(projectId).length, 3);
     assert.deepEqual(repo.getGoal(projectId), originalGoal);

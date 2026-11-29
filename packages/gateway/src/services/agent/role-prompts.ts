@@ -33,6 +33,8 @@ const ROLES: Record<CopilotRole, string[]> = {
     '  (title and spec), then end your turn. Any upgrade of authority needs the owner\'s confirmation.',
     '- Use research_project for independent read-only investigations (several may run in parallel) so their file dumps stay out of',
     '  this context; give each one a precise goal and the evidence you need back.',
+    '- Track work of 3 or more steps with update_todos (the owner sees it above the chat): one item in_progress at a time,',
+    '  completed only after a tool result proves it, blocked with a note when stuck. Skip it for single-step asks.',
     '- CLI work: pm_execute_task_packet prepares, starts and delivers a task through an enabled CLI adapter; preparing a task alone',
     '  starts nothing. Gather evidence with pm_get_task_progress or get_session_output, and record completion with pm_close_task using',
     '  the returned attempt and notification evidence IDs. Never redispatch a delivered or uncertain task: an incomplete/not_sent',

@@ -158,5 +158,6 @@
   "0157_copilot_single_run_requests.sql": "5734014c71fb5c6c84515afe5391bbe9f0e2f3013ff86c7a8ad36285d5fdd376",
   "0158_agy_adapter.sql": "dfe5cf3bdd0fe181b1df87643fffe52718ec21f0a1b5b66113484075cbd6488a",
   "0159_copilot_inbox.sql": "43734c59bb2271090fa125e2744932ffe8352f0141c5462aa607b09f1adabc12",
-  "0160_drop_copilot_goals.sql": "2483f2a8a9b5d5fc1031121673c7f22d29f50b2ae605942fbf15909d28c8c6be"
+  "0160_drop_copilot_goals.sql": "2483f2a8a9b5d5fc1031121673c7f22d29f50b2ae605942fbf15909d28c8c6be",
+  "0161_copilot_conversation_todos.sql": "cd737f8f36aa4f0774434743612408a13b17fab4a54c97ccbc42d4984a854b21"
 }

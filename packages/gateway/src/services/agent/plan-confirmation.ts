@@ -6,6 +6,7 @@ import type { Database } from "../../db/types.js";
 import { mutateAssignedTask } from "../project-manager/tasks.js";
 import { CopilotConversationLog } from "./conversation-log.js";
 import { handToFleet } from "../fleet/fleet-handoff.js";
+import { writeConversationTodos } from "./conversation-todos.js";
 import type { TurnInput } from "./run-ledger.js";
 import { planProposalSchema, type ProposedPlan } from "./tools/plan.js";
 import { AgentError, type AgentMessage } from "./types.js";
@@ -158,7 +159,8 @@ function applyPlan(db: Database, userId: string, conversationId: string, project
   const { action, modelId } = input;
   const selected = selectTodos(plan, todoIndexes);
   const confirmation: PlanConfirmation = { action, todoIndexes };
-  const userText = `I confirmed the TODOs below. Execute only these TODOs in order and verify the changes.\n\n${describePlan(plan, selected)}`;
+  const userText = `I confirmed the TODOs below. Execute only these TODOs in order and verify the changes. `
+    + `They are this conversation's todo list; keep it current with update_todos as you go.\n\n${describePlan(plan, selected)}`;
   if (userText.length > 32 * 1024)
     throw new AgentError("COPILOT_PLAN_TOO_LONG", "Select fewer tasks or shorten the plan");
   if ((action === "save" || action === "fleet") && !projectId)
@@ -184,8 +186,9 @@ function applyPlan(db: Database, userId: string, conversationId: string, project
     confirmation.fleetId = fleet.id;
     return confirmation;
   }
-  // Executing a confirmed plan leaves Plan Mode for the conversation.
+  // Executing a confirmed plan leaves Plan Mode for the conversation and seeds its todo list.
   new CopilotConversationLog(db, userId).writeConversationMode(conversationId, "execute");
+  writeConversationTodos(db, userId, conversationId, selected.map(item => ({ title: item.todo.title.slice(0, 200), status: "pending" as const })));
   confirmation.runId = enqueue({
     userId, conversationId, userText, mode: "execute",
     ...(projectId ? { projectId } : {}),

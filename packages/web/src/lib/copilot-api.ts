@@ -504,6 +504,12 @@ export function dismissAutomationSuggestion(suggestionId: string) {
 // Re-export the envelope helper for tests that assert on the HTTP envelope.
 export { fetchEnvelope };
 
+export type CopilotTodoStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
+export interface CopilotTodo { title: string; status: CopilotTodoStatus; note?: string }
+/** The conversation's live todo list, kept by Copilot with update_todos (read-only here). */
+export function getConversationTodos(conversationId: string) {
+  return fetchJson<{ todos: CopilotTodo[]; updatedAt: string | null }>(`/api/v1/copilot/conversations/${encodeURIComponent(conversationId)}/todos`);
+}
 export interface CopilotFollowup { id: string; status: string; runId: string | null; content: string; error: string | null; createdAt: number; }
 export function listFollowups(conversationId: string) {
   return fetchJson<{ followups: CopilotFollowup[] }>(`/api/v1/copilot/conversations/${encodeURIComponent(conversationId)}/followups`);

@@ -27,6 +27,7 @@ import { useCopilotChatController } from "@/hooks/use-copilot-chat-controller";
 import { useCopilotConversationMode, useEnterPlanModeSync } from "@/hooks/use-copilot-conversation-mode";
 import { useCopilotPlanModel } from "@/hooks/use-copilot-plan-model";
 import { useCopilotFollowups } from "@/hooks/use-copilot-followups";
+import { useCopilotTodos } from "@/hooks/use-copilot-todos";
 import { copilotPhaseLabel } from "@/lib/copilot-phase";
 import { GatewayApiError, listProjects, type Project } from "@/lib/api";
 import {
@@ -508,6 +509,7 @@ export function RobotChatPanel({
     mode,
     active: isBusy,
   });
+  const todos = useCopilotTodos(conversationId, isBusy);
   const enqueueRef = useRef(followups.enqueue);
   enqueueRef.current = followups.enqueue;
   const runningRef = useRef(isRunning);
@@ -756,6 +758,7 @@ export function RobotChatPanel({
           onSavingChange={setSavingPreferences}
           toolbarDisabled={isBusy || controller.sending || projectSaving}
           followups={followups.items}
+          todos={todos}
           onCancelFollowup={(id) => void followups.cancel(id)}
         />
       </div>

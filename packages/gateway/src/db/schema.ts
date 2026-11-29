@@ -1526,6 +1526,9 @@ export const copilotConversations = sqliteTable("copilot_conversations", {
   status: text("status").notNull().default("active"),
   // Copilot interaction mode (migration 0156): plan = read-only planning, execute = default.
   mode: text("mode", { enum: ["plan", "execute"] }).notNull().default("execute"),
+  // Live Copilot todo list (migration 0161, update_todos): JSON [{title,status,note?}].
+  todosJson: text("todos_json"),
+  todosUpdatedAt: integer("todos_updated_at"),
   // Rolling context-compression summary (see migration 0042): accumulated digest
   // of messages up to summaryCoveredSequence, used to keep long chats in context.
   summary: text("summary"),

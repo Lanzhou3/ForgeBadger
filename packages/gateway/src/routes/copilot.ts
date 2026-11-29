@@ -1,4 +1,5 @@
 import { CopilotFollowups } from "../services/agent/followups.js";
+import { readConversationTodos } from "../services/agent/conversation-todos.js";
 import { publicModelResponse } from "../db/repositories/copilot-model-response-repository.js";
 import { provisionalText, clearProvisionalText } from '../services/agent/provisional-text.js';
 import { createCopilotSkillRoutes } from "./copilot-skills.js";
@@ -308,6 +309,12 @@ export function createCopilotRoutes(deps: CopilotRouteDeps): Router {
       error: row.error, createdAt: row.created_at,
     }));
     res.json(ok({ followups }));
+  });
+  router.get('/conversations/:id/todos', (req, res) => {
+    const id = parseId(req.params.id, res); if (!id) return;
+    const todos = readConversationTodos(deps.db, userId(req), id);
+    if (!todos) return notFound(res);
+    res.json(ok(todos));
   });
   router.delete('/followups/:id', (req, res) => {
     const id = parseId(req.params.id, res); if (!id) return;
