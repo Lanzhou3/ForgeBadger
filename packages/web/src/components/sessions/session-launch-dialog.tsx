@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronDown, FolderOpen, GitBranch, Terminal } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Check, ChevronDown, Copy, FolderOpen, GitBranch, MessagesSquare, SquareTerminal, Terminal } from "lucide-react";
 
 import { AdapterSelect, ADAPTER_DISCOVERY_QUERY_KEY } from "@/components/adapter-select";
 import { CliBrandChip } from "@/components/cli-brand-chip";
@@ -27,6 +28,9 @@ import {
   type TerminalShell,
 } from "@/lib/api";
 import { useOrderedAdapters } from "@/lib/adapter-order";
+import { ACP_AGENTS_QUERY_KEY, createAcpSession, listAcpAgents } from "@/lib/acp-api";
+import { useAcpCopy } from "@/components/acp/acp-copy";
+import { cn } from "@/lib/utils";
 import {
   defaultTerminalShellForPlatform,
   pickAvailableShell,
@@ -34,6 +38,9 @@ import {
 } from "@/lib/terminal-shells";
 
 type LaunchMode = "cli" | "terminal";
+/** How a CLI session is driven: its native TUI, or a structured ACP chat. */
+type LaunchInterface = "terminal" | "chat";
+const INTERFACE_PREF_KEY = "forgebadger.launch.interface";
 
 export interface LaunchableProjectOption {
   id: string;
@@ -48,6 +55,8 @@ interface SessionLaunchDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (session: Session) => void;
+  /** Called with the new ACP conversation id; defaults to opening it. */
+  onAcpCreated?: (sessionId: string) => void;
   initialAdapter?: RuntimeAdapterId;
 }
 
@@ -69,9 +78,15 @@ export function SessionLaunchDialog({
   open,
   onOpenChange,
   onCreated,
+  onAcpCreated,
   initialAdapter,
 }: SessionLaunchDialogProps) {
   const { t } = useLanguage();
+  const c = useAcpCopy();
+  const router = useRouter();
+  const [launchInterface, setLaunchInterface] = useState<LaunchInterface>("terminal");
+  const [firstPrompt, setFirstPrompt] = useState("");
+  const [copiedHint, setCopiedHint] = useState(false);
   const [mode, setMode] = useState<LaunchMode>("cli");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(projectId ?? projects?.[0]?.id ?? "");
   const [adapter, setAdapter] = useState<RuntimeAdapterId | "">(initialAdapter ?? "");
@@ -97,6 +112,18 @@ export function SessionLaunchDialog({
     }
   }, [open, projectId, projects, selectedProjectId]);
   const discoveryQuery = useQuery({ queryKey: ADAPTER_DISCOVERY_QUERY_KEY, queryFn: discoverAdapters, enabled: open });
+  const acpAgentsQuery = useQuery({ queryKey: ACP_AGENTS_QUERY_KEY, queryFn: listAcpAgents, enabled: open, staleTime: 30_000 });
+
+  useEffect(() => {
+    if (!open) return;
+    setFirstPrompt("");
+    const saved = window.localStorage.getItem(INTERFACE_PREF_KEY);
+    if (saved === "chat" || saved === "terminal") setLaunchInterface(saved);
+  }, [open]);
+  const chooseInterface = (next: LaunchInterface) => {
+    setLaunchInterface(next);
+    window.localStorage.setItem(INTERFACE_PREF_KEY, next);
+  };
   const workspaceQuery = useQuery({
     queryKey: ["project-workspace-config", effectiveProjectId],
     queryFn: () => getProjectWorkspaceConfig(effectiveProjectId),
@@ -170,10 +197,25 @@ export function SessionLaunchDialog({
   const worktreeSupported = Boolean(workspaceQuery.data?.worktreeSupported);
   const workspaceConfig = workspaceQuery.data?.config ?? null;
 
+  const acpAgent = (acpAgentsQuery.data ?? []).find((agent) => agent.id === adapter);
+  const chatSelected = mode === "cli" && launchInterface === "chat";
+  const chatReady = Boolean(acpAgent?.available);
+  const adapterLabel = acpAgent?.label ?? (adapter || "CLI");
+
   const createMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async (): Promise<{ kind: "pty"; session: Session } | { kind: "acp"; id: string }> => {
       if (!effectiveProjectId) {
-        return Promise.reject(new Error("No project selected"));
+        throw new Error("No project selected");
+      }
+      if (chatSelected) {
+        if (!adapter) throw new Error("No CLI selected");
+        const created = await createAcpSession({
+          projectId: effectiveProjectId,
+          agentId: adapter,
+          ...(workspaceMode === "worktree" && worktreeSupported ? { workspaceMode: "worktree" as const } : {}),
+          ...(firstPrompt.trim() ? { prompt: firstPrompt.trim() } : {}),
+        });
+        return { kind: "acp", id: created.id };
       }
       const worktreeFields =
         workspaceMode === "worktree" && worktreeSupported
@@ -182,15 +224,23 @@ export function SessionLaunchDialog({
               ...(runSetup && workspaceConfig?.setupCommand ? { runSetup: true } : {}),
             }
           : {};
-      return mode === "terminal"
-        ? createSession({ projectId: effectiveProjectId, aiTool: "terminal", shell, ...worktreeFields })
+      const result = mode === "terminal"
+        ? await createSession({ projectId: effectiveProjectId, aiTool: "terminal", shell, ...worktreeFields })
         : adapter
-          ? createSession({ projectId: effectiveProjectId, aiTool: adapter, ...worktreeFields })
-          : Promise.reject(new Error("No CLI selected"));
+          ? await createSession({ projectId: effectiveProjectId, aiTool: adapter, ...worktreeFields })
+          : null;
+      if (!result) throw new Error("No CLI selected");
+      return { kind: "pty", session: result.session };
     },
-    onSuccess: ({ session }) => {
+    onSuccess: (result) => {
       onOpenChange(false);
-      onCreated(session);
+      if (result.kind === "pty") {
+        onCreated(result.session);
+      } else if (onAcpCreated) {
+        onAcpCreated(result.id);
+      } else {
+        router.push(`/sessions/acp/${encodeURIComponent(result.id)}`);
+      }
     },
   });
 
@@ -275,10 +325,102 @@ export function SessionLaunchDialog({
                     placeholder={t("common.loading")}
                   />
                 </div>
-                <div className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
-                  <CliBrandChip aiTool={adapter} />
-                  <span className="min-w-0 flex-1">{t("projects.hostEnvironmentHint")}</span>
+                <div className="space-y-2">
+                  <Label>{c.modeLabel}</Label>
+                  <div role="radiogroup" aria-label={c.modeLabel} className="grid grid-cols-2 gap-2">
+                    {([
+                      { value: "terminal", icon: SquareTerminal, title: c.modeTerminal, hint: c.modeTerminalHint },
+                      { value: "chat", icon: MessagesSquare, title: c.modeChat, hint: c.modeChatHint },
+                    ] as const).map((option) => {
+                      const selected = launchInterface === option.value;
+                      const unsupported = option.value === "chat" && acpAgent?.support === "unsupported";
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={unsupported}
+                          onClick={() => chooseInterface(option.value)}
+                          className={cn(
+                            "forgebadger-motion-surface relative flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45",
+                            selected
+                              ? "border-brand/55 bg-brand/[0.06] shadow-xs"
+                              : "border-border/70 bg-muted/20 hover:border-border hover:bg-muted/40",
+                          )}
+                        >
+                          <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                            <option.icon className={cn("size-4", selected ? "text-brand" : "text-muted-foreground")} aria-hidden="true" />
+                            {option.title}
+                          </span>
+                          <span className="text-[11px] leading-snug text-muted-foreground">{option.hint}</span>
+                          {selected ? (
+                            <span className="absolute top-2 right-2 flex size-4 items-center justify-center rounded-full bg-brand text-brand-foreground">
+                              <Check className="size-2.5" aria-hidden="true" />
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {launchInterface === "chat" && acpAgent && !chatReady ? (
+                    <div className="space-y-1.5 rounded-md border border-warning/35 bg-warning/[0.06] px-3 py-2 text-xs text-muted-foreground">
+                      {acpAgent.support === "unsupported" ? (
+                        <p>{acpAgent.unsupportedReason ?? c.fmt("chatUnsupported", { cli: adapterLabel })}</p>
+                      ) : acpAgent.installHint ? (
+                        <>
+                          <p>{c.fmt("chatNeedsBridge", { cli: adapterLabel })}</p>
+                          <div className="flex items-center gap-1.5">
+                            <code className="min-w-0 flex-1 truncate rounded bg-background/80 px-2 py-1 font-mono text-[11px] text-foreground">
+                              {acpAgent.installHint}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(acpAgent.installHint ?? "").then(() => {
+                                  setCopiedHint(true);
+                                  window.setTimeout(() => setCopiedHint(false), 1400);
+                                });
+                              }}
+                              className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-brand hover:bg-brand/10"
+                            >
+                              {copiedHint ? <Check className="size-3" /> : <Copy className="size-3" />}
+                              {copiedHint ? c.copied : c.copy}
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <p>{c.fmt("chatNotInstalled", { command: [acpAgent.command, ...acpAgent.args].join(" ") })}</p>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
+                {launchInterface === "chat" && chatReady ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="launch-first-prompt">
+                      {c.firstPromptLabel} <span className="font-normal text-muted-foreground">· {c.optional}</span>
+                    </Label>
+                    <textarea
+                      id="launch-first-prompt"
+                      rows={3}
+                      value={firstPrompt}
+                      onChange={(event) => setFirstPrompt(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !createMutation.isPending) {
+                          event.preventDefault();
+                          createMutation.mutate();
+                        }
+                      }}
+                      placeholder={c.firstPromptPlaceholder}
+                      className="block w-full resize-none rounded-md border border-input bg-control px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground/70 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                    <CliBrandChip aiTool={adapter} />
+                    <span className="min-w-0 flex-1">{t("projects.hostEnvironmentHint")}</span>
+                  </div>
+                )}
               </>
             ) : (
               <div className="space-y-2">
@@ -342,7 +484,7 @@ export function SessionLaunchDialog({
                           .replace("{shared}", String(workspaceConfig.sharedPaths?.length ?? 0))
                           .replace("{copied}", String(workspaceConfig.copyPaths?.length ?? 0))}
                       </p>
-                      {workspaceConfig.setupCommand ? (
+                      {workspaceConfig.setupCommand && !chatSelected ? (
                         <label className="flex cursor-pointer items-center gap-2 text-foreground">
                           <input
                             type="checkbox"
@@ -371,12 +513,14 @@ export function SessionLaunchDialog({
           <Button
             type="button"
             variant="brand"
-            disabled={!effectiveProjectId || loading || (mode === "cli" && cliDisabled) ||
+            disabled={!effectiveProjectId || loading || (mode === "cli" && cliDisabled) || (chatSelected && !chatReady) ||
               (mode === "terminal" && (shellAvailability.isLoading ||
                 !shellOptions.some((option) => option.value === shell && !option.disabled))) || createMutation.isPending}
             onClick={() => createMutation.mutate()}
           >
-            {createMutation.isPending ? t("projects.creating") : t("projects.newSession")}
+            {createMutation.isPending
+              ? chatSelected ? c.starting : t("projects.creating")
+              : chatSelected ? c.startChat : t("projects.newSession")}
           </Button>
         </DialogFooter>
       </DialogContent>

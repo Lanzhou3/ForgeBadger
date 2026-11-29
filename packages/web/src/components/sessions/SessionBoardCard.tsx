@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { MoreHorizontal, Play, RotateCcw, Square, Trash2 } from "lucide-react";
+import { MessagesSquare, MoreHorizontal, Play, RotateCcw, ShieldAlert, Square, Trash2 } from "lucide-react";
 
 import type { Session, SessionBoardTask, SessionWorkState } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
@@ -25,8 +25,10 @@ import { SessionStatusDot, SessionStatusText } from "./SessionBoardStatus";
 import {
   formatSessionRelativeTime,
   pickSessionTitle,
+  sessionHref,
   shortNativeSessionId,
 } from "./session-board-utils";
+import { useAcpCopy } from "@/components/acp/acp-copy";
 import type { SessionStartOptions } from "./session-board-utils";
 
 const VISIBLE_TASKS_PER_CARD = 2;
@@ -59,6 +61,7 @@ export function SessionBoardCard({
   onDelete,
 }: SessionBoardCardProps) {
   const { t, language } = useLanguage();
+  const acpCopy = useAcpCopy();
   const normalized = normalizeSessionStatus(session.status);
   const isRunning = normalized === "running";
   const isWorking = isRunning && workState === "working";
@@ -95,6 +98,15 @@ export function SessionBoardCard({
       <header className="flex items-center gap-2">
         <SessionStatusDot status={session.status} workState={workState} />
         {session.aiTool ? <CliBrandChip aiTool={session.aiTool} /> : null}
+        {session.runtime === "acp" ? (
+          <span
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-brand/25 bg-brand/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-brand"
+            title={acpCopy.chatBadgeHint}
+          >
+            <MessagesSquare className="size-3" aria-hidden="true" />
+            {acpCopy.boardBadge}
+          </span>
+        ) : null}
         <SessionStatusText status={session.status} workState={workState} />
         {!isRunning && session.nativeSessionId ? (
           <span
@@ -185,7 +197,7 @@ export function SessionBoardCard({
         title={displayTitle}
       >
         <Link
-          href={`/sessions/${session.id}`}
+          href={sessionHref(session)}
           onClick={(event) => {
             if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
               event.preventDefault();
@@ -197,7 +209,13 @@ export function SessionBoardCard({
           {displayTitle}
         </Link>
       </h3>
-      {picked.showNoInputHint ? (
+      {session.pendingApprovals ? (
+        <p className="relative z-10 mt-1.5 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/[0.08] px-2 py-0.5 text-[11px] font-medium text-warning">
+          <ShieldAlert className="size-3" aria-hidden="true" />
+          {acpCopy.fmt("boardAwaiting", { count: session.pendingApprovals })}
+        </p>
+      ) : null}
+      {picked.showNoInputHint && session.runtime !== "acp" ? (
         <p className="mt-0.5 truncate text-[11px] text-muted-foreground/75">
           {t("sessions.noInputRecord")}
         </p>

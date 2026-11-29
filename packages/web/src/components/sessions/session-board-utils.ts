@@ -39,6 +39,13 @@ export interface SessionStartOptions {
   fresh?: boolean;
 }
 
+/** Detail route for a board session: terminal sessions and ACP chats live apart. */
+export function sessionHref(session: Pick<Session, "id" | "runtime">): string {
+  return session.runtime === "acp"
+    ? `/sessions/acp/${encodeURIComponent(session.id)}`
+    : `/sessions/${session.id}`;
+}
+
 /** Short display form of a native CLI session id (first 8 chars). */
 export function shortNativeSessionId(value: string | null | undefined): string | null {
   if (!value) return null;

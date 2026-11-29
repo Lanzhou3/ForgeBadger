@@ -18,6 +18,11 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   listTerminalShells: listTerminalShellsMock,
   getProjectWorkspaceConfig: getProjectWorkspaceConfigMock,
 }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@/lib/acp-api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/acp-api")>(),
+  listAcpAgents: vi.fn().mockResolvedValue([]),
+}));
 vi.mock("@/hooks/use-language", () => ({
   useLanguage: () => ({ language: "en", t: (key: string) => key }),
 }));

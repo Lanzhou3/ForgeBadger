@@ -97,7 +97,9 @@ export function notificationInputFromEvent(event: ForgeBadgerEvent): CreateNotif
         type: event.type,
         titleKey,
         message,
-        href: `/sessions/${encodeURIComponent(event.sessionId)}`,
+        href: event.hookEventName.startsWith("acp_")
+          ? `/sessions/acp/${encodeURIComponent(event.sessionId)}`
+          : `/sessions/${encodeURIComponent(event.sessionId)}`,
         sessionId: event.sessionId,
         payload: {
           session_id: event.sessionId,

@@ -624,6 +624,36 @@
     animation: forgebadger-pulse-dot 1.6s ease-in-out infinite;
   }
 
+  /* ACP: a light sweep across text that is still in progress (active tool,
+     "thinking"), and the blinking caret at the end of streaming text. */
+  .forgebadger-acp-shimmer {
+    background: linear-gradient(
+      90deg,
+      currentColor 0%,
+      currentColor 40%,
+      hsl(var(--brand)) 50%,
+      currentColor 60%,
+      currentColor 100%
+    );
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: forgebadger-acp-shimmer 1.8s linear infinite;
+  }
+
+  .forgebadger-acp-caret::after {
+    content: "";
+    display: inline-block;
+    width: 0.45em;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: -0.12em;
+    border-radius: 1px;
+    background: hsl(var(--brand));
+    animation: forgebadger-acp-caret 1s steps(2, start) infinite;
+  }
+
   /* Height collapse/expand transition without JS measurements:
      pair `forgebadger-collapse-grid` on the outer grid wrapper with a single
      `overflow-hidden` child. */
@@ -680,6 +710,31 @@
     .forgebadger-collapse-grid {
       transition: none;
     }
+
+    .forgebadger-acp-shimmer {
+      animation: none;
+      background: none;
+      -webkit-text-fill-color: currentColor;
+    }
+
+    .forgebadger-acp-caret::after {
+      animation: none;
+    }
+  }
+}
+
+@keyframes forgebadger-acp-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+@keyframes forgebadger-acp-caret {
+  to {
+    visibility: hidden;
   }
 }
 

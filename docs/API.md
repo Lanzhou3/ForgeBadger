@@ -1180,6 +1180,45 @@ from session id to at most 10 linked Project Manager work item summaries
 embed `taskPacket.sessionId`; only links to the caller's own sessions are
 returned, and work items with unparseable details are skipped.
 
+### ACP Chat Sessions
+
+Structured "chat" sessions drive a CLI over the
+[Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC 2.0 over
+stdio) instead of a PTY. They share the session board, notifications and work
+states with terminal sessions; the detail route is `/sessions/acp/:id`.
+Transcripts persist under `<state dir>/acp-sessions/<id>.json` (mode 0600)
+and survive Gateway restarts as `stopped` sessions that can be resumed.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/v1/acp/agents` | ACP entry point per CLI: `support` (`native`/`bridge`/`unsupported`), `available`, resolved `command`/`args`, `installHint` for missing bridges. |
+| `GET` | `/api/v1/acp/sessions` | Summaries (no timeline), most recent activity first. |
+| `POST` | `/api/v1/acp/sessions` | `{ projectId, agentId, workspaceMode?: "project" \| "worktree", prompt? }` → `201` with status `initializing`; the handshake runs in the background and `prompt` is queued until it finishes. `409 ACP_AGENT_NOT_INSTALLED` carries the install command in `message`. |
+| `GET` | `/api/v1/acp/sessions/:id?since=<revision>` | Detail. With `since`, `timeline` holds only items whose `rev` is newer and `timelineComplete` is `false`. |
+| `POST` | `/api/v1/acp/sessions/:id/prompt` | `{ text }` → `202`. Starts a turn when idle, otherwise appends to `queue`; never blocks for the turn. |
+| `DELETE` | `/api/v1/acp/sessions/:id/queue/:queueId` | Drop a queued prompt. |
+| `POST` | `/api/v1/acp/sessions/:id/permissions/:requestId` | `{ optionId }` (one of the request's options) or `{ decision: "allow" \| "reject" }`. |
+| `POST` | `/api/v1/acp/sessions/:id/cancel` | Answers open permission requests with `cancelled`, sends `session/cancel`, clears the queue. |
+| `POST` | `/api/v1/acp/sessions/:id/mode` \| `/model` \| `/config` | `{ modeId }`, `{ modelId }`, `{ configId, value }` → `session/set_mode`, `session/set_model`, `session/set_config_option`. |
+| `POST` | `/api/v1/acp/sessions/:id/stop` | Ends the agent process, keeps the transcript. |
+| `POST` | `/api/v1/acp/sessions/:id/resume` | Relaunches; uses `session/load` when the agent advertises `loadSession` (replayed history is not duplicated), otherwise `session/new` with a `CONTEXT_RESET` notice. |
+| `DELETE` | `/api/v1/acp/sessions/:id` | Stops and deletes the transcript. The worktree, if any, is left in place. |
+| `GET` | `/api/v1/acp/sessions/:id/git/changes` | Git status of the session's working directory. |
+
+Timeline items (`kind`): `user`, `agent`, `thought`, `tool` (title, `toolKind`,
+`status`, `content` of `text`/`diff`/`terminal`/`resource`, `locations`,
+`rawInput`/`rawOutput`), `plan`, `permission` (`state`: `pending` →
+`approved`/`rejected`/`cancelled`/`expired`), `turn_end` (`stopReason`,
+`durationMs`) and `notice`. Error codes on the session: `AUTH_REQUIRED`
+(agent returned `-32000`; `authMethods` lists how to sign in),
+`SPAWN_FAILED`, `INITIALIZE_FAILED`, `PROCESS_EXITED`.
+
+Events: every change emits `acp_session_updated` on `/ws/events`
+(`{ session_id, revision, status, pending_permission_count }`, throttled to
+~80 ms per session); clients fetch `?since=<revision>`. Permission requests and
+turn ends also emit `session_notification` (`hook_event_name` `acp_*`, link
+`/sessions/acp/:id`) and `session_work_state_changed`.
+
 ### CLI Config and Provider Apply
 
 Management of each code CLI's global config files

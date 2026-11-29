@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, MoreHorizontal, Play, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
+import { ArrowUpRight, MessagesSquare, MoreHorizontal, Play, Plus, RotateCcw, ShieldAlert, Square, Trash2 } from "lucide-react";
+import { useAcpCopy } from "@/components/acp/acp-copy";
 import { useRouter } from "next/navigation";
 
 import type { Session, SessionBoardTask, SessionWorkState } from "@/lib/api";
@@ -33,6 +34,7 @@ import {
   shortNativeSessionId,
   type SessionBoardColumnData,
   type SessionStartOptions,
+  sessionHref,
 } from "./session-board-utils";
 
 interface SessionBoardListViewProps {
@@ -184,6 +186,7 @@ function SessionListRow({
   onDelete,
 }: SessionListRowProps) {
   const { t } = useLanguage();
+  const acpCopy = useAcpCopy();
   const normalized = normalizeSessionStatus(session.status);
   const isRunning = normalized === "running";
   const picked = pickSessionTitle(session, lastPrompt);
@@ -205,6 +208,21 @@ function SessionListRow({
     >
       <SessionStatusDot status={session.status} workState={workState} />
       {session.aiTool ? <CliBrandChip aiTool={session.aiTool} /> : null}
+      {session.runtime === "acp" ? (
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-brand/25 bg-brand/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-brand"
+          title={acpCopy.chatBadgeHint}
+        >
+          <MessagesSquare className="size-3" aria-hidden="true" />
+          {acpCopy.boardBadge}
+        </span>
+      ) : null}
+      {session.pendingApprovals ? (
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-warning">
+          <ShieldAlert className="size-3" aria-hidden="true" />
+          {acpCopy.fmt("boardAwaiting", { count: session.pendingApprovals })}
+        </span>
+      ) : null}
       <span className="hidden sm:inline-flex">
         <SessionStatusText status={session.status} workState={workState} />
       </span>
@@ -224,7 +242,7 @@ function SessionListRow({
         title={displayTitle}
       >
         <Link
-          href={`/sessions/${session.id}`}
+          href={sessionHref(session)}
           onClick={(event) => {
             if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
               event.preventDefault();

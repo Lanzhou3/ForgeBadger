@@ -42,6 +42,12 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+vi.mock("@/lib/acp-api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/acp-api")>(),
+  listAcpSessions: vi.fn().mockResolvedValue([]),
+  listAcpAgents: vi.fn().mockResolvedValue([]),
+}));
+
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {

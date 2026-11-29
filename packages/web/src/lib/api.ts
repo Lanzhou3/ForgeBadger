@@ -308,6 +308,10 @@ export interface Session {
   lastActive?: string | null;
   /** ISO timestamp of session creation, when the Gateway provides it. */
   createdAt?: string | null;
+  /** "acp" marks a structured chat session (see lib/acp-api); default terminal. */
+  runtime?: "terminal" | "acp";
+  /** Permission requests waiting on the user (ACP chat sessions). */
+  pendingApprovals?: number;
 }
 
 export interface SessionBoardTask {

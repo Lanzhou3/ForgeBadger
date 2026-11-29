@@ -31,6 +31,7 @@ import {
   filterBoardSessions,
   groupSessionsIntoColumns,
   resolveSessionPrompt,
+  sessionHref,
   type SessionStartOptions,
 } from "@/components/sessions/session-board-utils";
 import type { Session } from "@/lib/api";
@@ -48,6 +49,9 @@ import { getTerminalRuntimeSetupGuidance } from "@/lib/terminal-runtime";
 import { toast } from "@/lib/toast";
 import { useLanguage } from "@/hooks/use-language";
 import { useSessionWorkStates } from "@/hooks/use-session-work-states";
+import { useAcpSessionList } from "@/components/acp/use-acp-session";
+import { acpBoardWorkState, acpSummaryToBoardSession } from "@/components/acp/acp-board";
+import { ACP_SESSIONS_QUERY_KEY, deleteAcpSession, resumeAcpSession, stopAcpSession } from "@/lib/acp-api";
 import { cn } from "@/lib/utils";
 
 export default function SessionsPage() {
@@ -64,7 +68,8 @@ export default function SessionsPage() {
   const [clearStoppedOpen, setClearStoppedOpen] = useState(false);
   const [forceDeleteId, setForceDeleteId] = useState<string | null>(null);
   const [raceDialogOpen, setRaceDialogOpen] = useState(false);
-  const workStates = useSessionWorkStates();
+  const terminalWorkStates = useSessionWorkStates();
+  const acpList = useAcpSessionList();
   const { data, isLoading, isFetching, isError } = useQuery({
     queryKey: ["sessions-board"],
     queryFn: getSessionBoard,
@@ -93,11 +98,12 @@ export default function SessionsPage() {
   const refreshSessions = () => {
     queryClient.invalidateQueries({ queryKey: ["sessions-board"] });
     queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    queryClient.invalidateQueries({ queryKey: ACP_SESSIONS_QUERY_KEY });
   };
 
   const startMutation = useMutation({
-    mutationFn: (input: { id: string; fresh?: boolean }) =>
-      startSession(input.id, { resume: !input.fresh }),
+    mutationFn: (input: { id: string; fresh?: boolean; acp?: boolean }) =>
+      input.acp ? resumeAcpSession(input.id) : startSession(input.id, { resume: !input.fresh }),
     onSuccess: refreshSessions,
     onError: (error) => {
       toast.error(
@@ -108,7 +114,8 @@ export default function SessionsPage() {
     },
   });
   const stopMutation = useMutation({
-    mutationFn: (id: string) => stopSession(id),
+    mutationFn: (input: { id: string; acp?: boolean }) =>
+      input.acp ? stopAcpSession(input.id).then(() => null) : stopSession(input.id),
     onSuccess: (result) => {
       if (result?.session?.warning) toast.warning(t("copilot.stopExternalWarning"));
       refreshSessions();
@@ -122,7 +129,8 @@ export default function SessionsPage() {
     },
   });
   const deleteMutation = useMutation({
-    mutationFn: (input: { id: string; force?: boolean }) => deleteSession(input.id, { force: input.force }),
+    mutationFn: (input: { id: string; force?: boolean; acp?: boolean }) =>
+      input.acp ? deleteAcpSession(input.id) : deleteSession(input.id, { force: input.force }),
     onSuccess: () => {
       setForceDeleteId(null);
       refreshSessions();
@@ -152,7 +160,9 @@ export default function SessionsPage() {
       const results: PromiseSettledResult<unknown>[] = [];
       for (let offset = 0; offset < ids.length; offset += 5) {
         results.push(...await Promise.allSettled(
-          ids.slice(offset, offset + 5).map((id) => deleteSession(id, { onlyStopped: true, force: true }))
+          ids.slice(offset, offset + 5).map((id) =>
+            acpIds.has(id) ? deleteAcpSession(id) : deleteSession(id, { onlyStopped: true, force: true })
+          )
         ));
       }
       return results;
@@ -174,7 +184,19 @@ export default function SessionsPage() {
   });
 
   const board = data?.board;
-  const sessions = board?.sessions ?? [];
+  const acpSummaries = useMemo(() => acpList.data ?? [], [acpList.data]);
+  // Terminal sessions and ACP chats share one board: same columns, filters and
+  // status vocabulary; only the detail route and lifecycle calls differ.
+  const sessions = useMemo(
+    () => [...(board?.sessions ?? []), ...acpSummaries.map(acpSummaryToBoardSession)],
+    [board?.sessions, acpSummaries]
+  );
+  const acpIds = useMemo(() => new Set(acpSummaries.map((summary) => summary.id)), [acpSummaries]);
+  const workStates = useMemo(() => {
+    const merged = new Map(terminalWorkStates);
+    for (const summary of acpSummaries) merged.set(summary.id, acpBoardWorkState(summary));
+    return merged;
+  }, [terminalWorkStates, acpSummaries]);
   const stoppedSessions = sessions.filter((session) => ["idle", "stopped", "exited", "completed", "lost"].includes(session.status));
   const projects = board?.projects ?? [];
   const sessionTasks = board?.sessionTasks ?? {};
@@ -268,6 +290,10 @@ export default function SessionsPage() {
   };
 
   const openSession = (session: Session) => {
+    if (session.runtime === "acp") {
+      router.push(sessionHref(session));
+      return;
+    }
     upsertSessionTab(sessionToTab(session));
     notifySessionTabsChanged();
     router.push(`/sessions/${session.id}`);
@@ -284,9 +310,10 @@ export default function SessionsPage() {
   const sessionActions = {
     onNewSessionForProject: openLaunchForProject,
     onOpenSession: openSession,
-    onStartSession: (session: Session, options?: SessionStartOptions) => startMutation.mutate({ id: session.id, fresh: options?.fresh }),
-    onStopSession: (session: Session) => stopMutation.mutate(session.id),
-    onDeleteSession: (session: Session) => deleteMutation.mutate({ id: session.id }),
+    onStartSession: (session: Session, options?: SessionStartOptions) =>
+      startMutation.mutate({ id: session.id, fresh: options?.fresh, acp: session.runtime === "acp" }),
+    onStopSession: (session: Session) => stopMutation.mutate({ id: session.id, acp: session.runtime === "acp" }),
+    onDeleteSession: (session: Session) => deleteMutation.mutate({ id: session.id, acp: session.runtime === "acp" }),
   };
 
   const noMatchesCard = (

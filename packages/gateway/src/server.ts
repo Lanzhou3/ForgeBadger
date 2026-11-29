@@ -60,6 +60,8 @@ export interface ServerDeps {
   runtimeSettings?: RuntimeSettingsStore | undefined;
   /** Trust forwarding headers from a reverse proxy on this host (FORGEBADGER_TRUST_PROXY). */
   trustProxy?: boolean | undefined;
+  /** Optional injected ACP runtime manager (for tests). */
+  acpManager?: import("./services/acp/acp-manager.js").AcpRuntimeManager | undefined;
 }
 
 export interface GatewayApp {
@@ -299,6 +301,7 @@ export function createGatewayApp(options: GatewayAppOptions): GatewayApp {
         (error: unknown) => ({ ok: false as const, error })
       );
       await runShutdownStage(failures, () => typeof app.locals.stopDelivery === "function" ? app.locals.stopDelivery() : undefined);
+      await runShutdownStage(failures, () => typeof app.locals.stopAcp === "function" ? app.locals.stopAcp() : undefined);
       await runShutdownStage(failures, () => feishuChannelRuntime.stop());
       await runShutdownStage(failures, () => telegramChannelRuntime.stop());
       await runShutdownStage(failures, () => companionHostRuntime.stop());

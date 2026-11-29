@@ -55,6 +55,8 @@ import { createMcpStatusRoutes } from "./mcp-status.js";
 import { createMcpTokenRoutes } from "./mcp-tokens.js";
 import { createSystemRoutes } from "./system.js";
 import { createRuntimeSettingsRoutes } from "./runtime-settings.js";
+import { createAcpRoutes } from "./acp.js";
+import { AcpRuntimeManager } from "../services/acp/acp-manager.js";
 import { UserRepository } from "../db/repositories/user-repository.js";
 
 export function mountRoutes(app: Express, deps: ServerDeps): void {
@@ -160,6 +162,13 @@ export function mountRoutes(app: Express, deps: ServerDeps): void {
     appVersion: deps.appVersion
   }));
   app.use("/api/v1/system", createSystemRoutes());
+  const acpManager = deps.acpManager ?? new AcpRuntimeManager({
+    db: deps.db,
+    eventBus: deps.eventBus,
+    commandRunner: deps.adapterCommandRunner,
+  });
+  app.locals.stopAcp = () => acpManager.close();
+  app.use("/api/v1/acp", createAcpRoutes(acpManager));
   // Status probe is unconditional so the console can render the disabled state.
   app.use("/api/v1/mcp", createMcpStatusRoutes({ mcpEnabled: deps.mcpEnabled }));
   if (deps.mcpEnabled) {

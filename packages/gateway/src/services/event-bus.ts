@@ -142,7 +142,18 @@ export interface TerminalCommandProgressEvent {
   notificationCreatedAt?: Date | undefined;
 }
 
+/** An ACP conversation changed; clients fetch the delta since their revision. */
+export interface AcpSessionUpdatedEvent {
+  type: "acp_session_updated";
+  userId: string;
+  sessionId: string;
+  revision: number;
+  status: string;
+  pendingPermissionCount: number;
+}
+
 export type ForgeBadgerEvent =
+  | AcpSessionUpdatedEvent
   | SessionWorkStateChangedEvent
   | SessionStatusChangedEvent
   | SessionCreatedEvent
