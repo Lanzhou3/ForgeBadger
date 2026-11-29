@@ -274,6 +274,20 @@ function sessionBranch(value: string): string {
   return value;
 }
 
+/**
+ * `git add -A` minus managed paths. Pathspec excludes cannot be used here:
+ * when an excluded path sits inside an ignored directory (`.claude/` is in
+ * many .gitignore files), git still stages everything else but exits 1 with
+ * "paths are ignored", which failed every session merge and checkpoint. So
+ * stage everything, then reset the managed paths back to HEAD in the index.
+ */
+async function stageAllExcept(cwd: string, excludePaths: readonly string[], env?: NodeJS.ProcessEnv): Promise<void> {
+  await git(cwd, ["add", "-A", "--", "."], undefined, env);
+  if (excludePaths.length) {
+    await git(cwd, ["reset", "-q", "--", ...excludePaths.map((entry) => `:(literal)${entry}`)], undefined, env);
+  }
+}
+
 function excludePathspecs(paths: readonly string[]): string[] {
   return ["--", ".", ...paths.map((entry) => `:(exclude,literal)${entry}`)];
 }
@@ -344,7 +358,7 @@ export async function commitSessionWorktree(input: { path: string; branch: strin
 async function commitPendingEdits(path: string, branch: string, message: string, excludePaths: readonly string[]): Promise<string | undefined> {
   await repository(path);
   if (await currentBranch(path) !== branch) fail("Goal workspace branch changed");
-  await git(path, ["add", "-A", ...excludePathspecs(excludePaths)]);
+  await stageAllExcept(path, excludePaths);
   if (!(await git(path, ["diff", "--cached", "--name-only", "-z"])).length) return undefined;
   await git(path, [...GOAL_IDENTITY, "commit", "--no-verify", "--no-gpg-sign", "--quiet", "-m", message]);
   return head(path);
@@ -633,7 +647,7 @@ export async function goalTaskTreeIdentity(input: TaskTrees & { excludePaths: re
     const real = resolve(trees.taskPath, (await git(trees.taskPath, ["rev-parse", "--git-path", "index"])).trim());
     try { copyFileSync(real, index); } catch { /* no index yet: start empty */ }
     const env = { GIT_INDEX_FILE: index };
-    await git(trees.taskPath, ["add", "-A", ...excludePathspecs(input.excludePaths)], undefined, env);
+    await stageAllExcept(trees.taskPath, input.excludePaths, env);
     return commitArgument((await git(trees.taskPath, ["write-tree"], undefined, env)).trim());
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -772,7 +786,7 @@ export async function createGoalReviewCheckout(input: {
       const real = resolve(input.sourcePath, (await git(input.sourcePath, ["rev-parse", "--git-path", "index"])).trim());
       try { copyFileSync(real, index); } catch { /* no index yet: start empty */ }
       const env = { GIT_INDEX_FILE: index };
-      await git(input.sourcePath, ["add", "-A", ...excludePathspecs(input.excludePaths)], undefined, env);
+      await stageAllExcept(input.sourcePath, input.excludePaths, env);
       tree = commitArgument((await git(input.sourcePath, ["write-tree"], undefined, env)).trim());
       commit = commitArgument((await git(input.sourcePath, [...GOAL_IDENTITY, "commit-tree", tree, "-p", parent, "-m", "goal: review snapshot"])).trim());
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -924,7 +938,7 @@ async function createCheckpointLocked(input: {
     const index = join(dir, "index");
     const env = { GIT_INDEX_FILE: index };
     await git(input.path, ["read-tree", parent], undefined, env);
-    await git(input.path, ["add", "-A", ...excludePathspecs(input.excludePaths)], undefined, env);
+    await stageAllExcept(input.path, input.excludePaths, env);
     tree = commitArgument((await git(input.path, ["write-tree"], undefined, env)).trim());
   } finally {
     rmSync(dir, { recursive: true, force: true });

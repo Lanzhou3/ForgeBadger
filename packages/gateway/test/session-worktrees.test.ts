@@ -272,6 +272,33 @@ describe("session worktree isolation lifecycle (P0-1)", () => {
     assert.ok(branches.includes(`forgebadger/session-${session.id}`));
   });
 
+  it("merges pending edits when a managed hook file sits in an ignored directory", async () => {
+    // Regression: `git add -A -- . :(exclude).claude/settings.local.json` exits 1
+    // ("paths are ignored") when .claude/ is gitignored, which failed every merge.
+    const { id: projectId, root } = await createGitProject(false);
+    fs.writeFileSync(path.join(root, ".gitignore"), ".claude\n");
+    await git(root, "add", ".gitignore");
+    await git(root, "-c", "user.email=test@forgebadger.local", "-c", "user.name=Test", "commit", "-m", "ignore .claude");
+
+    const createRes = await requestJson("POST", "/api/v1/sessions", {
+      projectId,
+      aiTool: "terminal",
+      shell: "sh",
+      workspaceMode: "worktree",
+    });
+    assert.equal(createRes.status, 201, JSON.stringify(createRes.body));
+    const session = createRes.body.data.session;
+    fs.mkdirSync(path.join(session.workingDir, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(session.workingDir, ".claude/settings.local.json"), "{}\n");
+    fs.writeFileSync(path.join(session.workingDir, "app.ts"), "export const version = 3;\n");
+
+    const mergeRes = await requestJson("POST", `/api/v1/sessions/${session.id}/worktree/merge`, {});
+    assert.equal(mergeRes.status, 200, JSON.stringify(mergeRes.body));
+    assert.equal(mergeRes.body.data.merge.committedPending, true);
+    assert.equal(fs.readFileSync(path.join(root, "app.ts"), "utf8"), "export const version = 3;\n");
+    assert.equal(await git(root, "ls-files", ".claude"), "");
+  });
+
   it("refuses worktree launch for non-git projects without creating a broken session row", async () => {
     const nonGitRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-swt-nongit-")));
     cleanupDirs.push(nonGitRoot);
