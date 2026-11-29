@@ -2,11 +2,11 @@ import type { Database } from '../../db/types.js';
 import { GOAL_GRANT_TOOLS, parseGoalGrants } from '../agent/goal-grants.js';
 import { reviewSummaryForModel } from '../agent/goal-review.js';
 import { taskWorktreeExists } from '../agent/goal-task-workspace.js';
-import { copilotTeamRoster, rosterForModel } from '../agent/team-roster.js';
+import { copilotTeamRoster, enabledWriterMembers, rosterForModel } from '../agent/team-roster.js';
 import { scopeKind } from '../agent/work-store.js';
 import { openFleetApprovals } from './fleet-approvals.js';
 import { FleetNotes } from './fleet-notes.js';
-import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseFileScope, type FleetTaskRow } from './fleet-store.js';
+import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseAcceptance, parseFileScope, type FleetTaskRow } from './fleet-store.js';
 import { FleetTimers } from './fleet-timers.js';
 
 /**
@@ -22,6 +22,7 @@ const INSTRUCTIONS_MAX_CHARS = 8000;
 const TASK_DESCRIPTION_MAX_CHARS = 300;
 const TASK_MAX_ENTRIES = 40;
 const HOLD_MAX_CHARS = 500;
+const ACCEPTANCE_MAX_CHARS = 200;
 const DETAILS_MAX_CHARS = 400;
 const NOTE_SUMMARY_CHARS = 160;
 const JOURNAL_ENTRIES = 5;
@@ -29,8 +30,8 @@ const JOURNAL_NOTE_CHARS = 400;
 const TIMER_NOTE_CHARS = 200;
 
 const FLOW_RULES = 'You are the fleet lead (flagship) of a standing team for this project. Each run is woken by events (listed in the user message). '
-  + 'Flow: 1) handle this batch of events; 2) dispatch every task that can start now (goal_dispatch_task with a writer memberId; parallel: true for independent tasks with a verifyCommand, whose fileScope must not overlap any running or unintegrated task — fileScope leases remain held until the parallel task is integrated or cancelled, and integration refuses out-of-scope edits); '
-  + '3) end this run right away - do not wait for or poll members: when a member finishes, a new event wakes you in a new run. '
+  + 'Flow: 1) handle this batch of events; 2) give every open task without acceptance criteria 1-10 checkable ones (goal_add_tasks acceptance, or goal_update_task acceptance) - dispatch and delegation refuse a task without them, and the member gets them in a brief the platform builds from the task, so your instructions only add approach and context; 3) dispatch every task that can start now (goal_dispatch_task with a writer memberId; parallel: true for independent tasks with a verifyCommand, whose fileScope must not overlap any running or unintegrated task — fileScope leases remain held until the parallel task is integrated or cancelled, and integration refuses out-of-scope edits); '
+  + '4) end this run right away - do not wait for or poll members: when a member finishes, a new event wakes you in a new run. '
   + 'Need to look again later? Set a follow-up with fleet_set_timer instead of waiting. '
   + 'The verify command is the only pass signal. Parallel tasks follow the goal flow: dispatch -> goal_run_checks with taskId -> optionally goal_review_task -> goal_integrate_task (task with its own worktree) -> goal_update_task passes. '
   + 'After integrating parallel tasks, run a combined check on the fleet branch (goal_run_checks without taskId) before relying on the combined result. '
@@ -104,6 +105,8 @@ export function fleetContextMessage(db: Database, userId: string, fleetId: strin
       ...shown.map(task => {
         const review = reviewSummaryForModel(db, fleetId, task.id);
         const fileScope = parseFileScope(task.file_scope_json);
+        const acceptance = parseAcceptance(task.acceptance_json);
+        const open = task.status !== 'passes' && task.status !== 'cancelled';
         const note = taskNotes.get(task.id);
         return {
           id: task.id, seq: task.seq, description: clip(task.description, TASK_DESCRIPTION_MAX_CHARS), status: task.status,
@@ -115,6 +118,7 @@ export function fleetContextMessage(db: Database, userId: string, fleetId: strin
           ...(review ? { review: { ...review, untrusted: true } } : {}),
           ...(task.hold_question ? { hold: { question: clip(task.hold_question, HOLD_MAX_CHARS), askedAt: iso(task.hold_asked_at) } } : {}),
           ...(fileScope.length ? { fileScope } : {}),
+          ...(open ? { acceptance: acceptance.length ? acceptance.map(entry => clip(entry, ACCEPTANCE_MAX_CHARS)) : 'missing: set it before dispatch' } : {}),
           ...(note ? { note: clip(note, NOTE_SUMMARY_CHARS) } : {})
         };
       }),
@@ -127,6 +131,9 @@ export function fleetContextMessage(db: Database, userId: string, fleetId: strin
     // Member notes as an index; task notes are inline above.
     notes: notes.filter(note => note.scope !== 'task').map(note => ({ scope: note.scope, ...(note.refId ? { refId: note.refId } : {}), preview: note.preview })),
     team: rosterForModel(), maxParallelWriters: copilotTeamRoster().maxParallelWriters,
+    ...(enabledWriterMembers().length === 0 ? {
+      teamSetupRequired: 'No enabled writer team member: goal_dispatch_task is refused until the owner adds one (Fleet page, or Copilot settings → Team members). Do not try to dispatch; plan and refine tasks (acceptance criteria, verifyCommand, fileScope), say in your reply that the team needs a writer, then end the run.'
+    } : {}),
     timers: new FleetTimers(db, userId).listPending(fleetId).map(timer => ({
       id: timer.id, dueAt: iso(timer.due_at), note: clip(timer.note, TIMER_NOTE_CHARS), ...(timer.task_id ? { taskId: timer.task_id } : {})
     })),

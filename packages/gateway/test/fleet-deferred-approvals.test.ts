@@ -110,7 +110,7 @@ function fixture() {
     await orchestrator.executeRun(user.id, runId);
     return runId;
   };
-  const task = (description = "Feature") => store.addTask(fleet.id, { description, createdBy: "owner" });
+  const task = (description = "Feature") => store.addTask(fleet.id, { description, acceptance: ["It works"], createdBy: "owner" });
   const dispatch = (taskId: string, instructions = "go") => ({ tool: "goal_dispatch_task", args: { taskId, memberId: "claude-a", instructions } });
   const actions = () => db.prepare("SELECT * FROM copilot_pending_actions WHERE user_id=? ORDER BY created_at, rowid").all(user.id) as Array<{ id: string; status: string; run_id: string; step_id: string; input_json: string; decided_at: number | null }>;
   const results = (runId: string) => log.listMessages(fleet.conversation_id).filter(message => message.runId === runId && message.kind === "tool_result").map(message => message.content);

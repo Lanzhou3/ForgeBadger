@@ -1656,6 +1656,8 @@ export const fleetTasks = sqliteTable("fleet_tasks", {
   dispatchUpdatedAt: integer("dispatch_updated_at"),
   memberId: text("member_id"),
   fileScopeJson: text("file_scope_json"),
+  // Acceptance criteria (migration 0165): JSON array of 1-10 strings; dispatch refuses a task without them.
+  acceptanceJson: text("acceptance_json"),
   holdQuestion: text("hold_question"),
   holdAskedAt: integer("hold_asked_at"),
   workItemId: text("work_item_id"),

@@ -69,8 +69,8 @@ function dispatchFixture(): DispatchFixture {
   const { projectId, projectDir } = addGitProject(db, user.id, { "README.md": "# Dispatch\n" }, "dispatch-project");
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   const goalId = fleet.id;
-  const [task] = store.addTasks(goalId, ["Dispatch task"]);
-  const [verifyTask] = store.addTasks(goalId, [{ description: "Verified dispatch task", verifyCommand: "make check" }]);
+  const [task] = store.addTasks(goalId, [{ description: "Dispatch task", acceptance: ["The CLI did the work"] }]);
+  const [verifyTask] = store.addTasks(goalId, [{ description: "Verified dispatch task", verifyCommand: "make check", acceptance: ["make check passes"] }]);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
   const tool = createGoalDelegateTools().find(entry => entry.name === "goal_dispatch_task")!;
   const sessionManager = claudeSessionManager();

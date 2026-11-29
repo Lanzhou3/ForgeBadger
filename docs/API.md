@@ -2948,9 +2948,12 @@ that taskId whose command is exactly the declared verify command
 (whitespace-trimmed; `COPILOT_GOAL_VERIFY_MISMATCH` otherwise,
 `COPILOT_GOAL_INPUT_INVALID` for a taskId on a task without one).
 `goal_add_tasks` accepts description strings or objects
-(`{description, verifyCommand?, details?, fileScope?}` or
-`{workItemId, description?, ...}`); `goal_update_task` and
-`goal_write_journal` update task status and the fleet journal. The Copilot
+(`{description, verifyCommand?, details?, fileScope?, acceptance?}` or
+`{workItemId, description?, ...}`); `goal_update_task {taskId, status?,
+evidence?, acceptance?}` (status or acceptance required; a delegated sub-run
+cannot change acceptance, `COPILOT_GOAL_TASK_SCOPE`) and `goal_write_journal`
+update the task and the fleet journal (see "Fleet task acceptance criteria and
+dispatch briefs"). The Copilot
 holds a task for an owner answer with `fleet_hold_task`; there is no
 `goal_ask_user`.
 
@@ -3170,7 +3173,8 @@ Times are epoch ms.
 | `GET /fleets/:id/team` | - | owner's read of team work: `{members: [{id, name, title, adapter, roles}], maxParallelWriters, tasks: [{taskId, worker: {adapter, memberId, memberName, sessionId} \| null, workspace: "own"\|"shared", integrated: boolean \| null, review: {rounds, roundsLeft, attempts: [{attempt, status, reviewer, sessionId, startedAt, settledAt, verdict, summary, findings, droppedFindings}]} \| null}]}`. `members` are the enabled roster entries; `worker.memberId` prefers the stored `member_id`, else is matched from the session name and CLI (`null` when none matches). `integrated` is `null` for the shared fleet tree or when the worktree could not be inspected. It runs git per task worktree, so it is separate from `GET /fleets/:id` |
 | `PATCH /fleets/:id` | `{title?, instructions?, grants?}` | `{fleet}` |
 | `POST /fleets/:id/pause` / `resume` | - | `{fleet}`; resume enqueues `fleet_resumed` |
-| `POST /fleets/:id/tasks` | `{description, details?, verifyCommand?, fileScope?, workItemId?}` | 201 `{task}`; enqueues `task_added` |
+| `POST /fleets/:id/tasks` | `{description, details?, verifyCommand?, fileScope?, acceptance?, workItemId?}` | 201 `{task}`; enqueues `task_added` |
+| `PATCH /fleets/:id/tasks/:taskId` | `{acceptance: string[]}` (≤10, each ≤300 chars; `[]` clears) | `{task}`; a change is journaled and enqueues one `owner_message` (wakes the flagship); unchanged criteria write nothing; refused for passed or cancelled tasks |
 | `POST /fleets/:id/tasks/:taskId/answer` | `{answer}` | `{task}`; clears the hold, appends Q/A to the task note and journal, enqueues `hold_answered`; 409 `FLEET_TASK_NOT_HELD` without an open hold |
 | `POST /fleets/:id/tasks/:taskId/cancel` | - | `{task}`; final, enqueues `task_cancelled`; a running member session is not stopped |
 | `POST /fleets/:id/messages` | `{text}` | `{accepted: true}`; enqueues `owner_message`. A copy of a message that is still pending is not queued again: `{accepted: true, duplicate: true}` |
@@ -3184,7 +3188,7 @@ Times are epoch ms.
 workspace: {kind, branch, baseCommit, targetBranch} | null, createdAt,
 updatedAt}`. A task is the stored task row DTO (`goalId` = fleet id; `boardStatus`
 is the linked work item's status, else null) plus `details, memberId,
-fileScope: string[], hold: {question, askedAt} | null, note` (task note
+fileScope: string[], acceptance: string[], hold: {question, askedAt} | null, note` (task note
 clipped to 600 chars, or null) and `createdBy` ("owner"|"lead"). Invalid input
 is 400 (`COPILOT_INVALID_INPUT`, or `FLEET_INPUT_INVALID` for a bad file
 scope). The merge holds a per-fleet merge lock from gate to cleanup (no
@@ -3267,8 +3271,10 @@ and cancelled tasks; a work item is linked to at most one unresolved fleet
 task; `goal_dispatch_task` records the member, refuses a `parallel: true`
 dispatch whose `fileScope` overlaps a running dispatch
 (`COPILOT_GOAL_SCOPE_OVERLAP`, path-segment prefix; tasks without a scope are
-not checked), and appends the member note (first 1500 chars) and the file
-scope to the member's instructions. Notifications are type
+not checked), refuses a task without acceptance criteria
+(`FLEET_TASK_ACCEPTANCE_REQUIRED`), and sends the member the platform task
+brief, the member note (first 1500 chars) and the report format around the
+lead's instructions. Notifications are type
 `copilot_fleet`: task held (once per hold cycle), events given up, run-rate or
 no-progress pause, and one digest
 when every non-cancelled task passes.
@@ -4023,6 +4029,34 @@ Model HTTP failures preserve safe `httpStatus`, `category` and optional numeric
 `retryAfterSeconds` on the model step, plus a visible diagnostic message. Provider
 response bodies and credentials are excluded. Model configuration and active
 credentials are resolved for each call; `authType: "none"` needs no credential.
+
+### Fleet task acceptance criteria and dispatch briefs (2026-11-29)
+
+Migration 0165 adds `fleet_tasks.acceptance_json`: 1-10 checkable criteria
+(each 1-300 characters, trimmed, duplicates collapse), the contract a task is
+dispatched and reviewed against. The lead sets them with `goal_add_tasks`
+(`acceptance`) or `goal_update_task {taskId, acceptance}` (journaled when they
+change); the owner sets them on `POST /fleets/:id/tasks` and edits them with
+`PATCH /fleets/:id/tasks/:taskId`. Passed and cancelled tasks are final.
+
+`goal_dispatch_task` and `goal_delegate` refuse a task without criteria
+(`FLEET_TASK_ACCEPTANCE_REQUIRED`, checked after the hold, scope and board
+dependency gates). The member then receives a brief the platform builds from
+the task record — `[ForgeBadger task brief] Task #n: description`, details
+(4000 chars), the numbered criteria, the verify command and the file scope —
+followed by the lead's instructions, the role preamble, member note,
+concurrent-integration notice and workspace note, and finally a fixed report
+format (`Acceptance: 1 ✓|✗, …` / `Checks:` / `Open:`) kept under 500
+characters so it fits the CLI final-message excerpt. Bracketed `[ForgeBadger…]`
+markers inside task text are neutralized. The reviewer instructions of
+`goal_review_task` list the criteria; an unmet one is a high-severity finding.
+
+The lead context shows the criteria of every open task (each clipped to 200
+characters, or `"missing: set it before dispatch"`) and, while the team roster
+has no enabled writer, `teamSetupRequired`. The Web fleet page shows a banner
+in that state; admins get a one-click setup that adds an enabled writer and
+reviewer member for every installed CLI with programmatic dispatch support
+(`PUT /runtime-settings` `copilot_team`), others are told to ask an admin.
 
 ### Copilot project memory and handoffs (2026-11-28)
 

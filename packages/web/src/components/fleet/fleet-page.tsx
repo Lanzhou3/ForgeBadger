@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { DiffReviewCard } from "./diff-review-card";
 import { GoalTaskFlow } from "../copilot/goal-task-flow";
 import { GoalTeamStrip } from "../copilot/goal-team-strip";
+import { FleetTeamSetup } from "./fleet-team-setup";
 import { useGoalsCopy } from "../copilot/goals-copy";
 import { FleetActivity } from "./fleet-activity";
 import { FleetApprovals } from "./fleet-approvals";
@@ -203,6 +204,7 @@ function FleetBody({ fleetId, data, team, teamFailed }: {
       {teamFailed ? <p role="status" className="text-xs text-muted-foreground">{copy.teamLoadFailed}</p> : null}
 
       {team ? <GoalTeamStrip team={team} tasks={sortedTasks} title={copy.rosterTitle} /> : null}
+      {team ? <FleetTeamSetup fleetId={fleet.id} team={team} /> : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label={copy.viewSwitch} className="inline-flex rounded-md border border-border bg-muted/30 p-0.5">

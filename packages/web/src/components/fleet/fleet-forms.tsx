@@ -19,6 +19,18 @@ export function parseFileScope(raw: string): string[] {
   return [...new Set(raw.split(/[\n,]/u).map((entry) => entry.trim()).filter(Boolean))];
 }
 
+export const MAX_ACCEPTANCE = 10;
+export const MAX_ACCEPTANCE_CHARS = 300;
+
+/** One criterion per line; leading list markers ("1.", "-") are dropped, blank lines and duplicates collapse. */
+export function parseAcceptance(raw: string): string[] {
+  return [...new Set(raw.split("\n").map((line) => line.trim().replace(/^(?:\d+[.)、]|[-*•])\s*/u, "").trim()).filter(Boolean))];
+}
+
+export function acceptanceValid(criteria: string[]): boolean {
+  return criteria.length <= MAX_ACCEPTANCE && criteria.every((entry) => Array.from(entry).length <= MAX_ACCEPTANCE_CHARS);
+}
+
 /** One line to the flagship; it is queued as an owner message and read on the flagship's next run. */
 export function MessageFlagshipBox({ fleetId, disabled }: { fleetId: string; disabled?: boolean }) {
   const copy = useFleetCopy();
@@ -70,11 +82,15 @@ export function AddTaskDialog({ fleetId }: { fleetId: string }) {
   const [verifyCommand, setVerifyCommand] = useState("");
   const [fileScope, setFileScope] = useState("");
   const [details, setDetails] = useState("");
+  const [acceptance, setAcceptance] = useState("");
+  const criteria = parseAcceptance(acceptance);
+  const criteriaValid = acceptanceValid(criteria);
   const mutation = useMutation({
     mutationFn: () => {
       const scope = parseFileScope(fileScope);
       return addFleetTask(fleetId, {
         description: description.trim(),
+        ...(criteria.length > 0 ? { acceptance: criteria } : {}),
         ...(verifyCommand.trim() ? { verifyCommand: verifyCommand.trim() } : {}),
         ...(scope.length > 0 ? { fileScope: scope } : {}),
         ...(details.trim() ? { details: details.trim() } : {}),
@@ -86,6 +102,7 @@ export function AddTaskDialog({ fleetId }: { fleetId: string }) {
       setVerifyCommand("");
       setFileScope("");
       setDetails("");
+      setAcceptance("");
       void queryClient.invalidateQueries({ queryKey: fleetKeys.all });
     },
   });
@@ -107,6 +124,16 @@ export function AddTaskDialog({ fleetId }: { fleetId: string }) {
               <p className="text-xs text-muted-foreground">{copy.taskDescriptionHint}</p>
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="fleet-task-acceptance">{copy.taskAcceptance}</Label>
+              <Textarea
+                id="fleet-task-acceptance" rows={3} value={acceptance} aria-invalid={!criteriaValid || undefined}
+                onChange={(event) => setAcceptance(event.target.value)}
+              />
+              <p className={criteriaValid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
+                {criteriaValid ? copy.taskAcceptanceHint : copy.acceptanceInvalid}
+              </p>
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="fleet-task-verify">{copy.taskVerify}</Label>
               <Input id="fleet-task-verify" className="font-mono text-xs" value={verifyCommand} onChange={(event) => setVerifyCommand(event.target.value)} />
               <p className="text-xs text-muted-foreground">{copy.taskVerifyHint}</p>
@@ -125,7 +152,7 @@ export function AddTaskDialog({ fleetId }: { fleetId: string }) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)} disabled={mutation.isPending}>{copy.cancel}</Button>
-            <Button disabled={mutation.isPending || !description.trim()} onClick={() => mutation.mutate()}>
+            <Button disabled={mutation.isPending || !description.trim() || !criteriaValid} onClick={() => mutation.mutate()}>
               {mutation.isPending ? copy.loading : copy.addTaskSubmit}
             </Button>
           </DialogFooter>

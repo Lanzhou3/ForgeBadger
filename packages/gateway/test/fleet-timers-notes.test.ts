@@ -163,7 +163,7 @@ describe("fleet notes", () => {
       adapterCommandRunner: async (command: string) => ({ exitCode: 0, stdout: `${command} 1.0.0`, stderr: "" }) } as AgentToolContext;
     const memo = `Use pnpm, never npm. ${"m".repeat(MEMBER_MEMO_CHARS)}TAIL-NOT-SENT`;
     f.notes.write(f.fleetId, "member", "claude-a", memo);
-    const task = f.store.addTask(f.fleetId, { description: "Build", fileScope: ["src"], createdBy: "owner" });
+    const task = f.store.addTask(f.fleetId, { description: "Build", fileScope: ["src"], acceptance: ["It builds"], createdBy: "owner" });
     const dispatch = createGoalDelegateTools().find(tool => tool.name === "goal_dispatch_task")!;
     await dispatch.execute({ taskId: task.id, memberId: "claude-a", instructions: "Do the thing" }, context);
     const sent = staged.at(-1)!;
@@ -171,6 +171,6 @@ describe("fleet notes", () => {
     const memoAt = sent.indexOf("Notes from the lead for you about this project:\nUse pnpm, never npm.");
     assert.ok(role > 0 && memoAt > role, "memo follows the role preamble");
     assert.equal(sent.includes("TAIL-NOT-SENT"), false);
-    assert.match(sent, /File scope of this task: change only files under src\./);
+    assert.match(sent, /File scope: change only files under src\./);
   });
 });

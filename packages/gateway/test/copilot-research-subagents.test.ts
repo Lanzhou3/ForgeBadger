@@ -260,7 +260,7 @@ for (const role of ['active', 'unset', 'inactive'] as const) {
     if (role === 'inactive') f.db.prepare("UPDATE model_profiles SET status='inactive' WHERE id=?").run(profile.id);
     const fleets = new FleetStore(f.db, f.userId);
     const fleet = fleets.createFleet({ projectId: f.projectId, title: 'Verify models' });
-    const [task, other] = fleets.addTasks(fleet.id, ['Delegate task', 'Follow-up']);
+    const [task, other] = fleets.addTasks(fleet.id, [{ description: 'Delegate task', acceptance: ['Reviewed'] }, { description: 'Follow-up', acceptance: ['Done'] }]);
     const observed: Array<[string, string | undefined]> = [];
     let parentCalls = 0;
     let codingCalls = 0;

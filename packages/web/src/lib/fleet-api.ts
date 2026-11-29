@@ -20,6 +20,8 @@ export interface FleetTask extends CopilotGoalTask {
   details: string | null;
   memberId: string | null;
   fileScope: string[];
+  /** The contract the task is dispatched and reviewed against (dispatch refuses a task without it). */
+  acceptance: string[];
   hold: FleetTaskHold | null;
   note: string | null;
   createdBy: string;
@@ -134,6 +136,7 @@ export interface AddFleetTaskInput {
   details?: string;
   verifyCommand?: string;
   fileScope?: string[];
+  acceptance?: string[];
   workItemId?: string;
 }
 
@@ -184,6 +187,11 @@ export function addFleetTask(id: string, input: AddFleetTaskInput) {
 
 export function answerFleetTask(id: string, taskId: string, answer: string) {
   return fetchJson<{ task: FleetTask }>(fleetPath(id, `/tasks/${encodeURIComponent(taskId)}/answer`), post({ answer }));
+}
+
+/** Owner edit of a task's acceptance criteria (an empty list clears them); wakes the flagship. */
+export function setFleetTaskAcceptance(id: string, taskId: string, acceptance: string[]) {
+  return fetchJson<{ task: FleetTask }>(fleetPath(id, `/tasks/${encodeURIComponent(taskId)}`), { method: "PATCH", body: JSON.stringify({ acceptance }) });
 }
 
 export function cancelFleetTask(id: string, taskId: string) {

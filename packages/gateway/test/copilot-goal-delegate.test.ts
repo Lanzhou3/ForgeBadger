@@ -92,8 +92,8 @@ function delegateFixture(steps: ScriptStep[] | ((ids: DelegateIds) => ScriptStep
   const log = new CopilotConversationLog(db, user.id);
   const { store, fleetId: goalId, conversationId, projectDir } = newFleet(db, user.id, "delegate-project");
   if (grants) store.updateFleet(goalId, { grants });
-  const [task] = store.addTasks(goalId, [{ description: "Delegated task", verifyCommand: "true" }]);
-  const [other] = store.addTasks(goalId, ["Other task"]);
+  const [task] = store.addTasks(goalId, [{ description: "Delegated task", verifyCommand: "true", acceptance: ["delegated.txt exists"] }]);
+  const [other] = store.addTasks(goalId, [{ description: "Other task", acceptance: ["It is done"] }]);
   const script = typeof steps === "function" ? steps({ taskId: task.id, otherTaskId: other.id }) : steps;
   const orchestrator = createCopilotOrchestrator({
     db, masterKey,
@@ -258,7 +258,7 @@ describe("goal_delegate coding sub-run on a fleet", () => {
     const user = new UserRepository(db).create("goal-delegate-orphan@example.com", "hash");
     const log = new CopilotConversationLog(db, user.id);
     const { store, fleetId: goalId, conversationId } = newFleet(db, user.id, "orphan-project");
-    const [task] = store.addTasks(goalId, ["Orphan task"]);
+    const [task] = store.addTasks(goalId, [{ description: "Orphan task", acceptance: ["It is done"] }]);
     let releaseChild!: () => void;
     const childBlocked = new Promise<void>(resolve => { releaseChild = resolve; });
     let calls = 0;

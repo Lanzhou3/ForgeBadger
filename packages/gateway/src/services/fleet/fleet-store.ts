@@ -48,13 +48,14 @@ export interface FleetListRow extends FleetRow {
 }
 /** A fleet board task; `goal_id` repeats `fleet_id` so goal execution code can read it. */
 export interface FleetTaskRow extends GoalTaskRow {
-  fleet_id: string; details: string | null; member_id: string | null; file_scope_json: string | null;
+  fleet_id: string; details: string | null; member_id: string | null; file_scope_json: string | null; acceptance_json: string | null;
   hold_question: string | null; hold_asked_at: number | null; created_by: FleetTaskCreator;
 }
 export interface FleetJournalRow extends GoalJournalRow { fleet_id: string; task_id: string | null }
 export interface FleetTaskDraft {
   description: string; details?: string | undefined; verifyCommand?: string | undefined;
-  fileScope?: readonly string[] | undefined; workItemId?: string | undefined; createdBy: FleetTaskCreator;
+  fileScope?: readonly string[] | undefined; acceptance?: readonly string[] | undefined;
+  workItemId?: string | undefined; createdBy: FleetTaskCreator;
 }
 
 const MAX_TITLE = 200;
@@ -66,6 +67,8 @@ const MAX_WORK_ITEM_ID = 128;
 const MAX_HOLD_QUESTION = 4000;
 const MAX_FILE_SCOPE_ENTRIES = 20;
 const MAX_FILE_SCOPE_CHARS = 200;
+export const MAX_ACCEPTANCE_CRITERIA = 10;
+export const MAX_ACCEPTANCE_CHARS = 300;
 const MAX_PAUSED_REASON = 200;
 const FINAL_BOARD_STATUSES = ['done', 'cancelled'];
 
@@ -104,6 +107,27 @@ export function normalizeFileScope(entries: readonly string[] | undefined): stri
     if (!result.includes(normalized)) result.push(normalized);
   }
   return result.length ? result : undefined;
+}
+
+/**
+ * Acceptance criteria of a task: 1-10 checkable statements of 1-300
+ * characters each (trimmed, blank entries refused, duplicates collapse).
+ * An empty list clears them (returns undefined).
+ */
+export function normalizeAcceptance(entries: readonly string[] | undefined): string[] | undefined {
+  if (entries === undefined) return undefined;
+  if (!Array.isArray(entries) || entries.length > MAX_ACCEPTANCE_CRITERIA)
+    throw invalid(`acceptance takes at most ${MAX_ACCEPTANCE_CRITERIA} criteria`);
+  const result: string[] = [];
+  for (const raw of entries) {
+    const criterion = boundedText(typeof raw === 'string' ? raw : '', MAX_ACCEPTANCE_CHARS, 'Each acceptance criterion');
+    if (!result.includes(criterion)) result.push(criterion);
+  }
+  return result.length ? result : undefined;
+}
+
+export function parseAcceptance(value: string | null): string[] {
+  return parseFileScope(value);
 }
 
 export function parseFileScope(value: string | null): string[] {
@@ -237,6 +261,17 @@ export class FleetStore implements WorkStore {
     return this.getTask(fleetId, taskId)!;
   }
 
+  /** Replace a task's acceptance criteria (lead or owner); an empty list clears them. Cancelled and passed tasks are final. */
+  setAcceptance(fleetId: string, taskId: string, criteria: readonly string[]): FleetTaskRow {
+    const task = this.requireTask(fleetId, taskId);
+    if (task.status === 'cancelled') throw this.cancelledError(task);
+    if (task.status === 'passes') throw invalid(`Task #${task.seq} already passed; its acceptance criteria are final`);
+    const acceptance = normalizeAcceptance(criteria);
+    this.db.prepare('UPDATE fleet_tasks SET acceptance_json=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
+      .run(acceptance ? JSON.stringify(acceptance) : null, Date.now(), this.userId, fleetId, taskId);
+    return this.getTask(fleetId, taskId)!;
+  }
+
   /** Owner cancellation: final, idempotent, clears an open hold. A running CLI session is not stopped here. */
   cancelTask(fleetId: string, taskId: string): FleetTaskRow {
     const task = this.requireTask(fleetId, taskId);
@@ -264,7 +299,7 @@ export class FleetStore implements WorkStore {
     const inputs = normalizeTaskInputs(tasks);
     return this.db.transaction(() => inputs.map(task => this.insertTask(fleetId, {
       description: task.description, verifyCommand: task.verifyCommand, workItemId: task.workItemId,
-      details: task.details, fileScope: task.fileScope, createdBy: 'lead'
+      details: task.details, fileScope: task.fileScope, acceptance: task.acceptance, createdBy: 'lead'
     }))).immediate();
   }
 
@@ -424,14 +459,16 @@ export class FleetStore implements WorkStore {
     const details = draft.details === undefined ? null : boundedText(draft.details, MAX_TASK_DETAILS, 'details', true) || null;
     const verifyCommand = draft.verifyCommand === undefined ? null : boundedText(draft.verifyCommand, MAX_VERIFY_COMMAND, 'verifyCommand');
     const fileScope = normalizeFileScope(draft.fileScope);
+    const acceptance = normalizeAcceptance(draft.acceptance);
     const workItemId = draft.workItemId === undefined ? null : this.adoptableWorkItem(fleet, draft.workItemId);
     const seq = (this.db.prepare('SELECT COALESCE(MAX(seq),0) AS max_seq FROM fleet_tasks WHERE user_id=? AND fleet_id=?')
       .get(this.userId, fleetId) as { max_seq: number }).max_seq + 1;
     const id = randomUUID();
     const now = Date.now();
-    this.db.prepare(`INSERT INTO fleet_tasks(id,user_id,fleet_id,seq,description,details,status,verify_command,file_scope_json,work_item_id,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?)`)
-      .run(id, this.userId, fleetId, seq, description, details, verifyCommand, fileScope ? JSON.stringify(fileScope) : null, workItemId, draft.createdBy, now, now);
+    this.db.prepare(`INSERT INTO fleet_tasks(id,user_id,fleet_id,seq,description,details,status,verify_command,file_scope_json,acceptance_json,work_item_id,created_by,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)`)
+      .run(id, this.userId, fleetId, seq, description, details, verifyCommand, fileScope ? JSON.stringify(fileScope) : null,
+        acceptance ? JSON.stringify(acceptance) : null, workItemId, draft.createdBy, now, now);
     this.db.prepare('UPDATE fleets SET updated_at=? WHERE user_id=? AND id=?').run(now, this.userId, fleetId);
     return this.getTask(fleetId, id)!;
   }

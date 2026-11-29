@@ -16,8 +16,10 @@ import { assertAdapterAutonomy } from '../goal-grants.js';
 import { copilotTeamRoster, writerMemberById, writerMemberFor, type TeamMember } from '../team-roster.js';
 import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from '../goal-task-workspace.js';
 import type { GoalRow, GoalTaskRow } from '../goal-store.js';
+import type { FleetTaskRow } from '../../fleet/fleet-store.js';
 import { isFleetStore, workStore, type WorkStore } from '../work-store.js';
 import { assertFleetTaskDispatchable, assertNoFileScopeOverlap, assertScopeTaskOpen, fleetDispatchNotes } from '../../fleet/fleet-dispatch.js';
+import { assertTaskAcceptance, reportFormat, taskBrief } from '../../fleet/fleet-brief.js';
 import { runningReviews } from '../goal-review.js';
 import { AgentError } from '../types.js';
 import { goalIdForRun } from './goals.js';
@@ -146,11 +148,21 @@ function reusableSession(repository: SessionRepository, sessionManager: InMemory
   return sessionManager.getSession(session.id)?.status === 'running' ? session : undefined;
 }
 
+/** The platform-built brief around the lead's instructions; refuses a task without acceptance criteria. */
+function briefFor(task: FleetTaskRow): { wrap: (instructions: string, extras?: string) => string } {
+  const acceptance = assertTaskAcceptance(task);
+  const head = taskBrief(task, acceptance);
+  return {
+    wrap: (instructions, extras = '') =>
+      `${head}\n\n[ForgeBadger] Instructions from the lead:\n${instructions}${extras}\n\n${reportFormat(acceptance.length)}`
+  };
+}
+
 export function createGoalDelegateTools(): AgentTool[] {
   return [
     {
       name: 'goal_delegate',
-      description: 'Delegate one goal task to a write-capable coding sub-run that works inside the goal sandbox (goal_file_*/goal_run_checks, read-only platform reads; 24 steps). The sub-run report returns as the tool result; a failed delegate does not block the goal. 把单个任务委派给沙箱内的 coding 子 run。',
+      description: 'Delegate one task (it needs acceptance criteria) to a coding sub-run that edits the fleet workspace with goal_file_*/goal_run_checks and read-only platform reads (24 steps), using the same task brief as a CLI dispatch. Its report returns as the result; a failed delegate does not block the fleet. 把单个任务委派给 coding 子 run。',
       risk: 'read',
       requiresApproval: false,
       inputSchema: delegateInput,
@@ -159,17 +171,19 @@ export function createGoalDelegateTools(): AgentTool[] {
         const { taskId, instructions } = delegateInput.parse(input);
         taskOf(store, goalId, taskId);
         assertScopeTaskOpen(store, goalId, taskId);
+        const fleetTask = isFleetStore(store) ? store.getTask(goalId, taskId) : undefined;
+        const brief = fleetTask ? briefFor(fleetTask) : undefined;
         const runCodingDelegate = context.runCodingDelegate as
           | ((delegate: { goalId: string; projectId: string; taskId: string; instructions: string }) => Promise<CodingDelegateResult>)
           | undefined;
         if (typeof runCodingDelegate !== 'function')
           throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'goal_delegate is only available inside an orchestrated goal run');
-        return runCodingDelegate({ goalId, projectId, taskId, instructions });
+        return runCodingDelegate({ goalId, projectId, taskId, instructions: brief ? brief.wrap(instructions) : instructions });
       }
     },
     {
       name: 'goal_dispatch_task',
-      description: 'Dispatch one goal task to a real CLI session working inside the goal workspace (the same tree goal_file_*/goal_run_checks use): reuses the task\'s running goal session or starts a dedicated one, and submits the instructions with delivery confirmation. The goal waits for the CLI to report its turn finished before continuing. Requires the pm_dispatch grant (otherwise owner approval) and an enabled writer team member (pass memberId, or aiTool to pick the first writer member for that CLI; configured by the owner in Copilot settings → Team members). With parallel: true (needs a verifyCommand, git projects only) the CLI works in its own git worktree of this task so several members can write at once (at most the parallel writers limit of the team); verify it with goal_run_checks (taskId) and merge it into the goal branch with goal_integrate_task. Without it the shared goal tree has one writer at a time. Dispatch is not completion: the task still needs its verify_command to pass. 把任务派发给真实 CLI 会话执行。',
+      description: 'Dispatch one task to a member CLI in the fleet workspace (reuses the task\'s running session or starts one) and submit your instructions with delivery confirmation; the fleet waits for the member\'s turn to end. The task needs acceptance criteria: the platform sends the member a brief (description, details, acceptance, verifyCommand, fileScope) and a report format, so instructions add only approach and context. Needs an enabled writer member (give memberId, or aiTool for the first writer on that CLI) and the pm_dispatch grant or owner approval. parallel: true (needs a verifyCommand) gives the task its own worktree so members write concurrently: verify with goal_run_checks {taskId}, then goal_integrate_task. Dispatch is not completion. 把任务派发给成员 CLI 执行。',
       risk: 'operate',
       requiresApproval: true,
       inputSchema: dispatchInput,
@@ -196,6 +210,7 @@ export function createGoalDelegateTools(): AgentTool[] {
           try { assertTaskDependenciesResolved(board.repo, board.item); }
           catch (error) { throw new AgentError('COPILOT_GOAL_TASK_BLOCKED', error instanceof Error ? error.message : 'Task dependencies are not done'); }
         }
+        const brief = fleetTask ? briefFor(fleetTask) : undefined;
         const sessionManager = context.sessionManager as InMemorySessionManager | undefined;
         if (!sessionManager) throw new AgentError('SESSION_RUNTIME_UNAVAILABLE', 'Session runtime unavailable');
         const project = new ProjectRepository(db, context.userId).getById(projectId);
@@ -228,7 +243,9 @@ export function createGoalDelegateTools(): AgentTool[] {
         store.setTaskDispatched(goalId, taskId, session.id, member?.id ?? null);
         let result: Awaited<ReturnType<typeof dispatchSessionInput>>;
         const fleetNotes = fleetTask ? fleetDispatchNotes(db, context.userId, goalId, fleetTask, member?.id, store.getGoal(goalId)) : '';
-        try { result = await dispatchSessionInput(sessionManager, session.id, adapter, `${instructions}${rolePreamble(member)}${fleetNotes}${workspaceNote(workspace, taskTree)}`, {}); }
+        const extras = `${rolePreamble(member)}${fleetNotes}${workspaceNote(workspace, taskTree)}`;
+        const message = brief ? brief.wrap(instructions, extras) : `${instructions}${extras}`;
+        try { result = await dispatchSessionInput(sessionManager, session.id, adapter, message, {}); }
         catch (error) { store.settleDispatch(taskId, 'failed'); throw error; }
         store.appendJournal(goalId, typeof context.runId === 'string' ? context.runId : null,
           `Dispatched task '${taskId}' to CLI session ${session.id} (adapter ${aiTool}${member ? `, member ${member.name} [${member.id}]` : ''}, ${created ? 'created' : 'reused'}, ${label === 'task-worktree' ? `task worktree on ${workspace.branch}` : `${label} workspace`}).`);

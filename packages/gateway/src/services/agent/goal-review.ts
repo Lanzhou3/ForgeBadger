@@ -14,6 +14,7 @@ import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase } from './goal-works
 import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from './goal-task-workspace.js';
 import { enabledReviewerMembers, type TeamMember } from './team-roster.js';
 import { AgentError } from './types.js';
+import { parseAcceptance } from '../fleet/fleet-store.js';
 
 /**
  * Cross-CLI review of one goal task (M2). A reviewer member - a different CLI
@@ -272,13 +273,18 @@ export function abandonReviewAttempt(db: Database, userId: string, goalId: strin
 
 // --- Instructions ----------------------------------------------------------
 
-export function reviewInstructions(input: { task: GoalTaskRow; reviewer: TeamMember; prepared: PreparedReview; focus?: string | undefined }): string {
+export function reviewInstructions(input: { task: GoalTaskRow & { acceptance_json?: string | null }; reviewer: TeamMember; prepared: PreparedReview; focus?: string | undefined }): string {
   const { task, reviewer, prepared } = input;
+  const acceptance = parseAcceptance(task.acceptance_json ?? null);
   const base = prepared.checkout.baseCommit.slice(0, 12);
   const lines = [
     `[ForgeBadger review] You are ${reviewer.name}${reviewer.title ? `, ${reviewer.title}` : ''}.${reviewer.description ? ` ${reviewer.description}` : ''}`,
     'Review the changes another agent made for one task. You did not write them and you have none of its conversation; judge only what is in this directory.',
     `Task: ${task.description}`,
+    ...(acceptance.length ? [
+      'Acceptance criteria the change must meet (an unmet or only partly met criterion is a finding, severity high):',
+      ...acceptance.map((criterion, index) => `${index + 1}. ${criterion}`)
+    ] : []),
     ...(task.verify_command ? [`Its machine check (already the pass signal, do not re-argue it): ${task.verify_command}`] : []),
     ...(input.focus ? [`Review focus from the lead: ${input.focus}`] : []),
     `This directory is a throwaway detached checkout of the result. The changes under review are \`git diff ${base} HEAD\`${prepared.diffFile ? ` (also saved as ${REVIEW_DIFF_FILE})` : ''}`

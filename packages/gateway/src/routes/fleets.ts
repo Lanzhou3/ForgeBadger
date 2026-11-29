@@ -24,7 +24,7 @@ import { acquireFleetMergeLock, enqueueFleetEvent, FleetInbox, wakeFleet } from 
 import { decideFleetApproval, listFleetApprovals } from "../services/fleet/fleet-approvals.js";
 import { liveSessionsInTree } from "../services/fleet/fleet-dispatch.js";
 import { FleetNotes } from "../services/fleet/fleet-notes.js";
-import { FleetStore, parseFileScope, type FleetJournalRow, type FleetListRow, type FleetRow, type FleetTaskRow } from "../services/fleet/fleet-store.js";
+import { FleetStore, parseAcceptance, parseFileScope, type FleetJournalRow, type FleetListRow, type FleetRow, type FleetTaskRow } from "../services/fleet/fleet-store.js";
 import { FleetTimers, type FleetTimerRow } from "../services/fleet/fleet-timers.js";
 import { ProjectRepository } from "../db/repositories/project-repository.js";
 import type { Database } from "../db/types.js";
@@ -53,8 +53,10 @@ const taskSchema = z.object({
   details: z.string().max(8000).optional(),
   verifyCommand: z.string().trim().min(1).max(1024).optional(),
   fileScope: z.array(z.string().min(1).max(200)).max(20).optional(),
+  acceptance: z.array(z.string().max(300)).max(10).optional(),
   workItemId: z.string().trim().min(1).max(128).optional()
 }).strict();
+const taskPatchSchema = z.object({ acceptance: z.array(z.string().max(300)).max(10) }).strict();
 const answerSchema = z.object({ answer: z.string().trim().min(1).max(4000) }).strict();
 const messageSchema = z.object({ text: z.string().trim().min(1).max(8000) }).strict();
 const approvalDecisionSchema = z.object({ status: z.enum(["approved", "rejected"]) }).strict();
@@ -90,6 +92,7 @@ function taskDto(row: FleetTaskRow, boardStatus: string | null, note: string | n
     workItemId: row.work_item_id, boardStatus,
     createdAt: row.created_at, updatedAt: row.updated_at,
     details: row.details, memberId: row.member_id, fileScope: parseFileScope(row.file_scope_json),
+    acceptance: parseAcceptance(row.acceptance_json),
     hold: row.hold_question ? { question: row.hold_question, askedAt: row.hold_asked_at ?? row.updated_at } : null,
     note, createdBy: row.created_by
   };
@@ -240,6 +243,30 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
       }).immediate();
       wakeFleet(deps.db, owner, fleet.id);
       res.status(201).json(ok({ task: taskOut(owner, fleet, task) }));
+    });
+  });
+
+  // Owner edit of a task's acceptance criteria; the flagship is woken to re-plan against them.
+  router.patch("/:id/tasks/:taskId", (req, res) => {
+    const scope = ownFleet(req, res); if (!scope) return;
+    const taskId = parseId(req.params.taskId, res); if (!taskId) return;
+    withFleetBody(req.body, taskPatchSchema, res, (value) => {
+      const { owner, store, fleet } = scope;
+      const current = store.getTask(fleet.id, taskId);
+      if (!current) return notFound(res);
+      const { task, changed } = deps.db.transaction(() => {
+        const updated = store.setAcceptance(fleet.id, taskId, value.acceptance);
+        if (updated.acceptance_json === current.acceptance_json) return { task: updated, changed: false };
+        const criteria = parseAcceptance(updated.acceptance_json);
+        const text = criteria.length
+          ? `The owner set the acceptance criteria of task #${updated.seq}: ${criteria.map((entry, index) => `${index + 1}. ${entry}`).join(' ')}`
+          : `The owner cleared the acceptance criteria of task #${updated.seq}.`;
+        store.appendJournal(fleet.id, null, text, taskId);
+        new FleetInbox(deps.db, owner).enqueue(fleet.id, { kind: "owner_message", dedupeKey: `acceptance:${taskId}:${updated.updated_at}`, taskId, payload: { text } });
+        return { task: updated, changed: true };
+      }).immediate();
+      if (changed) wakeFleet(deps.db, owner, fleet.id);
+      res.json(ok({ task: taskOut(owner, fleet, task) }));
     });
   });
 

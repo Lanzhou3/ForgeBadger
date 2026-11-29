@@ -67,7 +67,7 @@ function fixture(): Fixture {
   const { projectId, projectDir } = addGitProject(db, user.id, { "README.md": "line1\nline2\n" }, "p");
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   const goalId = fleet.id;
-  const [a, b] = store.addTasks(goalId, [{ description: "Add the parser", verifyCommand: "test -f parser.txt" }, { description: "Shared task" }]);
+  const [a, b] = store.addTasks(goalId, [{ description: "Add the parser", verifyCommand: "test -f parser.txt", acceptance: ["parser.txt exists"] }, { description: "Shared task", acceptance: ["shared.txt exists"] }]);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId, "completed");
   const sessionManager = claudeSessionManager();
   return {

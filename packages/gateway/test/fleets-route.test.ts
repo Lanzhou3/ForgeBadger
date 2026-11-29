@@ -30,7 +30,7 @@ process.env.FORGEBADGER_MASTER_KEY = masterKey;
 
 const FLEET_KEYS = ["createdAt", "grants", "id", "instructions", "pausedReason", "projectId", "projectName", "status", "title", "updatedAt", "workspace"];
 const LIST_KEYS = ["id", "pausedReason", "projectId", "projectName", "status", "taskDone", "taskHeld", "taskRunning", "taskTotal", "title", "updatedAt"];
-const TASK_KEYS = ["boardStatus", "createdAt", "createdBy", "description", "details", "dispatchStatus", "dispatchUpdatedAt", "dispatchedSessionId", "evidence",
+const TASK_KEYS = ["acceptance", "boardStatus", "createdAt", "createdBy", "description", "details", "dispatchStatus", "dispatchUpdatedAt", "dispatchedSessionId", "evidence",
   "fileScope", "goalId", "hold", "id", "memberId", "note", "seq", "status", "updatedAt", "verifiedAt", "verifyCommand", "verifyExitCode", "workItemId"];
 const DETAIL_KEYS = ["fleet", "journal", "leadActive", "leadApproval", "pendingEvents", "tasks", "timers"];
 
@@ -182,13 +182,46 @@ describe("fleets routes", () => {
     const taskId = task.id as string;
     for (const [method, url, body] of [
       ["GET", `/${fleetId}`], ["GET", `/${fleetId}/team`], ["PATCH", `/${fleetId}`, { title: "x" }], ["POST", `/${fleetId}/pause`], ["POST", `/${fleetId}/resume`],
-      ["POST", `/${fleetId}/tasks`, { description: "x" }], ["POST", `/${fleetId}/tasks/${taskId}/answer`, { answer: "x" }], ["POST", `/${fleetId}/tasks/${taskId}/cancel`],
+      ["POST", `/${fleetId}/tasks`, { description: "x" }], ["POST", `/${fleetId}/tasks/${taskId}/answer`, { answer: "x" }], ["PATCH", `/${fleetId}/tasks/${taskId}`, { acceptance: ["x"] }], ["POST", `/${fleetId}/tasks/${taskId}/cancel`],
       ["POST", `/${fleetId}/messages`, { text: "x" }], ["GET", `/${fleetId}/diff`], ["POST", `/${fleetId}/merge`]
     ] as Array<[string, string, unknown?]>) {
       const res = await call(stranger, method, url, body);
       assert.equal(res.status, 404, `${method} ${url}`);
     }
     assert.equal((await call(token, "POST", `/${fleetId}/tasks/${randomUUID()}/cancel`)).status, 404);
+  });
+
+  it("lets the owner set acceptance criteria at creation and edit them later, waking the flagship once per change", async () => {
+    const { token, userId } = await register();
+    const fleetId = (await createFleet(token, project(userId).id)).id as string;
+    const created = await call<{ task: Json }>(token, "POST", `/${fleetId}/tasks`, { description: "Build it", acceptance: [" Tests pass ", "Tests pass", "Docs updated"] });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.deepEqual(created.body.data!.task.acceptance, ["Tests pass", "Docs updated"], "trimmed, duplicates collapse");
+    const taskId = created.body.data!.task.id as string;
+
+    const edited = await call<{ task: Json }>(token, "PATCH", `/${fleetId}/tasks/${taskId}`, { acceptance: ["Tests pass", "No new warnings"] });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.deepEqual(edited.body.data!.task.acceptance, ["Tests pass", "No new warnings"]);
+    const messages = eventsOf(fleetId, "owner_message");
+    assert.equal(messages.length, 1);
+    assert.match(JSON.parse(messages[0]!.payload_json as string).text, /^The owner set the acceptance criteria of task #1: 1\. Tests pass 2\. No new warnings$/);
+    assert.match(new FleetStore(db, userId).recentJournal(fleetId, 1)[0]!.note, /owner set the acceptance criteria of task #1/);
+
+    // Same criteria again: nothing changes, nothing is queued.
+    assert.equal((await call(token, "PATCH", `/${fleetId}/tasks/${taskId}`, { acceptance: ["Tests pass", "No new warnings"] })).status, 200);
+    assert.equal(eventsOf(fleetId, "owner_message").length, 1);
+    // An empty list clears them.
+    const cleared = await call<{ task: Json }>(token, "PATCH", `/${fleetId}/tasks/${taskId}`, { acceptance: [] });
+    assert.deepEqual(cleared.body.data!.task.acceptance, []);
+    assert.equal(eventsOf(fleetId, "owner_message").length, 2);
+
+    for (const payload of [{}, { acceptance: "x" }, { acceptance: Array(11).fill("x") }, { acceptance: ["x".repeat(301)] }, { acceptance: ["x"], status: "passes" }]) {
+      assert.equal((await call(token, "PATCH", `/${fleetId}/tasks/${taskId}`, payload)).status, 400, JSON.stringify(payload));
+    }
+    assert.notEqual((await call(token, "PATCH", `/${fleetId}/tasks/${taskId}`, { acceptance: ["  "] })).status, 200, "a blank criterion is refused");
+    assert.equal((await call(token, "PATCH", `/${fleetId}/tasks/${randomUUID()}`, { acceptance: ["x"] })).status, 404);
+    await call(token, "POST", `/${fleetId}/tasks/${taskId}/cancel`);
+    assert.notEqual((await call(token, "PATCH", `/${fleetId}/tasks/${taskId}`, { acceptance: ["x"] })).status, 200, "a cancelled task is final");
   });
 
   it("validates task bodies and file scopes", async () => {

@@ -12,6 +12,7 @@ vi.mock("@/lib/fleet-api", async (original) => ({
   ...await original<typeof import("@/lib/fleet-api")>(),
   getFleet: vi.fn(), getFleetTeam: vi.fn(), getFleetDiff: vi.fn(), mergeFleet: vi.fn(), pauseFleet: vi.fn(), resumeFleet: vi.fn(),
   answerFleetTask: vi.fn(), cancelFleetTask: vi.fn(), addFleetTask: vi.fn(), messageFleet: vi.fn(), updateFleet: vi.fn(),
+  setFleetTaskAcceptance: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
@@ -58,6 +59,7 @@ beforeEach(() => {
   vi.mocked(api.answerFleetTask).mockResolvedValue({ task: fleetTask() });
   vi.mocked(api.cancelFleetTask).mockResolvedValue({ task: fleetTask() });
   vi.mocked(api.addFleetTask).mockResolvedValue({ task: fleetTask() });
+  vi.mocked(api.setFleetTaskAcceptance).mockResolvedValue({ task: fleetTask() });
   vi.mocked(api.messageFleet).mockResolvedValue({ accepted: true });
   vi.mocked(api.updateFleet).mockResolvedValue({ fleet: detailOf().fleet });
 });
@@ -107,6 +109,33 @@ it("adds a task with parsed file scope and messages the flagship", async () => {
   fireEvent.change(screen.getByLabelText("给旗舰留言"), { target: { value: "Skip payments" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(api.messageFleet).toHaveBeenCalledWith("f1", "Skip payments"));
+});
+
+it("adds a task with one acceptance criterion per line and refuses more than ten", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "添加任务" }));
+  fireEvent.change(await screen.findByLabelText("描述"), { target: { value: "New work" } });
+  const acceptance = screen.getByLabelText("验收标准");
+  fireEvent.change(acceptance, { target: { value: Array.from({ length: 11 }, (_, i) => `c${i}`).join("\n") } });
+  expect((screen.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(acceptance, { target: { value: "1. Tests pass, including edge cases\n- Docs updated\n\nDocs updated" } });
+  fireEvent.click(screen.getByRole("button", { name: "添加" }));
+  await waitFor(() => expect(api.addFleetTask).toHaveBeenCalledWith("f1", { description: "New work", acceptance: ["Tests pass, including edge cases", "Docs updated"] }));
+});
+
+it("shows a task's acceptance criteria in the drawer and lets the owner edit them until it settles", async () => {
+  mount();
+  fireEvent.click(await screen.findByTestId("fleet-card-1"));
+  expect(await screen.findByText("还没有验收标准，旗舰会在派发前补上。")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "编辑验收标准" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "验收标准" }), { target: { value: "Queue drains\nNo duplicates" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(api.setFleetTaskAcceptance).toHaveBeenCalledWith("f1", "q", ["Queue drains", "No duplicates"]));
+
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  fireEvent.click(await screen.findByTestId("fleet-card-7"));
+  await screen.findAllByText("Passed thing");
+  expect(screen.queryByRole("button", { name: "编辑验收标准" })).toBeNull();
 });
 
 it("pauses an active fleet and resumes a paused one", async () => {

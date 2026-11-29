@@ -4,7 +4,7 @@ import type { FleetDetail, FleetTask } from "@/lib/fleet-api";
 export const fleetTask = (over: Partial<FleetTask> = {}): FleetTask => ({
   id: "t1", goalId: "f1", seq: 1, description: "Add the parser", status: "pending", evidence: null, verifyCommand: "pnpm test",
   verifiedAt: null, verifyExitCode: null, dispatchedSessionId: null, dispatchStatus: null, dispatchUpdatedAt: null, createdAt: 1, updatedAt: 1,
-  details: null, memberId: null, fileScope: [], hold: null, note: null, createdBy: "lead", ...over,
+  details: null, memberId: null, fileScope: [], acceptance: [], hold: null, note: null, createdBy: "lead", ...over,
 });
 
 export const taskTeam = (over: Partial<CopilotGoalTaskTeam> = {}): CopilotGoalTaskTeam => ({

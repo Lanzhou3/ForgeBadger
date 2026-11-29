@@ -143,11 +143,13 @@ describe("goal execution machinery on a fleet scope", () => {
 
     // goal_add_tasks: board tasks only, no project board work items.
     const { tasks } = await run<{ tasks: Array<{ id: string; goal_id: string; created_by: string }> }>(f, "goal_add_tasks", { descriptions: [
-      { description: "Feature A", verifyCommand: "test -f feat-a.txt" }, "Shared notes"] });
+      { description: "Feature A", verifyCommand: "test -f feat-a.txt", acceptance: ["feat-a.txt exists"] }, "Shared notes"] });
     assert.equal(tasks.length, 2);
     assert.deepEqual(tasks.map(task => [task.goal_id, task.created_by]), [[f.fleetId, "lead"], [f.fleetId, "lead"]]);
     assert.equal((f.db.prepare("SELECT count(*) AS count FROM project_manager_work_items WHERE user_id=?").get(f.userId) as { count: number }).count, 0);
     const [taskA, shared] = tasks.map(task => task.id) as [string, string];
+    // A task gets its contract before it is dispatched.
+    await run(f, "goal_update_task", { taskId: shared, acceptance: ["notes are written"] });
 
     // Shared-tree dispatch: the fleet worktree on forgebadger/fleet-<id>, member recorded.
     const first = await run<{ sessionId: string; workspace: string; member: { id: string } }>(f, "goal_dispatch_task", { taskId: shared, memberId: "claude-a", instructions: "write notes" });
@@ -227,7 +229,7 @@ describe("goal execution machinery on a fleet scope", () => {
 
   it("admits fleet runs only on the fleet conversation, injects the fleet context, and honours fleet grants", async () => {
     const f = tracked(fixture(["pm_dispatch"]));
-    const task = f.store.addTask(f.fleetId, { description: "Granted task", createdBy: "owner" });
+    const task = f.store.addTask(f.fleetId, { description: "Granted task", acceptance: ["It works"], createdBy: "owner" });
     assert.equal(goalGrantForTool(f.db, f.userId, f.fleetId, "goal_dispatch_task"), "pm_dispatch");
     const seen: Array<{ tools: string[]; messages: string }> = [];
     const orchestrator = createCopilotOrchestrator({
@@ -251,7 +253,7 @@ describe("goal execution machinery on a fleet scope", () => {
 
   it("keeps per-call approval without a fleet grant and while the fleet is paused", async () => {
     const f = tracked(fixture());
-    const task = f.store.addTask(f.fleetId, { description: "Ungranted task", createdBy: "owner" });
+    const task = f.store.addTask(f.fleetId, { description: "Ungranted task", acceptance: ["It works"], createdBy: "owner" });
     const orchestrator = createCopilotOrchestrator({
       db: f.db, masterKey, toolRegistry: createAgentToolRegistry(allTools()),
       llm: scriptedLlm("goal_dispatch_task", { taskId: task.id, memberId: "claude-a", instructions: "go" }, []),

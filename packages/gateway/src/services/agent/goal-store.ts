@@ -43,7 +43,7 @@ export interface GoalTaskRow {
 export interface GoalTaskInput {
   description: string; verifyCommand?: string | undefined; workItemId?: string | undefined;
   /** Fleet scope only (goals reject them at the tool boundary). */
-  details?: string | undefined; fileScope?: string[] | undefined;
+  details?: string | undefined; fileScope?: string[] | undefined; acceptance?: string[] | undefined;
 }
 export interface GoalJournalRow { id: string; user_id: string; goal_id: string; run_id: string | null; note: string; created_at: number }
 
