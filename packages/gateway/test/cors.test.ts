@@ -6,6 +6,7 @@ import { isAllowedLocalWebOrigin } from "../src/server.js";
 describe("isAllowedLocalWebOrigin", () => {
   it("allows localhost and 127.0.0.1 origins on forwarded development ports", () => {
     assert.equal(isAllowedLocalWebOrigin("http://localhost:18333"), true);
+    assert.equal(isAllowedLocalWebOrigin("http://[::1]:18333"), true);
     assert.equal(isAllowedLocalWebOrigin("http://127.0.0.1:18333"), true);
   });
 

@@ -13,7 +13,7 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
-  const { user, isLoading } = useAuth();
+  const { user, isLoading } = useAuth({ autoBootstrap: true });
   const { t } = useLanguage();
 
   useEffect(() => {

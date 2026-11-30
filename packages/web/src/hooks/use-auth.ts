@@ -11,12 +11,34 @@ import {
 } from "@/lib/auth";
 import {
   GatewayApiError,
+  bootstrapLocalSession,
+  getAuthBootstrapStatus,
   login as apiLogin,
   register as apiRegister,
   getMe,
 } from "@/lib/api";
 
-export function useAuth() {
+const LOCAL_LOGOUT_SESSION_KEY = "forgebadger.local-logout";
+
+function readLocalLogoutFlag(): boolean {
+  try {
+    return typeof sessionStorage !== "undefined" && sessionStorage.getItem(LOCAL_LOGOUT_SESSION_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeLocalLogoutFlag(loggedOut: boolean): void {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (loggedOut) sessionStorage.setItem(LOCAL_LOGOUT_SESSION_KEY, "1");
+    else sessionStorage.removeItem(LOCAL_LOGOUT_SESSION_KEY);
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}
+
+export function useAuth({ autoBootstrap = false } = {}) {
   const queryClient = useQueryClient();
   // The placeholder below must only apply after hydration: the server render
   // has no localStorage (no token, no cached user), so applying it on the
@@ -57,11 +79,39 @@ export function useAuth() {
     staleTime: 5 * 60 * 1000,
   });
 
+  const canAutoBootstrap = autoBootstrap && !isLoading && !user
+    && !isAuthenticated() && !readLocalLogoutFlag();
+  const localBootstrap = useQuery({
+    queryKey: ["auth", "local-bootstrap"],
+    enabled: canAutoBootstrap,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const status = await getAuthBootstrapStatus(signal);
+        if (!status.data?.localSingleUser || signal.aborted || isAuthenticated() || readLocalLogoutFlag()) {
+          return null;
+        }
+        const result = await bootstrapLocalSession(signal);
+        if (result.data && !signal.aborted && !isAuthenticated() && !readLocalLogoutFlag()) {
+          setToken(result.data.token);
+          setUser(result.data.user);
+          queryClient.setQueryData(["auth", "me"], result.data.user);
+          return result.data.user;
+        }
+      } catch {
+        // Leave the regular login screen available if local sign-in fails.
+      }
+      return null;
+    },
+  });
+
   const loginMutation = useMutation({
     mutationFn: async (vars: { email: string; password: string }) =>
       apiLogin(vars.email, vars.password),
     onSuccess: (data) => {
       if (data.code === 0 && data.data) {
+        writeLocalLogoutFlag(false);
         setToken(data.data.token);
         setUser(data.data.user);
         queryClient.setQueryData(["auth", "me"], data.data.user);
@@ -74,6 +124,19 @@ export function useAuth() {
       apiRegister(vars.email, vars.password, vars.recoveryKey, vars.inviteCode),
     onSuccess: (data) => {
       if (data.code === 0 && data.data) {
+        writeLocalLogoutFlag(false);
+        setToken(data.data.token);
+        setUser(data.data.user);
+        queryClient.setQueryData(["auth", "me"], data.data.user);
+      }
+    },
+  });
+
+  const localLoginMutation = useMutation({
+    mutationFn: async () => bootstrapLocalSession(),
+    onSuccess: (data) => {
+      if (data.code === 0 && data.data) {
+        writeLocalLogoutFlag(false);
         setToken(data.data.token);
         setUser(data.data.user);
         queryClient.setQueryData(["auth", "me"], data.data.user);
@@ -82,20 +145,25 @@ export function useAuth() {
   });
 
   const logoutMutation = useMutation({
-    mutationFn: async () => doLogout(),
+    mutationFn: async () => {
+      writeLocalLogoutFlag(true);
+      await queryClient.cancelQueries({ queryKey: ["auth", "local-bootstrap"] });
+      doLogout();
+    },
     onSuccess: () => {
       queryClient.setQueryData(["auth", "me"], null);
-      queryClient.invalidateQueries({ queryKey: ["auth"] });
+      queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
     },
   });
 
   return {
     user,
-    isLoading,
-    isFetching,
+    isLoading: isLoading || (canAutoBootstrap && localBootstrap.isFetching),
+    isFetching: isFetching || localBootstrap.isFetching,
     isAuthenticated: !!user,
     login: loginMutation.mutateAsync,
     register: registerMutation.mutateAsync,
+    localLogin: localLoginMutation.mutateAsync,
     logout: logoutMutation.mutateAsync,
   };
 }

@@ -10,7 +10,8 @@ describe("parseCliArgs", () => {
       gatewayPort: undefined,
       webPort: undefined,
       host: undefined,
-      openBrowser: false
+      openBrowser: false,
+      local: false
     });
   });
 
@@ -20,7 +21,8 @@ describe("parseCliArgs", () => {
       gatewayPort: 18332,
       webPort: 18333,
       host: "127.0.0.1",
-      openBrowser: false
+      openBrowser: false,
+      local: false
     });
   });
 
@@ -30,7 +32,27 @@ describe("parseCliArgs", () => {
       gatewayPort: undefined,
       webPort: undefined,
       host: undefined,
-      openBrowser: true
+      openBrowser: true,
+      local: false
+    });
+  });
+
+  it("parses --local with and without start subcommand", () => {
+    assert.deepEqual(parseCliArgs(["start", "--local", "--open"]), {
+      command: "start",
+      gatewayPort: undefined,
+      webPort: undefined,
+      host: undefined,
+      openBrowser: true,
+      local: true
+    });
+    assert.deepEqual(parseCliArgs(["--local"]), {
+      command: "start",
+      gatewayPort: undefined,
+      webPort: undefined,
+      host: undefined,
+      openBrowser: false,
+      local: true
     });
   });
 
@@ -40,7 +62,8 @@ describe("parseCliArgs", () => {
       gatewayPort: undefined,
       webPort: undefined,
       host: undefined,
-      openBrowser: true
+      openBrowser: true,
+      local: false
     });
   });
 
@@ -50,7 +73,8 @@ describe("parseCliArgs", () => {
       gatewayPort: 3001,
       webPort: undefined,
       host: undefined,
-      openBrowser: false
+      openBrowser: false,
+      local: false
     });
 
     assert.deepEqual(parseCliArgs(["--web-port", "3002"]), {
@@ -58,7 +82,8 @@ describe("parseCliArgs", () => {
       gatewayPort: undefined,
       webPort: 3002,
       host: undefined,
-      openBrowser: false
+      openBrowser: false,
+      local: false
     });
 
     assert.deepEqual(parseCliArgs(["--host", "127.0.0.1"]), {
@@ -66,7 +91,8 @@ describe("parseCliArgs", () => {
       gatewayPort: undefined,
       webPort: undefined,
       host: "127.0.0.1",
-      openBrowser: false
+      openBrowser: false,
+      local: false
     });
   });
 
@@ -140,6 +166,34 @@ describe("parseCliArgs", () => {
     assert.deepEqual(parseCliArgs(["init", "--path", "/tmp/project", "--dry-run"]), {
       command: "init",
       args: ["init", "--path", "/tmp/project", "--dry-run"]
+    });
+  });
+
+  it("parses operational subcommands for session, worktree, checkpoint, attention, and fleet", () => {
+    assert.deepEqual(parseCliArgs(["session", "list", "--json"]), {
+      command: "ops",
+      group: "session",
+      args: ["list", "--json"]
+    });
+    assert.deepEqual(parseCliArgs(["worktree", "merge", "s1"]), {
+      command: "ops",
+      group: "worktree",
+      args: ["merge", "s1"]
+    });
+    assert.deepEqual(parseCliArgs(["checkpoint", "restore", "s1", "2"]), {
+      command: "ops",
+      group: "checkpoint",
+      args: ["restore", "s1", "2"]
+    });
+    assert.deepEqual(parseCliArgs(["attention", "--all"]), {
+      command: "ops",
+      group: "attention",
+      args: ["--all"]
+    });
+    assert.deepEqual(parseCliArgs(["fleet", "list"]), {
+      command: "ops",
+      group: "fleet",
+      args: ["list"]
     });
   });
 });

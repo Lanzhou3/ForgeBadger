@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { formatFirstStartPreflight, runStart } from "../src/commands/start.js";
+import { formatFirstStartPreflight, launchBrowser, runStart } from "../src/commands/start.js";
 import { runCli } from "../src/index.js";
 import type { RuntimeConfig } from "../src/runtime/config.js";
 import { resolveInstalledPaths } from "../src/runtime/paths.js";
@@ -68,6 +68,28 @@ describe("assertPortAvailable", () => {
   });
 });
 
+describe("launchBrowser", () => {
+  it("reports a missing or unsuccessful desktop opener and accepts a successful one", {
+    skip: process.platform === "win32"
+  }, async () => {
+    const bin = await mkdtemp(path.join(tmpdir(), "fb-browser-opener-"));
+    const opener = path.join(bin, process.platform === "darwin" ? "open" : "xdg-open");
+    const previousPath = process.env.PATH;
+    try {
+      process.env.PATH = bin;
+      const url = "http://127.0.0.1:18333";
+      assert.equal(await launchBrowser(url), false);
+      await writeFile(opener, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+      assert.equal(await launchBrowser(url), false);
+      await writeFile(opener, "#!/bin/sh\nexit 0\n");
+      assert.equal(await launchBrowser(url), true);
+    } finally {
+      restoreEnv("PATH", previousPath);
+      await rm(bin, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("runStart", () => {
   it("writes web runtime config, spawns gateway and web, installs shutdown handlers, and returns first exit code", async () => {
     // Arrange
@@ -87,6 +109,7 @@ describe("runStart", () => {
     const spawns: Array<{ entry: string; env: NodeJS.ProcessEnv }> = [];
     const spawnedChildren: FakeChild[] = [];
     let shutdownChildren: FakeChild[] = [];
+    const openedUrls: string[] = [];
     const parentEnvName = "FORGEBADGER_START_TEST_PARENT";
     const originalParentEnv = process.env[parentEnvName];
     const originalMasterKey = process.env.FORGEBADGER_MASTER_KEY;
@@ -101,6 +124,10 @@ describe("runStart", () => {
         webPort: 49932,
         host: "127.0.0.1",
         openBrowser: true,
+        openUrl: async (url) => {
+          openedUrls.push(url);
+          return true;
+        },
         loadConfig: async (options) => {
           loadCalls.push(options);
           return config;
@@ -172,7 +199,8 @@ describe("runStart", () => {
       assert.equal(shutdownChildren.length, 2);
       assert.match(stdout.text, /ForgeBadger Web Console: http:\/\/127\.0\.0\.1:18333\n/);
       assert.match(stdout.text, /ForgeBadger Gateway: http:\/\/127\.0\.0\.1:18332\n/);
-      assert.match(stdout.text, /--open is not supported yet; open the URL manually\.\n/);
+      assert.deepEqual(openedUrls, ["http://127.0.0.1:18333"]);
+      assert.match(stdout.text, /Opened browser at http:\/\/127\.0\.0\.1:18333\n/);
     } finally {
       if (originalParentEnv === undefined) {
         delete process.env[parentEnvName];
@@ -792,6 +820,78 @@ describe("prepareWebRuntime", () => {
     assert.equal(await readFile(prepared.webServerEntry, "utf8"), "server");
     assert.equal(await readFile(path.join(prepared.webPublicDir, "asset.txt"), "utf8"), "asset");
   });
+
+  it("enables FORGEBADGER_LOCAL_SINGLE_USER when --local is passed on loopback and rejects non-loopback or public URL", async () => {
+    const stdout = createMemoryWriter();
+    const config = createRuntimeConfig("/tmp/forgebadger-local-state");
+    const spawns: Array<{ entry: string; env: NodeJS.ProcessEnv }> = [];
+    const code = await runStart({
+      local: true,
+      loadConfig: async () => config,
+      resolvePaths: () => ({
+        packageRoot: "/tmp/forgebadger-package",
+        gatewayEntry: "/tmp/forgebadger-package/gateway/src/index.js",
+        gatewayInitEntry: "/tmp/forgebadger-package/gateway/src/cli/init.js",
+        webServerEntry: "/tmp/forgebadger-package/web/standalone/packages/web/server.js",
+        webPublicDir: "/tmp/forgebadger-package/web/standalone/packages/web/public"
+      }),
+      checkPort: async () => {},
+      prepareWebRuntime: async (options) => createPreparedWebPaths(options.runtimeWebDir),
+      writeRuntimeConfig: async (options) => path.join(options.webPublicDir, "forgebadger-runtime.js"),
+      spawn: (entry, env) => {
+        spawns.push({ entry, env });
+        return new FakeChild() as unknown as import("node:child_process").ChildProcess;
+      },
+      installShutdown: (children) => {
+        setImmediate(() => children[0]?.emit("exit", 0, null));
+      },
+      stdout
+    });
+    assert.equal(code, 0);
+    assert.equal(spawns[0]?.env.FORGEBADGER_LOCAL_SINGLE_USER, "true");
+    assert.equal(spawns[0]?.env.FORGEBADGER_WEB_HOST, config.web.host);
+    assert.equal(spawns[0]?.env.FORGEBADGER_WEB_PORT, String(config.web.port));
+    assert.match(stdout.text, /ForgeBadger Local Single-User Mode: enabled \(loopback only\)/);
+
+    const nonLoopbackConfig = {
+      ...config,
+      gateway: { host: "0.0.0.0", port: 18332 }
+    };
+    await assert.rejects(
+      () =>
+        runStart({
+          local: true,
+          loadConfig: async () => nonLoopbackConfig,
+          resolvePaths: () => ({
+            packageRoot: "/tmp/forgebadger-package",
+            gatewayEntry: "/tmp/forgebadger-package/gateway/src/index.js",
+            gatewayInitEntry: "/tmp/forgebadger-package/gateway/src/cli/init.js",
+            webServerEntry: "/tmp/forgebadger-package/web/standalone/packages/web/server.js",
+            webPublicDir: "/tmp/forgebadger-package/web/standalone/packages/web/public"
+          }),
+          stdout: createMemoryWriter()
+        }),
+      /loopback bind hosts/i
+    );
+
+    await assert.rejects(
+      () =>
+        runStart({
+          local: true,
+          env: { FORGEBADGER_PUBLIC_URL: "https://forge.example.com" },
+          loadConfig: async () => config,
+          resolvePaths: () => ({
+            packageRoot: "/tmp/forgebadger-package",
+            gatewayEntry: "/tmp/forgebadger-package/gateway/src/index.js",
+            gatewayInitEntry: "/tmp/forgebadger-package/gateway/src/cli/init.js",
+            webServerEntry: "/tmp/forgebadger-package/web/standalone/packages/web/server.js",
+            webPublicDir: "/tmp/forgebadger-package/web/standalone/packages/web/public"
+          }),
+          stdout: createMemoryWriter()
+        }),
+      /--local cannot be combined with FORGEBADGER_PUBLIC_URL/
+    );
+  });
 });
 
 describe("runCli", () => {
@@ -815,7 +915,8 @@ describe("runCli", () => {
         gatewayPort: 49931,
         webPort: undefined,
         host: undefined,
-        openBrowser: false
+        openBrowser: false,
+        local: false
       }
     ]);
   });

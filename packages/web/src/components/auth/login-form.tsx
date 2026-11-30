@@ -9,7 +9,7 @@ import Link from "next/link";
 import { safeRedirectTarget } from "@/lib/auth-navigation";
 import { useAuth } from "@/hooks/use-auth";
 import { useLanguage } from "@/hooks/use-language";
-import { gatewayBaseUrl, isGatewayUnreachable } from "@/lib/api";
+import { gatewayBaseUrl, getAuthBootstrapStatus, isGatewayUnreachable } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,9 +22,11 @@ interface FormData {
 export function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { login } = useAuth();
+  const { login, localLogin } = useAuth();
   const { t } = useLanguage();
   const [isHydrated, setIsHydrated] = useState(false);
+  const [localModeAvailable, setLocalModeAvailable] = useState(false);
+  const [localSigningIn, setLocalSigningIn] = useState(false);
   const schema = useMemo(() => z.object({
     email: z.string().email(t("auth.emailInvalid")),
     password: z.string().min(1, t("auth.passwordRequired"))
@@ -40,7 +42,38 @@ export function LoginForm() {
 
   useEffect(() => {
     setIsHydrated(true);
+    let cancelled = false;
+    void getAuthBootstrapStatus()
+      .then((res) => {
+        if (!cancelled && res.code === 0 && res.data?.localSingleUser) {
+          setLocalModeAvailable(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const onLocalContinue = async () => {
+    setLocalSigningIn(true);
+    try {
+      const result = await localLogin();
+      if (result.code === 0) {
+        router.replace(safeRedirectTarget(searchParams.get("next")));
+      } else {
+        setError("root", { message: t("auth.loginFailed") });
+      }
+    } catch (error) {
+      setError("root", {
+        message: isGatewayUnreachable(error)
+          ? t("auth.gatewayUnreachable").replace("{url}", gatewayBaseUrl)
+          : t("auth.loginFailed")
+      });
+    } finally {
+      setLocalSigningIn(false);
+    }
+  };
 
   const onSubmit = async (data: FormData) => {
     try {
@@ -123,11 +156,21 @@ export function LoginForm() {
       </div>
       <Button
         type="submit"
-        disabled={!isHydrated || isSubmitting}
+        disabled={!isHydrated || isSubmitting || localSigningIn}
         variant="brand" className="mt-1"
       >
         {isSubmitting ? t("auth.signingIn") : t("auth.signIn")}
       </Button>
+      {localModeAvailable && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!isHydrated || isSubmitting || localSigningIn}
+          onClick={() => void onLocalContinue()}
+        >
+          {localSigningIn ? t("auth.signingInLocalMode") : t("auth.continueLocalMode")}
+        </Button>
+      )}
       <p className="text-xs text-muted-foreground">
         {t("auth.noAccount")}{" "}
         <Link href={safeRedirectTarget(searchParams.get("next")) === "/join" ? "/join" : `/register?next=${encodeURIComponent(safeRedirectTarget(searchParams.get("next")))}`} className="font-medium text-brand underline-offset-4 hover:underline">

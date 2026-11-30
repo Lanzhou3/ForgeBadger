@@ -8,6 +8,7 @@ import { runBackup } from "./commands/backup.js";
 import { runRestore } from "./commands/restore.js";
 import { runDoctor } from "./commands/doctor.js";
 import { runInit } from "./commands/init.js";
+import { isOpsGroup, runOpsCommand, type OpsGroup } from "./commands/ops.js";
 import { runStart, type RunStartOptions } from "./commands/start.js";
 import { runUninstall, type RunUninstallOptions } from "./commands/uninstall.js";
 import { resolveCliVersion } from "./runtime/version.js";
@@ -19,6 +20,7 @@ export type CliCommand =
       webPort: number | undefined;
       host: string | undefined;
       openBrowser: boolean;
+      local: boolean;
     }
   | { command: "doctor" }
   | { command: "backup"; output: string }
@@ -27,6 +29,7 @@ export type CliCommand =
   | { command: "version" }
   | { command: "config"; args: string[] }
   | { command: "init"; args: string[] }
+  | { command: "ops"; group: OpsGroup; args: string[] }
   | { command: "help" };
 
 export interface RunCliOptions {
@@ -34,6 +37,7 @@ export interface RunCliOptions {
   restoreRunner?: (command: Extract<CliCommand, { command: "restore" }>) => Promise<number>;
   doctorRunner?: () => Promise<number>;
   initRunner?: (args: string[]) => Promise<number>;
+  opsRunner?: (command: Extract<CliCommand, { command: "ops" }>) => Promise<number>;
   startRunner?: (command: Extract<CliCommand, { command: "start" }>) => Promise<number>;
   uninstallRunner?: (command: Extract<CliCommand, { command: "uninstall" }>) => Promise<number>;
   versionRunner?: () => Promise<number>;
@@ -58,6 +62,9 @@ export function parseCliArgs(args: string[]): CliCommand {
   }
   if (command === "config") {
     return { command: "config", args: rest };
+  }
+  if (isOpsGroup(command)) {
+    return { command: "ops", group: command, args: rest };
   }
   if (command === "help" || command === "--help" || command === "-h") {
     return { command: "help" };
@@ -121,12 +128,17 @@ function parseStartArgs(args: string[]): Extract<CliCommand, { command: "start" 
     gatewayPort: undefined,
     webPort: undefined,
     host: undefined,
-    openBrowser: false
+    openBrowser: false,
+    local: false
   };
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === "--open") {
       command.openBrowser = true;
+      continue;
+    }
+    if (token === "--local") {
+      command.local = true;
       continue;
     }
     if (token === "--gateway-port" || token === "--web-port" || token === "--host") {
@@ -152,7 +164,7 @@ function parseStartArgs(args: string[]): Extract<CliCommand, { command: "start" 
 }
 
 function isStartFlag(token: string): boolean {
-  return token === "--open" || token === "--gateway-port" || token === "--web-port" || token === "--host";
+  return token === "--open" || token === "--local" || token === "--gateway-port" || token === "--web-port" || token === "--host";
 }
 
 function parsePort(value: string, flag: string): number {
@@ -192,8 +204,14 @@ export async function runCli(args = process.argv.slice(2), options: RunCliOption
   if (command.command === "init") {
     return (options.initRunner ?? runInit)(command.args);
   }
+  if (command.command === "ops") {
+    if (options.opsRunner) {
+      return options.opsRunner(command);
+    }
+    return runOpsCommand(command.group, command.args);
+  }
   if (command.command === "help") {
-    process.stdout.write("Usage: forgebadger [start|doctor|init|config|uninstall [--yes] [--force] [--backup <dir>]|backup --output <new-dir>|restore --from <backup-dir> --to <new-state-dir>|version]\n");
+    process.stdout.write("Usage: forgebadger [start [--local] [--open]|doctor|init|config|session|worktree|checkpoint|attention|fleet|uninstall [--yes] [--force] [--backup <dir>]|backup --output <new-dir>|restore --from <backup-dir> --to <new-state-dir>|version]\n");
     return 0;
   }
   throw new Error(`Command not implemented yet: ${command.command}`);
@@ -212,7 +230,8 @@ function toRunUninstallOptions(command: Extract<CliCommand, { command: "uninstal
 
 function toRunStartOptions(command: Extract<CliCommand, { command: "start" }>): RunStartOptions {
   const options: RunStartOptions = {
-    openBrowser: command.openBrowser
+    openBrowser: command.openBrowser,
+    local: command.local
   };
   if (command.gatewayPort !== undefined) {
     options.gatewayPort = command.gatewayPort;

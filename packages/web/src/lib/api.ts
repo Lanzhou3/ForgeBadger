@@ -1453,6 +1453,21 @@ export async function getMe() {
   return fetchEnvelope<User>("/api/v1/auth/me", { method: "GET" });
 }
 
+export async function getAuthBootstrapStatus(signal?: AbortSignal) {
+  return fetchEnvelope<{ localSingleUser: boolean }>("/api/v1/auth/bootstrap-status", {
+    method: "GET",
+    ...(signal ? { signal } : {}),
+  });
+}
+
+export async function bootstrapLocalSession(signal?: AbortSignal) {
+  return fetchEnvelope<AuthPayload & { bootstrapped?: boolean }>("/api/v1/auth/local-bootstrap", {
+    method: "POST",
+    ...(signal ? { signal } : {}),
+    body: JSON.stringify({}),
+  });
+}
+
 export interface AuthSessionSummary {
   id: string;
   createdAt: string;
@@ -4167,6 +4182,7 @@ export async function updateRuntimeSettings(
     body: JSON.stringify(patch)
   });
 }
+
 export interface SessionRaceContender {
   sessionId: string;
   sessionName: string;

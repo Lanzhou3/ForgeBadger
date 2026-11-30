@@ -1,9 +1,11 @@
 /**
  * External MCP (Model Context Protocol) endpoint.
  *
- * Streamable HTTP transport in stateless mode: every POST spins up a fresh
- * McpServer + transport pair, so no session state survives a Gateway restart
- * and no SSE streams are held open. Authentication is a long-lived access
+ * Streamable HTTP, stateless: every POST builds a fresh server through the SDK
+ * v2 handler, which speaks the stateless 2026-07-28 revision and serves
+ * 2025-era clients (initialize handshake, negotiated up to 2025-11-25) on its
+ * stateless legacy leg. No session state survives a Gateway restart and no
+ * SSE streams are held open. Authentication is a long-lived access
  * token (`fbmcp_…`, see routes/mcp-tokens.ts) presented as a Bearer
  * credential; only the SHA-256 hash is stored, revocation is immediate, CLI
  * dispatch tokens expire on schedule, and
@@ -14,11 +16,10 @@
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
 
-import {
-  StreamableHTTPServerTransport,
-  type StreamableHTTPServerTransportOptions
-} from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 
 import { extractBearerToken } from "../auth/middleware.js";
 import {
@@ -66,6 +67,29 @@ function mcpJsonRpcError(res: Response, status: number, code: number, message: s
   });
 }
 
+/** The SDK handler is web-standard; express.json() already consumed the body, so it is passed as parsedBody. */
+function toWebRequest(req: Request): globalThis.Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  }
+  return new globalThis.Request(new URL(req.originalUrl, "http://127.0.0.1"), {
+    method: req.method,
+    headers,
+    body: JSON.stringify(req.body ?? null)
+  });
+}
+
+async function sendWebResponse(res: Response, response: globalThis.Response): Promise<void> {
+  res.status(response.status);
+  response.headers.forEach((value, name) => res.setHeader(name, value));
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), res);
+}
+
 export function createMcpRoutes(deps: Pick<ServerDeps, "db" | "masterKey" | "sessionManager" | "appVersion" | "adapterCommandRunner">): Router {
   const router = Router();
   // Origin validation runs before auth and before method dispatch (GET/405
@@ -101,7 +125,10 @@ export function createMcpRoutes(deps: Pick<ServerDeps, "db" | "masterKey" | "ses
       unauthorized(res);
       return;
     }
-    const server = buildMcpServer({
+    // One handler per request, like the server it builds: 2026-07-28 requests are
+    // served statelessly by protocol, 2025-era (initialize) clients by the SDK's
+    // stateless legacy leg (sessionIdGenerator: undefined; GET/DELETE get 405).
+    const handler = createMcpHandler(() => buildMcpServer({
       db: deps.db,
       masterKey: deps.masterKey,
       userId: auth.userId,
@@ -110,20 +137,12 @@ export function createMcpRoutes(deps: Pick<ServerDeps, "db" | "masterKey" | "ses
       appVersion: deps.appVersion,
       sessionManager: deps.sessionManager,
       adapterCommandRunner: deps.adapterCommandRunner
-    });
-    // The SDK is compiled without exactOptionalPropertyTypes; its docs
-    // prescribe `sessionIdGenerator: undefined` for stateless mode, hence the
-    // option/transport assertions below.
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined
-    } as unknown as StreamableHTTPServerTransportOptions);
+    }));
     res.on("close", () => {
-      void transport.close();
-      void server.close();
+      void handler.close();
     });
     try {
-      await server.connect(transport as unknown as Transport);
-      await transport.handleRequest(req, res, req.body);
+      await sendWebResponse(res, await handler.fetch(toWebRequest(req), { parsedBody: req.body }));
     } catch {
       // MCP clients expect a JSON-RPC error envelope, not the project's REST
       // envelope — never delegate to the shared errorHandler from here.

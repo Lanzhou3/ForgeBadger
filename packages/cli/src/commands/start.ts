@@ -1,5 +1,6 @@
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   inspectRuntimeConfig,
@@ -16,7 +17,7 @@ import {
   type NodePtyLoader
 } from "../runtime/dependency-check.js";
 import { resolveInstalledPaths, type InstalledPaths } from "../runtime/paths.js";
-import { assertPortAvailable } from "../runtime/ports.js";
+import { assertPortAvailable, buildBrowserUrl } from "../runtime/ports.js";
 import { installShutdownHandlers, spawnNode, type ShutdownCleanup } from "../runtime/processes.js";
 import {
   prepareWebRuntime,
@@ -33,6 +34,8 @@ interface OutputWriter {
 
 export interface RunStartOptions extends LoadRuntimeConfigOptions {
   openBrowser?: boolean;
+  local?: boolean;
+  openUrl?: (url: string) => Promise<boolean>;
   loadConfig?: (options: LoadRuntimeConfigOptions) => Promise<RuntimeConfig>;
   inspectConfig?: (options: LoadRuntimeConfigOptions) => Promise<RuntimeConfigInspection>;
   dependencyChecker?: (
@@ -97,6 +100,15 @@ export async function runStart(options: RunStartOptions = {}): Promise<number> {
   const gatewayUrl = buildBrowserUrl(config.gateway.host, config.gateway.port);
   const webUrl = buildBrowserUrl(config.web.host, config.web.port);
   const publicUrl = resolvePublicUrl(env.FORGEBADGER_PUBLIC_URL);
+  const localSingleUser = Boolean(options.local);
+  if (localSingleUser) {
+    if (publicUrl) {
+      throw new Error("--local cannot be combined with FORGEBADGER_PUBLIC_URL");
+    }
+    if (!isLoopbackBindHost(config.gateway.host) || !isLoopbackBindHost(config.web.host)) {
+      throw new Error("--local mode requires loopback bind hosts (127.0.0.1, localhost, or ::1)");
+    }
+  }
 
   await checkPort(config.gateway.host, config.gateway.port);
   await checkPort(config.web.host, config.web.port);
@@ -116,7 +128,10 @@ export async function runStart(options: RunStartOptions = {}): Promise<number> {
     });
   }
 
-  const gateway = spawnProcess(paths.gatewayEntry, buildGatewayEnv(config, gatewayUrl, publicUrl !== undefined));
+  const gateway = spawnProcess(
+    paths.gatewayEntry,
+    buildGatewayEnv(config, gatewayUrl, publicUrl !== undefined, localSingleUser)
+  );
   const web = spawnProcess(webRuntime.webServerEntry, buildWebEnv(config, gatewayUrl));
   const children = [gateway, web];
   const childResult = waitForFirstChildResult(children);
@@ -125,11 +140,26 @@ export async function runStart(options: RunStartOptions = {}): Promise<number> {
   try {
     stdout.write(`ForgeBadger Web Console: ${webUrl}\n`);
     stdout.write(`ForgeBadger Gateway: ${gatewayUrl}\n`);
+    if (localSingleUser) {
+      stdout.write("ForgeBadger Local Single-User Mode: enabled (loopback only)\n");
+    }
     if (publicUrl) {
       stdout.write(`ForgeBadger Public URL: ${publicUrl} (served by your reverse proxy)\n`);
     }
     if (options.openBrowser) {
-      stdout.write("--open is not supported yet; open the URL manually.\n");
+      const targetUrl = publicUrl ?? webUrl;
+      const startup = new AbortController();
+      const opener = options.openUrl ?? (async (url: string) =>
+        await waitForConsole(webUrl, gatewayUrl, startup.signal) && launchBrowser(url));
+      const opened = await Promise.race([
+        opener(targetUrl).catch(() => false),
+        childResult.then(() => { startup.abort(); })
+      ]);
+      if (opened) {
+        stdout.write(`Opened browser at ${targetUrl}\n`);
+      } else if (opened === false) {
+        stdout.write(`Could not open the console automatically. When startup is complete, open ${targetUrl}.\n`);
+      }
     }
 
     const result = await childResult;
@@ -238,12 +268,76 @@ export function resolvePublicUrl(raw: string | undefined): string | undefined {
   return url.origin;
 }
 
-function buildGatewayEnv(config: RuntimeConfig, gatewayUrl: string, behindProxy = false): NodeJS.ProcessEnv {
+function isLoopbackBindHost(host: string): boolean {
+  const normalized = normalizeBindHost(host);
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
+}
+
+async function waitForConsole(webUrl: string, gatewayUrl: string, shutdown: AbortSignal): Promise<boolean> {
+  const deadline = AbortSignal.any([shutdown, AbortSignal.timeout(20_000)]);
+  const urls = [`${webUrl}/login`, `${gatewayUrl}/api/v1/health`];
+  while (!deadline.aborted) {
+    const signal = AbortSignal.any([deadline, AbortSignal.timeout(1_000)]);
+    const ready = await Promise.all(urls.map(async (url) => {
+      const response = await fetch(url, { method: "HEAD", signal, redirect: "error" });
+      return response.ok;
+    })).then(results => results.every(Boolean), () => false);
+    if (ready) return true;
+    await delay(250, undefined, { signal: deadline }).catch(() => undefined);
+  }
+  return false;
+}
+
+export async function launchBrowser(url: string): Promise<boolean> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  if (parsed.protocol === "http:" && !isLoopbackBindHost(parsed.hostname)) {
+    return false;
+  }
+
+  const command =
+    process.platform === "darwin"
+      ? { file: "open", args: [parsed.href] }
+      : process.platform === "win32"
+        ? { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", parsed.href] }
+        : { file: "xdg-open", args: [parsed.href] };
+
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(command.file, command.args, {
+        detached: true,
+        stdio: "ignore"
+      });
+      child.once("error", () => resolve(false));
+      child.once("close", (code) => resolve(code === 0));
+      child.unref();
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function buildGatewayEnv(
+  config: RuntimeConfig,
+  gatewayUrl: string,
+  behindProxy = false,
+  localSingleUser = false
+): NodeJS.ProcessEnv {
   return {
     ...process.env,
     // A public URL means a local reverse proxy fronts the Gateway; let it
     // trust that proxy's forwarding headers unless the operator decided.
     ...(behindProxy && process.env.FORGEBADGER_TRUST_PROXY === undefined ? { FORGEBADGER_TRUST_PROXY: "true" } : {}),
+    ...(localSingleUser ? { FORGEBADGER_LOCAL_SINGLE_USER: "true" } : {}),
+    FORGEBADGER_WEB_HOST: config.web.host,
+    FORGEBADGER_WEB_PORT: String(config.web.port),
     FORGEBADGER_HOST: config.gateway.host,
     FORGEBADGER_PORT: String(config.gateway.port),
     FORGEBADGER_STATE_DIR: config.stateDir,
@@ -280,23 +374,6 @@ function assertDistinctBindEndpoints(config: RuntimeConfig): void {
       `Gateway and Web cannot use overlapping bind endpoints: ${formatBindEndpoint(config.gateway.host, config.gateway.port)} and ${formatBindEndpoint(config.web.host, config.web.port)}`
     );
   }
-}
-
-function buildBrowserUrl(bindHost: string, port: number): string {
-  return `http://${formatBrowserHost(bindHost)}:${port}`;
-}
-
-function formatBrowserHost(bindHost: string): string {
-  if (bindHost === "0.0.0.0" || bindHost === "::" || bindHost === "[::]") {
-    return "127.0.0.1";
-  }
-  if (bindHost.startsWith("[") && bindHost.endsWith("]")) {
-    return bindHost;
-  }
-  if (bindHost.includes(":")) {
-    return `[${bindHost}]`;
-  }
-  return bindHost;
 }
 
 function formatBindEndpoint(host: string, port: number): string {

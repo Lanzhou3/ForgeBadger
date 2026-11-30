@@ -41,6 +41,14 @@ const envSchema = z.object({
    */
   FORGEBADGER_TRUST_PROXY: strictEnvBoolean,
   /**
+   * Enables single-user loopback auto-bootstrap (`forgebadger start --local`).
+   * Refuses non-loopback bind hosts and reverse-proxy mode so multi-tenant or
+   * LAN deployments never accidentally expose passwordless local sign-in.
+   */
+  FORGEBADGER_LOCAL_SINGLE_USER: strictEnvBoolean,
+  FORGEBADGER_WEB_HOST: z.string().optional(),
+  FORGEBADGER_WEB_PORT: z.string().optional(),
+  /**
    * Operator escape hatch: when true the runtime-settings API rejects writes
    * and the console renders the settings page read-only (.env stays the only
    * source of truth).
@@ -51,6 +59,33 @@ const envSchema = z.object({
   }),
   FORGEBADGER_SESSION_SERVER_IPC_PATH: z.string().optional()
 }).superRefine((env, ctx) => {
+  if (env.FORGEBADGER_LOCAL_SINGLE_USER) {
+    const normalizedHost = env.FORGEBADGER_HOST.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+    if (!["127.0.0.1", "localhost", "::1"].includes(normalizedHost)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["FORGEBADGER_LOCAL_SINGLE_USER"],
+        message: "FORGEBADGER_LOCAL_SINGLE_USER requires a loopback FORGEBADGER_HOST (127.0.0.1, localhost, or ::1)"
+      });
+    }
+    const webHost = env.FORGEBADGER_WEB_HOST?.toLowerCase() ?? "127.0.0.1";
+    if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(webHost)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["FORGEBADGER_WEB_HOST"],
+        message: "Local single-user mode requires a loopback FORGEBADGER_WEB_HOST" });
+    }
+    const webPort = Number(env.FORGEBADGER_WEB_PORT ?? 18333);
+    if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["FORGEBADGER_WEB_PORT"],
+        message: "Local single-user mode requires a valid FORGEBADGER_WEB_PORT" });
+    }
+    if (env.FORGEBADGER_TRUST_PROXY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["FORGEBADGER_LOCAL_SINGLE_USER"],
+        message: "FORGEBADGER_LOCAL_SINGLE_USER cannot be enabled together with FORGEBADGER_TRUST_PROXY"
+      });
+    }
+  }
   // A custom IPC endpoint must stay inside the state directory (which the
   // Session Server locks down to 0700) so the socket inherits the same
   // access control. POSIX-only: Windows uses named pipes without a path.

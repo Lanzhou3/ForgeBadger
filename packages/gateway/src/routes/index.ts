@@ -89,7 +89,8 @@ export function mountRoutes(app: Express, deps: ServerDeps): void {
       db: deps.db,
       invalidator:deps.runtimeAuthorizationInvalidator,
       ...(deps.accountRecovery ? { accountRecovery: deps.accountRecovery } : {}),
-      ...(deps.registrationMode ? { registrationMode: deps.registrationMode } : {})
+      ...(deps.registrationMode ? { registrationMode: deps.registrationMode } : {}),
+      ...(deps.localSingleUser ? { localSingleUser: true, localWebOrigin: deps.localWebOrigin } : {})
     })
   );
   app.use("/api/v1/admin/users", createAdminUserRoutes(deps.db, deps.runtimeAuthorizationInvalidator));

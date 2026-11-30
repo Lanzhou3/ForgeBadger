@@ -19,11 +19,7 @@ import { toolUnavailableReason } from "../agent/tool-availability.js";
 import { randomUUID } from "node:crypto";
 import { PlatformActionRepository } from "../../db/repositories/platform-action-repository.js";
 
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema
-} from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/server";
 
 import { CopilotToolPreferenceRepository } from "../../db/repositories/copilot-tool-preference-repository.js";
 import { McpTokenRepository, type McpTokenScope } from "../../db/repositories/mcp-token-repository.js";
@@ -158,17 +154,17 @@ export function buildMcpServer(deps: McpBridgeDeps): Server {
     { capabilities: { tools: {} } }
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  server.setRequestHandler("tools/list", async () => ({
     tools: [...tools.map((tool) => ({
       name: tool.name,
       title: mcpToolTitle(tool.name),
       description: tool.description,
       inputSchema: mcpInputSchema(tool, hasWriteReceipts),
       annotations: mcpToolAnnotations(tool)
-    })), ...(hasWriteReceipts ? [{ name: "get_mcp_operation", title: "Read MCP operation receipt", description: "Read the durable receipt for a prior MCP operationId without replaying it.", inputSchema: { type: "object", properties: { operationId: { type: "string" } }, required: ["operationId"], additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }] : [])]
+    })), ...(hasWriteReceipts ? [{ name: "get_mcp_operation", title: "Read MCP operation receipt", description: "Read the durable receipt for a prior MCP operationId without replaying it.", inputSchema: { type: "object" as const, properties: { operationId: { type: "string" } }, required: ["operationId"], additionalProperties: false }, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }] : [])]
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler("tools/call", async (request) => {
     if (request.params.name === "get_mcp_operation" && hasWriteReceipts) {
       try {
         const operationId = (request.params.arguments as { operationId?: unknown } | undefined)?.operationId;
@@ -477,10 +473,11 @@ function mcpToolTitle(name: string): string {
   return words.map((word, index) => (index === 0 ? word[0]!.toUpperCase() + word.slice(1) : word)).join(" ");
 }
 
-function mcpInputSchema(tool: AgentTool, hasCliScope: boolean): Record<string, unknown> {
+/** modelObjectSchema guarantees the top-level type: "object" the MCP tool contract requires. */
+function mcpInputSchema(tool: AgentTool, hasCliScope: boolean): { type: "object"; [key: string]: unknown } {
   const schema = tool.modelInputSchema ?? zodToJsonSchema(tool.inputSchema);
-  if (tool.risk !== "operate" || !hasCliScope) return modelObjectSchema(schema);
-  return modelObjectSchema(withOperationId(schema));
+  const objectSchema = modelObjectSchema(tool.risk !== "operate" || !hasCliScope ? schema : withOperationId(schema));
+  return objectSchema as { type: "object"; [key: string]: unknown };
 }
 
 function withOperationId(schema: Record<string, unknown>): Record<string, unknown> {

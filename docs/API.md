@@ -84,6 +84,8 @@ path entry and retry available.
 - `POST /api/v1/auth/reset-password`
 - `POST /api/v1/auth/logout`
 - `GET /api/v1/auth/me`
+- `GET /api/v1/auth/bootstrap-status`
+- `POST /api/v1/auth/local-bootstrap`
 
 Auth user payloads include `id`, `email`, `role`, and `status`. The first
 registered local user is bootstrapped as `admin`; later registrations default
@@ -97,6 +99,14 @@ without proxy-forwarding headers and a valid key from
 rotate the key. Existing `off` and `invite` registration policies still apply;
 invite mode requires both the local recovery key and a valid invite for users
 after the initial administrator.
+
+With `forgebadger start --local`, `GET /api/v1/auth/bootstrap-status` reports
+whether local single-user sign-in is available. `POST /api/v1/auth/local-bootstrap`
+signs in the sole active user, or creates the first administrator if the instance
+is empty. Both endpoints require a direct loopback connection and a loopback
+Gateway host header. Browser calls must come from the configured Web console
+origin, including its port. Use the Web URL printed by `forgebadger start`.
+Opening the registration page leaves first-account creation to the form.
 
 `POST /api/v1/auth/reset-password` is an unauthenticated, local-owner recovery
 route. It accepts `{ email, recoveryKey, newPassword }`, but only over a direct
@@ -2130,8 +2140,15 @@ The Gateway can expose a Model Context Protocol server for external AI agents
 `FORGEBADGER_MCP_ENABLED=true`; otherwise `/mcp` and the token routes return
 `404`. The transport is Streamable HTTP in stateless mode: every `POST` is
 independent, no SSE streams or session state are kept, and `GET`/`DELETE`
-return `405`. The endpoint speaks MCP/JSON-RPC semantics, not the project
-response envelope.
+return `405`. Both protocol eras are served (MCP TypeScript SDK v2,
+`@modelcontextprotocol/server`): 2026-07-28 clients send self-describing
+requests (`server/discover`, per-request `_meta`, no `initialize`); 2025-era
+clients keep the `initialize` handshake and negotiate up to `2025-11-25`
+with unchanged SSE-framed responses. Modern `tools/list` results carry
+`ttlMs: 0` and `cacheScope: "private"` because the list depends on the token
+and the owner's tool switches. Cross-origin browser requests may include
+`MCP-Protocol-Version`, `MCP-Method`, and `MCP-Name` in the preflight.
+The endpoint uses the MCP JSON-RPC response envelope.
 
 DNS-rebinding protection (per the MCP transport spec): a request carrying an
 `Origin` header must present a loopback origin (`http`/`https` on

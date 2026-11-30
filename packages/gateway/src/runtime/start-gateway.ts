@@ -93,6 +93,7 @@ export async function createGatewayRuntime(
       mcpEnabled: env.FORGEBADGER_MCP_ENABLED,
       companionEnabled: env.FORGEBADGER_COMPANION_ENABLED,
       pmAutoDispatchEnabled: env.FORGEBADGER_PROJECT_MANAGER_AUTO_DISPATCH_ENABLED,
+      localSingleUser: env.FORGEBADGER_LOCAL_SINGLE_USER,
       // Builds the DB-backed runtime settings store (settings page) and
       // hot-applies changes; its initial apply also reconciles pre-existing
       // DB overrides over the env values configured above.

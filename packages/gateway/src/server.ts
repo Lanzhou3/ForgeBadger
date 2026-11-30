@@ -32,6 +32,8 @@ import { setFleetDeferredApprovals } from "./services/fleet/fleet-approvals.js";
 import { goalCheckSandboxStartupWarning, setGoalCheckSandboxMode } from "./services/agent/command-sandbox.js";
 import type { GatewayEnv } from "./config/env.js";
 
+import { localConsoleOrigin } from "./lib/request-origin.js";
+import { isAllowedMcpOrigin } from "./routes/mcp.js";
 import { mountRoutes } from "./routes/index.js";
 import { errorHandler } from "./middleware/error-handler.js";
 
@@ -60,6 +62,9 @@ export interface ServerDeps {
   runtimeSettings?: RuntimeSettingsStore | undefined;
   /** Trust forwarding headers from a reverse proxy on this host (FORGEBADGER_TRUST_PROXY). */
   trustProxy?: boolean | undefined;
+  /** Enables loopback-only single-user bootstrap (FORGEBADGER_LOCAL_SINGLE_USER). */
+  localSingleUser?: boolean | undefined;
+  localWebOrigin?: string | undefined;
   /** Optional injected ACP runtime manager (for tests). */
   acpManager?: import("./services/acp/acp-manager.js").AcpRuntimeManager | undefined;
 }
@@ -89,6 +94,7 @@ export interface GatewayAppOptions {
   nativeTelegramIO?: NativeTelegramIO;
   registrationMode?: RegistrationMode | undefined;
   accountRecovery?: LocalAccountRecovery | undefined;
+  localSingleUser?: boolean | undefined;
   runtimeAuthorizationInvalidator?: RuntimeAuthorizationInvalidator | undefined;
   /** Session Server IPC endpoint for WebSocket terminal I/O (required: it is the single terminal backend). */
   sessionServerIpcPath: string;
@@ -128,13 +134,16 @@ export function createServer(deps: ServerDeps): express.Express {
 
   app.use((request, response, next) => {
     const origin = request.headers.origin;
-    if (isAllowedLocalWebOrigin(origin)) {
+    const mcpRequest = deps.mcpEnabled && /^\/mcp(?:\/|$)/i.test(request.path);
+    if (origin && (mcpRequest ? isAllowedMcpOrigin(origin) : isAllowedLocalWebOrigin(origin))) {
       response.setHeader("access-control-allow-origin", origin);
       response.setHeader("vary", "Origin");
     }
     response.setHeader("access-control-allow-methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    response.setHeader("access-control-allow-headers", "authorization,content-type,idempotency-key");
-    if (request.method === "OPTIONS") {
+    response.setHeader("access-control-allow-headers", mcpRequest
+      ? "authorization,content-type,mcp-protocol-version,mcp-method,mcp-name"
+      : "authorization,content-type,idempotency-key");
+    if (request.method === "OPTIONS" && (!mcpRequest || isAllowedMcpOrigin(origin))) {
       response.status(204).end();
       return;
     }
@@ -214,6 +223,7 @@ export function createGatewayApp(options: GatewayAppOptions): GatewayApp {
   const companionHostRuntime = options.companionHostRuntime
     ?? new CompanionHostRuntime(options.db, options.masterKey, options.companionEnabled === true, {}, copilotAgent);
 
+  const localSingleUser = options.localSingleUser ?? options.env?.FORGEBADGER_LOCAL_SINGLE_USER === true;
   const app = createServer({
     db: options.db,
     jwtSecret,
@@ -234,7 +244,11 @@ export function createGatewayApp(options: GatewayAppOptions): GatewayApp {
     mcpEnabled: runtimeSettings?.effective().mcpEnabled ?? options.mcpEnabled,
     companionEnabled: options.companionEnabled,
     runtimeSettings,
-    trustProxy: options.env?.FORGEBADGER_TRUST_PROXY === true
+    trustProxy: options.env?.FORGEBADGER_TRUST_PROXY === true,
+    localSingleUser,
+    localWebOrigin: localSingleUser
+      ? localConsoleOrigin(options.env?.FORGEBADGER_WEB_HOST, Number(options.env?.FORGEBADGER_WEB_PORT ?? 18333))
+      : undefined
   });
 
   const server = createHttpServer(app);
@@ -369,7 +383,7 @@ export function isAllowedLocalWebOrigin(origin: string | undefined): origin is s
     const url = new URL(origin);
     return (
       url.protocol === "http:" &&
-      (url.hostname === "localhost" || url.hostname === "127.0.0.1")
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]")
     );
   } catch {
     return false;

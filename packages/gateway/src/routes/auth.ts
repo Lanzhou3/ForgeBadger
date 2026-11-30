@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {TeamInvitations} from '../services/teams/invitations.js';
 import {CollaborationError} from '../services/collaboration/types.js';
 import {revokeUserCredentials} from '../auth/credential-epoch.js';
@@ -18,7 +19,8 @@ import { AuthInviteRepository } from "../db/repositories/auth-invite-repository.
 import type { User, UserRepository } from "../db/repositories/user-repository.js";
 import type { Database } from "../db/types.js";
 import { createRateLimiter } from "../middleware/rate-limit.js";
-import { isDirectLoopbackRequest } from "../lib/request-origin.js";
+import { ConflictError } from "../middleware/errors.js";
+import { isDirectLoopbackRequest, isLocalBootstrapRequest, localConsoleOrigin } from "../lib/request-origin.js";
 import { redactSensitiveErrorMessage } from "../lib/redaction.js";
 import type { LocalAccountRecovery } from "../services/local-account-recovery.js";
 
@@ -62,6 +64,9 @@ export interface AuthRouterOptions {
    */
   registrationMode?: RegistrationMode | (() => RegistrationMode);
   accountRecovery?: LocalAccountRecovery;
+  /** Allows loopback-only single-user bootstrap (`forgebadger start --local`). */
+  localSingleUser?: boolean;
+  localWebOrigin?: string | undefined;
 }
 
 export function createAuthRouter(
@@ -82,6 +87,64 @@ export function createAuthRouter(
   // account-creation for register. Generous enough for test suites and CI.
   const authLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
   const recoveryLimiter = createRateLimiter({ windowMs: 15 * 60_000, maxRequests: 5 });
+
+  const localWebOrigin = options.localWebOrigin ?? localConsoleOrigin();
+
+  router.get("/bootstrap-status", (req, res) => {
+    const enabled = Boolean(options.localSingleUser && isLocalBootstrapRequest(req, localWebOrigin)
+      && userRepository.count() <= 1);
+    res.set("Cache-Control", "no-store").json({ code: 0, data: { localSingleUser: enabled }, message: "" });
+  });
+
+  router.post("/local-bootstrap", authLimiter, async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (!options.localSingleUser) {
+      res.status(403).json({
+        code: 1,
+        message: "Local single-user mode is not enabled",
+        details: { code: "LOCAL_SINGLE_USER_DISABLED" }
+      });
+      return;
+    }
+    if (!isLocalBootstrapRequest(req, localWebOrigin)) {
+      res.status(403).json({
+        code: 1,
+        message: "Local single-user sign-in requires the configured local console or a direct loopback CLI",
+        details: { code: "LOCAL_SINGLE_USER_LOOPBACK_REQUIRED" }
+      });
+      return;
+    }
+
+    try {
+      const initialPasswordHash = userRepository.count() === 0
+        ? await bcrypt.hash(randomBytes(32).toString("hex"), 10)
+        : undefined;
+      const selectOrCreate = () => {
+        const users = userRepository.list();
+        if (users.length > 1) throw new ConflictError("Multiple accounts exist; sign in with email and password");
+        if (users[0]) return { user: users[0], bootstrapped: false };
+        if (!initialPasswordHash) throw new ConflictError("Local account changed; try signing in again");
+        const user = userRepository.create("local@forgebadger.localhost", initialPasswordHash, { role: "admin" });
+        return { user, bootstrapped: true };
+      };
+      const { user, bootstrapped } = db ? db.transaction(selectOrCreate).immediate() : selectOrCreate();
+      if (user.status !== "active") {
+        res.status(403).json({ code: 1, message: "Account is disabled" });
+        return;
+      }
+      await respondWithCredentials(res, user, jwtSecret, options, req, 200, { bootstrapped });
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        res.status(409).json({
+          code: 1,
+          message: error.message,
+          details: { code: "LOCAL_SINGLE_USER_MULTI_TENANT_CONFLICT" }
+        });
+        return;
+      }
+      next(error);
+    }
+  });
 
   const teamToken=z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
   const invitationError=(res:Response,error:unknown)=>{const typed=error instanceof CollaborationError,invalid=error instanceof z.ZodError;const code=typed?error.code:invalid?'INVALID_INPUT':'TEAM_INVITATION_FAILED';res.status(typed?error.status:invalid?400:409).json({code:1,message:code,details:{code}});};
@@ -113,34 +176,31 @@ export function createAuthRouter(
     }
 
     try {
-      const isFirstUser = userRepository.count() === 0;
-      // The first user bootstraps the instance (and becomes admin) even when
-      // registration is otherwise closed - otherwise a fresh install with
-      // FORGEBADGER_REGISTRATION=off|invite would be permanently locked out.
-      if (!isFirstUser && getRegistrationMode() === "off") {
-        res.status(403).json({ code: 1, message: "Registration is disabled" });
-        return;
-      }
-      const invite = !isFirstUser && getRegistrationMode() === "invite" && db
-        ? requireValidInvite(db, inviteCode)
-        : undefined;
-
-      const existing = userRepository.findByEmail(email);
-      if (existing) {
-        res.status(409).json({ code: 1, message: "Email already registered" });
-        return;
-      }
-
       const passwordHash = await bcrypt.hash(password, 10);
-      const role = isFirstUser ? "admin" : "user";
-      const user = userRepository.create(email, passwordHash, { role });
-      if (invite && db) {
-        new AuthInviteRepository(db).redeem(invite.id, user.id);
-      }
+      const register = () => {
+        // Resolve administrator eligibility and redeem any invite in the same
+        // write transaction as account creation, including during local bootstrap.
+        const isFirstUser = userRepository.count() === 0;
+        const mode = getRegistrationMode();
+        if (!isFirstUser && mode === "off") {
+          throw new RegistrationGateError("Registration is disabled");
+        }
+        const invite = !isFirstUser && mode === "invite" && db
+          ? requireValidInvite(db, inviteCode)
+          : undefined;
+        if (userRepository.findByEmail(email)) {
+          throw new ConflictError("Email already registered");
+        }
+        const user = userRepository.create(email, passwordHash, { role: isFirstUser ? "admin" : "user" });
+        if (invite && db) new AuthInviteRepository(db).redeem(invite.id, user.id);
+        return user;
+      };
+      const user = db ? db.transaction(register).immediate() : register();
 
       await respondWithCredentials(res, user, jwtSecret, options, req, 201);
     } catch (error) {
-      res.status(error instanceof RegistrationGateError ? 403 : 500).json({
+      const status = error instanceof RegistrationGateError ? 403 : error instanceof ConflictError ? 409 : 500;
+      res.status(status).json({
         code: 1,
         message: error instanceof Error ? redactSensitiveErrorMessage(error.message) : "Registration failed"
       });
