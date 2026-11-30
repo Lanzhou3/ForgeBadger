@@ -35,6 +35,8 @@ export interface AgentTool {
   description: string;
   risk: AgentToolRisk;
   requiresApproval: boolean;
+  /** True when completing this tool moves fleet task state (drives the no-progress guard). */
+  stateMoving?: boolean;
   /** Advisory risk classification used by the security policy engine. */
   riskClass?: RiskClass;
   inputSchema: z.ZodType<unknown>;

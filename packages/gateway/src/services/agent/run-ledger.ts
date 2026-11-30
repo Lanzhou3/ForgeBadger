@@ -9,7 +9,7 @@ import { redactAgentText } from "./redaction.js";
 import { runDuration, settleApprovalWait } from './approval-clock.js';
 import { traceRunEvent } from './run-trace.js';
 import { PARENT_CHAIN_MAX_DEPTH, parseRunInput } from './run-authorization.js';
-import { scopeKind, workStore } from './work-store.js';
+import { scopeKind, workStore, loadScope } from '../execution/store.js';
 import { CopilotPreferencesRepository } from "../../db/repositories/copilot-preferences-repository.js";
 export interface TurnInput {
     /** Server-derived conversation project scope plus optional channel authority; historical JSON field name, never accepted from HTTP/model JSON. */
@@ -182,7 +182,7 @@ export class CopilotRunLedger {
             const digest = requestDigest(input);
             if (input.goalId) {
                 // Scope id: a goal or a fleet; either way it must belong to this conversation.
-                const goal = workStore(this.db, this.userId, input.goalId).getGoal(input.goalId);
+                const goal = loadScope(this.db, this.userId, input.goalId);
                 if (!goal || goal.conversation_id !== input.conversationId)
                     throw new AgentError("COPILOT_NOT_FOUND", "Goal not found for this conversation");
             }

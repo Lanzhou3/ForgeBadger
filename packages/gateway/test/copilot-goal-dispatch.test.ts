@@ -17,7 +17,7 @@ import { CopilotConversationLog } from "../src/services/agent/conversation-log.j
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { AgentError } from "../src/services/agent/types.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
+import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";

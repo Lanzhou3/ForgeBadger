@@ -25,13 +25,13 @@ import {
 } from "../src/services/agent/command-sandbox.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 import { runSandboxCommand, sandboxCommandEnv } from "../src/services/agent/goal-sandbox.js";
-import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
+import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/execution/workspace.js";
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry, type AgentToolContext } from "../src/services/agent/tool-registry.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/goal-sandbox.js";
+import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
 

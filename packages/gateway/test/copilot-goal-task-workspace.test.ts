@@ -16,16 +16,16 @@ import type { GoalRow } from "../src/services/agent/goal-store.js";
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
 import { addGitProject, createTestFleet, gitIn as git, insertScopedRun } from "./helpers/fleet-fixture.js";
-import { ensureGoalWorkspace, GOAL_MANAGED_PATHS } from "../src/services/agent/goal-workspace.js";
+import { ensureGoalWorkspace, GOAL_MANAGED_PATHS } from "../src/services/execution/workspace.js";
 import {
   cleanupIntegratedTaskWorkspaces, ensureTaskWorkspace, existingTaskWorkspace, integrateTaskWorkspace, listTaskWorkspaceChanges, listUnintegratedTasks,
   taskWorkspaceState, taskWorkspaceStatus
-} from "../src/services/agent/goal-task-workspace.js";
+} from "../src/services/execution/task-worktree.js";
 import { goalCheckSandboxCapability, prepareCheckSandbox, stateRootOf } from "../src/services/agent/command-sandbox.js";
 import { runSandboxCommand, sandboxCommandEnv } from "../src/services/agent/goal-sandbox.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/goal-sandbox.js";
-import { createGoalIntegrateTools } from "../src/services/agent/tools/goal-integrate.js";
-import { createGoalTools } from "../src/services/agent/tools/goals.js";
+import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createGoalIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
+import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
 import { CODING_READS, GOAL_TOOLS } from "../src/services/agent/tool-surface.js";
 import { GOAL_GRANT_TOOLS } from "../src/services/agent/goal-grants.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";

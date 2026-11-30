@@ -3,12 +3,13 @@ import type { Database } from '../../../db/types.js';
 import { ProjectRepository } from '../../../db/repositories/project-repository.js';
 import { AgentError } from '../types.js';
 import type { GoalRow, GoalTaskRow } from '../goal-store.js';
-import { isFleetStore, workStore } from '../work-store.js';
+import { isFleetStore, workStore, loadScope } from '../../execution/store.js';
+import type { Scope } from '../../execution/scope.js';
 import { assertFleetChangesInScope, assertScopeTaskOpen, findModifiedVerifySurfacePaths } from '../../fleet/fleet-dispatch.js';
-import { ensureGoalWorkspace } from '../goal-workspace.js';
-import { hasAvailableCrossCliReviewer, readReviewState, writerAdapterOf } from '../goal-review.js';
-import { ensureTaskWorkspace, integrateTaskWorkspace, listTaskWorkspaceChanges, sharedTreeWriters, taskWorkspaceIdentity, taskWorkspaceState, taskWorktreeExists } from '../goal-task-workspace.js';
-import { goalIdForRun } from './goals.js';
+import { ensureGoalWorkspace } from '../../execution/workspace.js';
+import { hasAvailableCrossCliReviewer, readReviewState, writerAdapterOf } from '../../execution/review.js';
+import { ensureTaskWorkspace, integrateTaskWorkspace, listTaskWorkspaceChanges, sharedTreeWriters, taskWorkspaceIdentity, taskWorkspaceState, taskWorktreeExists } from '../../execution/task-worktree.js';
+import { goalIdForRun } from './fleet-task-tool.js';
 import type { AgentTool } from '../tool-registry.js';
 
 /**
@@ -26,6 +27,7 @@ const integrateInput = z.object({ taskId: z.string().trim().min(1).max(128) }).s
 export function createGoalIntegrateTools(): AgentTool[] {
   return [{
     name: 'fleet_integrate_task',
+    stateMoving: true,
     description: 'Merge a parallel task\'s worktree into the fleet branch after its verifyCommand passed there (fleet_run_checks with taskId). Serialized and never overwrites: on a conflict nothing changes and the error lists the files; re-dispatch the member to merge the fleet branch into its task branch and re-verify, or integrate in another order. Such a task cannot pass before it is integrated; the project is untouched until the owner merges. 把任务 worktree 并入舰队分支。',
     risk: 'read',
     requiresApproval: false,
@@ -35,7 +37,7 @@ export function createGoalIntegrateTools(): AgentTool[] {
       const goalId = goalIdForRun(context);
       const { taskId } = integrateInput.parse(input);
       const store = workStore(db, context.userId, goalId);
-      const goal = store.getGoal(goalId);
+      const goal = loadScope(db, context.userId, goalId);
       if (!goal?.project_id) throw new AgentError('COPILOT_GOAL_PROJECT_REQUIRED', 'This goal has no project; task integration is unavailable');
       const task = store.listTasks(goalId).find(entry => entry.id === taskId);
       if (!task) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
@@ -43,7 +45,7 @@ export function createGoalIntegrateTools(): AgentTool[] {
       const project = new ProjectRepository(db, context.userId).getById(goal.project_id);
       if (!project) throw new AgentError('COPILOT_PROJECT_NOT_FOUND', 'Goal project no longer exists');
       await ensureGoalWorkspace(db, context.userId, goal, project);
-      const fresh = store.getGoal(goalId)!;
+      const fresh = loadScope(db, context.userId, goalId)!;
       await assertReady(db, context.userId, fresh, task);
       let modifiedVerifyFiles: string[] = [];
       let verifySurfaceWarning: string | undefined;
@@ -102,7 +104,7 @@ function verifiedTree(evidence: string | null): string | undefined {
   return matches.at(-1)?.[1];
 }
 
-async function assertReady(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow): Promise<void> {
+async function assertReady(db: Database, userId: string, goal: Scope, task: GoalTaskRow): Promise<void> {
   const notReady = (message: string) => new AgentError('COPILOT_GOAL_TASK_NOT_READY', message);
   if (task.status === 'cancelled') throw new AgentError('COPILOT_GOAL_TASK_CANCELLED', `Task '${task.description}' was cancelled; it cannot be integrated`);
   if (await taskWorkspaceState(db, goal, task.id) === 'none')

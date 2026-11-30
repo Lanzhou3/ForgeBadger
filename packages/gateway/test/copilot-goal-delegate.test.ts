@@ -10,7 +10,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
-import { goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
+import { goalWorktreeBase } from "../src/services/execution/workspace.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet } from "./helpers/fleet-fixture.js";
 import { computeToolSurface } from "../src/services/agent/tool-surface.js";

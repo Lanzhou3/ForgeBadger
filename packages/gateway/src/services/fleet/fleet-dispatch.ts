@@ -1,12 +1,15 @@
+import type { Scope } from '../execution/scope.js';
 import { execFileSync } from 'node:child_process';
 import type { Database } from '../../db/types.js';
 import type { InMemorySessionManager } from '../session-manager.js';
-import type { GoalRow } from '../agent/goal-store.js';
-import { taskWorktreeDirFor, taskWorkspaceStatus } from '../agent/goal-task-workspace.js';
-import { GOAL_MANAGED_PATHS } from '../agent/goal-workspace.js';
+import { taskWorktreeDirFor, taskWorkspaceStatus } from '../execution/task-worktree.js';
+import { GOAL_MANAGED_PATHS } from '../execution/workspace.js';
 import { AgentError } from '../agent/types.js';
-import { isFleetStore, type WorkStore } from '../agent/work-store.js';
+import { isFleetStore, type WorkStore } from '../execution/store.js';
 import { FleetNotes } from './fleet-notes.js';
+import { FLEET_LIMITS } from './fleet-defaults.js';
+import { scopeOfFleet } from '../execution/scope.js';
+import { cachedTaskWorkspaceStatus } from '../execution/read-cache.js';
 import { parseFileScope, type FleetStore, type FleetTaskRow } from './fleet-store.js';
 
 /**
@@ -24,7 +27,7 @@ import { parseFileScope, type FleetStore, type FleetTaskRow } from './fleet-stor
 const GIT_SAFETY_ARGS = ['-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
   '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'core.quotepath=false'];
 const COMMIT_HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
-const MAX_CONCURRENT_FILES = 20;
+const MAX_CONCURRENT_FILES = FLEET_LIMITS.maxConcurrentFiles;
 
 const VERIFY_SURFACE_PATTERNS = [
   /(?:^|\/)package\.json$/i,
@@ -110,7 +113,7 @@ export function assertScopeTaskOpen(store: WorkStore, scopeId: string, taskId: s
 export async function assertNoFileScopeOverlap(db: Database, store: FleetStore, fleetId: string, task: FleetTaskRow): Promise<void> {
   const mine = parseFileScope(task.file_scope_json);
   if (!mine.length) return;
-  const goal = store.getGoal(fleetId);
+  const goal = (() => { const fleet = store.getFleet(fleetId); return fleet ? scopeOfFleet(fleet) : undefined; })();
   for (const other of store.listTasks(fleetId)) {
     if (other.id === task.id) continue;
     if ((other.status === 'passes' || other.status === 'cancelled') && other.dispatch_status !== 'running') continue;
@@ -123,7 +126,7 @@ export async function assertNoFileScopeOverlap(db: Database, store: FleetStore, 
         `Task #${task.seq}'s file scope overlaps running task #${other.seq} (${other.id}): ${conflicts.slice(0, 10).join(', ')}; wait for it to finish, or narrow the scopes`);
     }
     if (goal?.workspace_kind === 'worktree' && other.status !== 'passes' && other.status !== 'cancelled') {
-      const ws = await taskWorkspaceStatus(db, goal, other.id);
+      const ws = await cachedTaskWorkspaceStatus(db, goal, other.id, taskWorkspaceStatus);
       if ((ws.exists || ws.lost) && !ws.integrated) {
         throw new AgentError('COPILOT_GOAL_SCOPE_OVERLAP',
           `Task #${task.seq}'s file scope overlaps unintegrated task #${other.seq} (${other.id}): ${conflicts.slice(0, 10).join(', ')}; integrate or cancel it first, or narrow the scopes`);
@@ -144,7 +147,7 @@ export function assertFleetChangesInScope(task: FleetTaskRow, changedPaths: read
 }
 
 /** Best-effort list of files integrated into the fleet branch after this task worktree forked. */
-export function recentFleetIntegrationFiles(goal: GoalRow | undefined, taskId: string): string[] {
+export function recentFleetIntegrationFiles(goal: Scope | undefined, taskId: string): string[] {
   if (!goal || goal.workspace_kind !== 'worktree' || !goal.workspace_branch) return [];
   const directory = taskWorktreeDirFor(goal, taskId);
   if (!directory) return [];
@@ -163,7 +166,7 @@ export function recentFleetIntegrationFiles(goal: GoalRow | undefined, taskId: s
 }
 
 /** Memo (after the role preamble) and concurrent integration lines appended to a fleet member's instructions; the file scope is in the task brief (fleet-brief.ts). */
-export function fleetDispatchNotes(db: Database, userId: string, fleetId: string, task: FleetTaskRow, memberId: string | undefined, goal?: GoalRow): string {
+export function fleetDispatchNotes(db: Database, userId: string, fleetId: string, task: FleetTaskRow, memberId: string | undefined, goal?: Scope): string {
   let text = '';
   const memo = memberId ? new FleetNotes(db, userId).memberMemo(fleetId, memberId) : undefined;
   if (memo) {

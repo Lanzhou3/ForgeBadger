@@ -8,10 +8,12 @@ import {
   forkGoalTaskWorktree, goalTaskBranchExists, goalTaskBranchIntegrated, goalTaskBranchName, GoalTaskConflictError, goalTaskTreeIdentity,
   inspectGoalTaskWorktree, integrateGoalTaskWorktree, listGoalTaskWorktreeChanges, removeIntegratedGoalTaskWorktree, restoreGoalTaskWorktree, type GoalWorktreeChange
 } from '../collaboration/git-workspaces.js';
-import type { GoalRow, GoalTaskRow } from './goal-store.js';
-import { workStore } from './work-store.js';
-import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase, type GoalWorkspace } from './goal-workspace.js';
-import { AgentError } from './types.js';
+import type { GoalTaskRow } from '../agent/goal-store.js';
+import type { Scope } from '../execution/scope.js';
+import { workStore, loadScope } from './store.js';
+import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase, type GoalWorkspace } from './workspace.js';
+import { AgentError } from '../agent/types.js';
+import { invalidateFleetWorktrees } from './read-cache.js';
 
 /**
  * Per-task git worktrees for parallel writers. A task worktree lives at
@@ -37,14 +39,14 @@ function unavailable(message: string): AgentError {
 }
 
 /** Derived location for a task worktree, or undefined when the goal cannot have one (copy workspace, malformed ids). */
-function taskWorktreeLocation(db: Database, goal: GoalRow, taskId: string): { root: string; path: string } | undefined {
+function taskWorktreeLocation(db: Database, goal: Scope, taskId: string): { root: string; path: string } | undefined {
   if (goal.workspace_kind !== 'worktree' || !goal.workspace_branch || !UUID.test(goal.id) || !UUID.test(taskId)) return undefined;
   const root = path.join(goalWorktreeBase(db), `${TASKS_DIR_PREFIX}${goal.id}`);
   return { root, path: path.join(root, taskId) };
 }
 
 /** Same derived path without a database handle (report path); the goal worktree must sit at `<base>/<goalId>`. */
-export function taskWorktreeDirFor(goal: GoalRow, taskId: string): string | undefined {
+export function taskWorktreeDirFor(goal: Scope, taskId: string): string | undefined {
   if (goal.workspace_kind !== 'worktree' || !goal.workspace_path || !UUID.test(goal.id) || !UUID.test(taskId)) return undefined;
   if (path.basename(goal.workspace_path) !== goal.id) return undefined;
   const directory = path.join(path.dirname(goal.workspace_path), `${TASKS_DIR_PREFIX}${goal.id}`, taskId);
@@ -56,37 +58,37 @@ function isLinkedWorktree(directory: string): boolean {
   catch { return false; }
 }
 
-function asWorkspace(goal: GoalRow, taskId: string, directory: string): GoalWorkspace {
+function asWorkspace(goal: Scope, taskId: string, directory: string): GoalWorkspace {
   return { kind: 'worktree', path: directory, branch: goalTaskBranchName(taskId), targetBranch: goal.workspace_branch! };
 }
 
 /** Sync disk-only check without task ownership validation; for callers that already iterate the goal's own tasks. */
-export function taskWorktreeExists(db: Database, goal: GoalRow, taskId: string): boolean {
+export function taskWorktreeExists(db: Database, goal: Scope, taskId: string): boolean {
   const location = taskWorktreeLocation(db, goal, taskId);
   return !!location && isLinkedWorktree(location.path);
 }
 
 /** The task's worktree when it exists on disk; a task id that is not a task of this goal never resolves. */
-export function existingTaskWorkspace(db: Database, goal: GoalRow, taskId: string): GoalWorkspace | undefined {
+export function existingTaskWorkspace(db: Database, goal: Scope, taskId: string): GoalWorkspace | undefined {
   const location = taskWorktreeLocation(db, goal, taskId);
   if (!location || !isLinkedWorktree(location.path)) return undefined;
   if (!workStore(db, goal.user_id, goal.id).listTasks(goal.id).some(task => task.id === taskId)) return undefined;
   return asWorkspace(goal, taskId, location.path);
 }
 
-function goalTrees(goal: GoalRow): { goalPath: string; goalBranch: string } {
+function goalTrees(goal: Scope): { goalPath: string; goalBranch: string } {
   if (goal.workspace_kind !== 'worktree' || !goal.workspace_path || !goal.workspace_branch)
     throw unavailable('Task worktrees need a git-backed goal workspace; this goal uses a copy workspace');
   return { goalPath: goal.workspace_path, goalBranch: goal.workspace_branch };
 }
 
-function isTaskOfGoal(db: Database, goal: GoalRow, taskId: string): boolean {
+function isTaskOfGoal(db: Database, goal: Scope, taskId: string): boolean {
   return workStore(db, goal.user_id, goal.id).listTasks(goal.id).some(task => task.id === taskId);
 }
 
-function assertGoalTask(db: Database, userId: string, goalId: string, taskId: string): GoalRow {
+function assertGoalTask(db: Database, userId: string, goalId: string, taskId: string): Scope {
   const store = workStore(db, userId, goalId);
-  const goal = store.getGoal(goalId);
+  const goal = loadScope(db, userId, goalId);
   if (!goal || !store.listTasks(goalId).some(task => task.id === taskId)) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
   if (!UUID.test(taskId)) throw unavailable('Task id is not a valid UUID');
   return goal;
@@ -99,7 +101,7 @@ function assertGoalTask(db: Database, userId: string, goalId: string, taskId: st
  */
 export type TaskWorkspaceState = 'none' | 'present' | 'lost';
 
-export async function taskWorkspaceState(db: Database, goal: GoalRow, taskId: string): Promise<TaskWorkspaceState> {
+export async function taskWorkspaceState(db: Database, goal: Scope, taskId: string): Promise<TaskWorkspaceState> {
   const location = taskWorktreeLocation(db, goal, taskId);
   if (!location) return 'none';
   if (isLinkedWorktree(location.path)) return isTaskOfGoal(db, goal, taskId) ? 'present' : 'none';
@@ -110,7 +112,7 @@ export async function taskWorkspaceState(db: Database, goal: GoalRow, taskId: st
 
 
 /** Running dispatches whose CLI session works in the shared goal tree (one writer allowed there). */
-export function sharedTreeWriters(db: Database, goal: GoalRow): GoalTaskRow[] {
+export function sharedTreeWriters(db: Database, goal: Scope): GoalTaskRow[] {
   if (!goal.workspace_path) return [];
   const sessions = new SessionRepository(db, goal.user_id);
   return workStore(db, goal.user_id, goal.id).listTasks(goal.id).filter(task => {
@@ -121,19 +123,19 @@ export function sharedTreeWriters(db: Database, goal: GoalRow): GoalTaskRow[] {
 }
 
 /** Goal-tree checkpoints would capture a shared-tree CLI's half-done edits: wait instead. */
-function assertNoSharedWriter(db: Database, goal: GoalRow): void {
+function assertNoSharedWriter(db: Database, goal: Scope): void {
   const writer = sharedTreeWriters(db, goal)[0];
   if (writer) throw new AgentError('COPILOT_GOAL_INPUT_INVALID',
     `Task '${writer.id}' is still writing in the shared goal tree; wait for it to finish before forking or integrating task worktrees`);
 }
 
-function journalRecovered(db: Database, goal: GoalRow, recovered: string[]): void {
+function journalRecovered(db: Database, goal: Scope, recovered: string[]): void {
   if (!recovered.length) return;
   workStore(db, goal.user_id, goal.id).appendJournal(goal.id, null,
     `Aborted an unfinished merge left in the ${recovered.join(' and ')} worktree (probably a crash); the tree was reset to its pre-merge state.`);
 }
 
-async function forkTaskWorkspace(db: Database, goal: GoalRow, taskId: string): Promise<GoalWorkspace> {
+async function forkTaskWorkspace(db: Database, goal: Scope, taskId: string): Promise<GoalWorkspace> {
   const location = taskWorktreeLocation(db, goal, taskId);
   if (!location) throw unavailable('Task worktrees need a git-backed goal workspace; this goal uses a copy workspace');
   assertNoSharedWriter(db, goal);
@@ -151,7 +153,7 @@ async function forkTaskWorkspace(db: Database, goal: GoalRow, taskId: string): P
   }
 }
 
-async function restoreTaskWorkspace(db: Database, goal: GoalRow, taskId: string): Promise<GoalWorkspace> {
+async function restoreTaskWorkspace(db: Database, goal: Scope, taskId: string): Promise<GoalWorkspace> {
   const location = taskWorktreeLocation(db, goal, taskId);
   if (!location) throw unavailable('Task worktrees need a git-backed goal workspace; this goal uses a copy workspace');
   fs.mkdirSync(location.root, { recursive: true, mode: 0o700 });
@@ -168,7 +170,7 @@ async function restoreTaskWorkspace(db: Database, goal: GoalRow, taskId: string)
  * worktree. Creation is single-flight per task; pending goal-tree edits are
  * checkpoint-committed so the fork includes them (CLI hook files excluded).
  */
-export async function ensureTaskWorkspace(db: Database, userId: string, goal: GoalRow, taskId: string): Promise<GoalWorkspace> {
+export async function ensureTaskWorkspace(db: Database, userId: string, goal: Scope, taskId: string): Promise<GoalWorkspace> {
   const fresh = assertGoalTask(db, userId, goal.id, taskId);
   const state = await taskWorkspaceState(db, fresh, taskId);
   if (state === 'present') {
@@ -183,7 +185,7 @@ export async function ensureTaskWorkspace(db: Database, userId: string, goal: Go
   return pending;
 }
 
-function treesOf(db: Database, goal: GoalRow, taskId: string): { goalPath: string; goalBranch: string; taskPath: string; taskBranch: string } {
+function treesOf(db: Database, goal: Scope, taskId: string): { goalPath: string; goalBranch: string; taskPath: string; taskBranch: string } {
   const workspace = existingTaskWorkspace(db, goal, taskId);
   if (!workspace) throw unavailable('This task has no worktree');
   return { ...goalTrees(goal), taskPath: workspace.path, taskBranch: workspace.branch! };
@@ -193,7 +195,7 @@ function treesOf(db: Database, goal: GoalRow, taskId: string): { goalPath: strin
 export interface TaskWorkspaceStatus { exists: boolean; dirty: boolean; integrated: boolean; lost?: true }
 
 /** integrated = no uncommitted non-managed edits and the task HEAD is contained in the goal branch. */
-export async function taskWorkspaceStatus(db: Database, goal: GoalRow, taskId: string): Promise<TaskWorkspaceStatus> {
+export async function taskWorkspaceStatus(db: Database, goal: Scope, taskId: string): Promise<TaskWorkspaceStatus> {
   const state = await taskWorkspaceState(db, goal, taskId);
   if (state === 'none') return { exists: false, dirty: false, integrated: false };
   try {
@@ -209,14 +211,14 @@ export async function taskWorkspaceStatus(db: Database, goal: GoalRow, taskId: s
 }
 
 /** Content hash of the task tree right now; recorded with a verification and compared before integrating. */
-export async function taskWorkspaceIdentity(db: Database, goal: GoalRow, taskId: string): Promise<string> {
+export async function taskWorkspaceIdentity(db: Database, goal: Scope, taskId: string): Promise<string> {
   try { return await goalTaskTreeIdentity({ ...treesOf(db, goal, taskId), excludePaths: GOAL_MANAGED_PATHS }); }
   catch (error) { throw goalGitError(error, 'COPILOT_GOAL_WORKSPACE_FAILED', 'Could not fingerprint the task worktree'); }
 }
 
 export interface TaskIntegration { commit: string; changes: GoalWorktreeChange[] }
 
-export async function integrateTaskWorkspace(db: Database, userId: string, goal: GoalRow, taskId: string): Promise<TaskIntegration> {
+export async function integrateTaskWorkspace(db: Database, userId: string, goal: Scope, taskId: string): Promise<TaskIntegration> {
   const fresh = assertGoalTask(db, userId, goal.id, taskId);
   assertNoSharedWriter(db, fresh);
   if (await taskWorkspaceState(db, fresh, taskId) === 'lost') await ensureTaskWorkspace(db, userId, fresh, taskId);
@@ -225,6 +227,8 @@ export async function integrateTaskWorkspace(db: Database, userId: string, goal:
       ...treesOf(db, fresh, taskId), message: `goal: integrate task ${taskId}\n\nForgeBadger Copilot goal ${goal.id}`, excludePaths: GOAL_MANAGED_PATHS
     });
     journalRecovered(db, fresh, result.recovered);
+    // The integration moved the fleet branch and can drop a task worktree: drop cached readings.
+    invalidateFleetWorktrees(db, goal.id);
     return { commit: result.commit, changes: result.changes };
   } catch (error) {
     if (error instanceof GoalTaskConflictError) {
@@ -238,13 +242,13 @@ export async function integrateTaskWorkspace(db: Database, userId: string, goal:
 }
 
 /** Task tree vs. its fork point with the goal branch (committed + uncommitted + untracked, managed hook files excluded). */
-export async function listTaskWorkspaceChanges(db: Database, goal: GoalRow, taskId: string): Promise<GoalWorktreeChange[]> {
+export async function listTaskWorkspaceChanges(db: Database, goal: Scope, taskId: string): Promise<GoalWorktreeChange[]> {
   try { return await listGoalTaskWorktreeChanges({ ...treesOf(db, goal, taskId), excludePaths: GOAL_MANAGED_PATHS }); }
   catch (error) { throw goalGitError(error, 'COPILOT_GOAL_WORKSPACE_FAILED', 'Could not read the task worktree changes'); }
 }
 
 /** Non-cancelled tasks whose own worktree holds work that is not in the goal branch yet (inspection failures count as unintegrated). */
-export async function listUnintegratedTasks(db: Database, goal: GoalRow): Promise<Array<{ taskId: string; description: string }>> {
+export async function listUnintegratedTasks(db: Database, goal: Scope): Promise<Array<{ taskId: string; description: string }>> {
   if (goal.workspace_kind !== 'worktree') return [];
   const result: Array<{ taskId: string; description: string }> = [];
   for (const task of workStore(db, goal.user_id, goal.id).listTasks(goal.id)) {
@@ -281,7 +285,7 @@ async function stopSessionsIn(db: Database, sessionManager: InMemorySessionManag
  * in the goal branch, stopping the member session that still sits in it. Never
  * throws and never removes unintegrated or uncommitted work.
  */
-export async function cleanupIntegratedTaskWorkspaces(db: Database, deps: { sessionManager?: InMemorySessionManager | undefined }, userId: string, goal: GoalRow): Promise<{ removed: string[]; kept: string[] }> {
+export async function cleanupIntegratedTaskWorkspaces(db: Database, deps: { sessionManager?: InMemorySessionManager | undefined }, userId: string, goal: Scope): Promise<{ removed: string[]; kept: string[] }> {
   const result = { removed: [] as string[], kept: [] as string[] };
   if (goal.workspace_kind !== 'worktree' || !goal.workspace_path || !goal.workspace_branch) return result;
   const store = workStore(db, userId, goal.id);

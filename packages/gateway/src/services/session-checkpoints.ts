@@ -4,7 +4,7 @@ import path from "node:path";
 import { canUseProjectPath } from "../db/repositories/managed-project-access.js";
 import type { Session } from "../db/repositories/session-repository.js";
 import type { Database } from "../db/types.js";
-import { GOAL_MANAGED_PATHS } from "./agent/goal-workspace.js";
+import { GOAL_MANAGED_PATHS } from "./execution/workspace.js";
 import {
   createWorkspaceCheckpoint,
   listWorkspaceCheckpoints,

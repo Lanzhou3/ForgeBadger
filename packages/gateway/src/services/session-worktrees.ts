@@ -7,7 +7,7 @@ import type { Session } from "../db/repositories/session-repository.js";
 import type { Database } from "../db/types.js";
 import { safeResolve } from "../lib/safe-resolve.js";
 import { goalSandboxBase } from "./agent/goal-sandbox.js";
-import { GOAL_MANAGED_PATHS } from "./agent/goal-workspace.js";
+import { GOAL_MANAGED_PATHS } from "./execution/workspace.js";
 import {
   commitSessionWorktree,
   integrateSessionWorktree,

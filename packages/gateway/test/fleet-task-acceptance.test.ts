@@ -6,11 +6,11 @@ import { after, beforeEach, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
-import { reviewInstructions } from "../src/services/agent/goal-review.js";
+import { reviewInstructions } from "../src/services/execution/review.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
-import { createGoalTools } from "../src/services/agent/tools/goals.js";
+import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
 import { reportFormat, taskBrief } from "../src/services/fleet/fleet-brief.js";

@@ -8,12 +8,14 @@ import type { InMemorySessionManager } from '../session-manager.js';
 import { cliText } from '../notifications/cli-observation.js';
 import { PROGRAMMATIC_SUBMIT_ADAPTERS } from '../programmatic-terminal-submit.js';
 import { createGoalReviewCheckout, readGoalReviewDiff, removeGoalReviewCheckout, type GoalReviewCheckout } from '../collaboration/git-workspaces.js';
-import type { GoalRow, GoalTaskRow } from './goal-store.js';
-import { workStore } from './work-store.js';
-import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase } from './goal-workspace.js';
-import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from './goal-task-workspace.js';
-import { enabledReviewerMembers, type TeamMember } from './team-roster.js';
-import { AgentError } from './types.js';
+import type { GoalTaskRow } from '../agent/goal-store.js';
+import type { Scope } from '../execution/scope.js';
+import { workStore, loadScope } from './store.js';
+import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase } from './workspace.js';
+import { invalidateReviewTaskIds } from './read-cache.js';
+import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from './task-worktree.js';
+import { enabledReviewerMembers, type TeamMember } from '../agent/team-roster.js';
+import { AgentError } from '../agent/types.js';
 import { parseAcceptance } from '../fleet/fleet-store.js';
 
 /**
@@ -187,7 +189,7 @@ export function reviewTaskIdsOnDisk(db: Database, goalId: string): string[] {
 
 export interface PreparedReview { state: ReviewState; attempt: number; checkout: GoalReviewCheckout; scope: 'task' | 'goal'; diffFile: boolean; changedFiles: number }
 
-function assertReviewable(goal: GoalRow, task: GoalTaskRow, state: ReviewState): void {
+function assertReviewable(goal: Scope, task: GoalTaskRow, state: ReviewState): void {
   const notReady = (message: string) => new AgentError('COPILOT_GOAL_TASK_NOT_READY', message);
   if (task.status === 'cancelled') throw new AgentError('COPILOT_GOAL_TASK_CANCELLED', `Task '${task.description}' was cancelled; it cannot be reviewed`);
   if (goal.workspace_kind !== 'worktree' || !goal.workspace_path || !goal.workspace_branch)
@@ -205,7 +207,7 @@ function assertReviewable(goal: GoalRow, task: GoalTaskRow, state: ReviewState):
  * it. Nothing is recorded yet; the caller records the attempt once a reviewer
  * session exists, or discards the checkout.
  */
-export async function prepareReview(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow): Promise<PreparedReview> {
+export async function prepareReview(db: Database, userId: string, goal: Scope, task: GoalTaskRow): Promise<PreparedReview> {
   const state = readReviewState(db, goal.id, task.id);
   assertReviewable(goal, task, state);
   const root = reviewsRoot(db, goal.id);
@@ -245,7 +247,7 @@ export async function prepareReview(db: Database, userId: string, goal: GoalRow,
   }
 }
 
-export async function discardReviewCheckout(db: Database, goal: GoalRow, taskId: string, attempt: number): Promise<void> {
+export async function discardReviewCheckout(db: Database, goal: Scope, taskId: string, attempt: number): Promise<void> {
   const root = reviewsRoot(db, goal.id);
   if (!root || !goal.workspace_path || !fs.existsSync(root)) return;
   try { await removeGoalReviewCheckout({ goalPath: goal.workspace_path, workspacesRoot: fs.realpathSync(root), name: checkoutName(taskId, attempt) }); }
@@ -259,6 +261,7 @@ export function recordReviewStarted(db: Database, goalId: string, prepared: Prep
     startedAt: Date.now(), settledAt: null, report: null
   };
   writeReviewState(db, goalId, { ...prepared.state, attempts: [...prepared.state.attempts, entry] });
+  invalidateReviewTaskIds(db, goalId);
   return entry;
 }
 
@@ -413,7 +416,7 @@ export function cleanupReview(db: Database, deps: ReviewCleanupDeps, userId: str
       await deps.sessionManager.stopSession(attempt.sessionId, runtimeName, userId);
       if (db.open) sessions.update(attempt.sessionId, { status: 'exited', attachToken: '', runtimeSessionName: null, lastActive: new Date() });
     }
-    const goal = db.open ? workStore(db, userId, goalId).getGoal(goalId) : undefined;
+    const goal = db.open ? loadScope(db, userId, goalId) : undefined;
     if (goal) await discardReviewCheckout(db, goal, taskId, attempt.attempt);
   })().catch(() => undefined).finally(() => { cleaning.delete(key); });
 }

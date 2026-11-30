@@ -14,7 +14,7 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 import { AgentError } from "../src/services/agent/types.js";
-import { isFleetStore, scopeKind, workStore } from "../src/services/agent/work-store.js";
+import { isFleetStore, scopeKind, workStore } from "../src/services/execution/store.js";
 import { FleetStore, normalizeFileScope, parseFileScope } from "../src/services/fleet/fleet-store.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-store-state-")));
@@ -132,12 +132,12 @@ describe("FleetStore", () => {
     assert.equal(f.store.recentJournal(fleet.id).length, 1);
   });
 
-  it("projects onto goal rows so goal execution code reads it", () => {
+  it("loads as an execution scope without pretending to be a goal row", () => {
     const f = tracked(fixture());
     const fleet = f.store.createFleet({ projectId: f.projectId, instructions: "standing orders" });
     const goal = f.store.getGoal(fleet.id)!;
-    assert.deepEqual([goal.id, goal.spec, goal.status, goal.blocked_reason, goal.pending_question, goal.completed_at, goal.project_id, goal.conversation_id],
-      [fleet.id, "standing orders", "active", null, null, null, f.projectId, fleet.conversation_id]);
+    assert.deepEqual([goal.id, goal.spec, goal.status, goal.project_id, goal.conversation_id, goal.workspace_kind],
+      [fleet.id, "standing orders", "active", f.projectId, fleet.conversation_id, null]);
     const [task] = f.store.addTasks(fleet.id, [{ description: "Lead task", verifyCommand: "make check" }]);
     assert.deepEqual([task!.goal_id, task!.fleet_id, task!.seq, task!.created_by, task!.verify_command], [fleet.id, fleet.id, 1, "lead", "make check"]);
   });

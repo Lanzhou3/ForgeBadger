@@ -8,8 +8,8 @@ import Database from "better-sqlite3";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
-import { createGoalTools } from "../src/services/agent/tools/goals.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
+import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { computeToolSurface } from "../src/services/agent/tool-surface.js";

@@ -12,7 +12,7 @@ import { getAdapterLaunchStatus } from "./adapter-discovery.js";
 import { readGitHeadCommit } from "./collaboration/git-workspaces.js";
 import type { ForgeBadgerEventBus } from "./event-bus.js";
 import { getProjectGitChanges } from "./project-git.js";
-import { GOAL_MANAGED_PATHS } from "./agent/goal-workspace.js";
+import { GOAL_MANAGED_PATHS } from "./execution/workspace.js";
 import { PROGRAMMATIC_SUBMIT_ADAPTERS } from "./programmatic-terminal-submit.js";
 import { createLaunchPlan, normalizeAdapter, prepareAdapterLaunchExtras } from "./session-launch-plan.js";
 import type { InMemorySessionManager } from "./session-manager.js";

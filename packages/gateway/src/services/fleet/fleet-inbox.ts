@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/types.js';
-import { readReviewState, reviewTaskIdsOnDisk, type ReviewAttempt } from '../agent/goal-review.js';
+import { readReviewState, reviewTaskIdsOnDisk, type ReviewAttempt } from '../execution/review.js';
+import { cachedReviewTaskIds } from '../execution/read-cache.js';
 import { AgentError } from '../agent/types.js';
 import { FleetStore } from './fleet-store.js';
+import { FLEET_LIMITS } from './fleet-defaults.js';
 
 /**
  * The fleet lead's inbox (spec §3.1): every wake-up reason is a row in
@@ -22,7 +24,7 @@ export const FLEET_EVENT_KINDS = ['task_added', 'owner_message', 'hold_answered'
 export type FleetEventKind = (typeof FLEET_EVENT_KINDS)[number];
 export type FleetEventStatus = 'pending' | 'claimed' | 'done' | 'failed';
 
-export const MAX_EVENT_ATTEMPTS = 3;
+export const MAX_EVENT_ATTEMPTS = FLEET_LIMITS.maxEventAttempts;
 export const EVENT_BATCH_SIZE = 20;
 const MAX_DEDUPE_KEY = 300;
 /**
@@ -239,7 +241,7 @@ function knownReviewSet(db: Database): Set<string> {
  * worker's periodic pass, so a review settled by either path wakes the lead once.
  */
 export function enqueueSettledFleetReviews(db: Database, userId: string, fleetId: string, options: { unresolvedOnly?: boolean } = {}): number {
-  const taskIds = reviewTaskIdsOnDisk(db, fleetId);
+  const taskIds = cachedReviewTaskIds(db, fleetId, reviewTaskIdsOnDisk);
   if (!taskIds.length) return 0;
   const store = new FleetStore(db, userId);
   if (!store.getFleet(fleetId)) return 0;

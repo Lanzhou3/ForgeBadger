@@ -17,15 +17,15 @@ import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
 import { enqueueSettledFleetReviews } from "../src/services/fleet/fleet-inbox.js";
 import { addGitProject, createTestFleet, gitIn as git, insertScopedRun } from "./helpers/fleet-fixture.js";
-import { ensureGoalWorkspace } from "../src/services/agent/goal-workspace.js";
-import { ensureTaskWorkspace } from "../src/services/agent/goal-task-workspace.js";
+import { ensureGoalWorkspace } from "../src/services/execution/workspace.js";
+import { ensureTaskWorkspace } from "../src/services/execution/task-worktree.js";
 import {
   awaitingReviews, MAX_REVIEW_ATTEMPTS, parseReviewReport, readReviewState, REVIEW_DIFF_FILE, REVIEW_REPORT_FILE, REVIEW_REPORT_TIMEOUT_MS, settleGoalReviewFromHook
-} from "../src/services/agent/goal-review.js";
-import { goalTeamView } from "../src/services/agent/goal-team-view.js";
-import { createGoalReviewTools } from "../src/services/agent/tools/goal-review.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
-import { createGoalTools } from "../src/services/agent/tools/goals.js";
+} from "../src/services/execution/review.js";
+import { goalTeamView } from "../src/services/execution/team-view.js";
+import { createGoalReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
+import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
 import { CODING_READS, GOAL_TOOLS } from "../src/services/agent/tool-surface.js";
 import { GOAL_GRANT_TOOLS } from "../src/services/agent/goal-grants.js";
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";

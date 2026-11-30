@@ -8,10 +8,12 @@ import {
   GOAL_TASK_STATUSES, normalizeTaskInputs, type GoalDispatchStatus, type GoalJournalRow, type GoalRow, type GoalTaskInput, type GoalTaskRow,
   type GoalTaskStatus, type GoalWorkspaceKind, type GoalWorkspaceRecord
 } from '../agent/goal-store.js';
-import { assertGoalProjectWritable } from '../agent/goal-workspace.js';
+import { assertGoalProjectWritable } from '../execution/workspace.js';
 import { AgentError } from '../agent/types.js';
 import { expireOpenFleetApprovals } from './fleet-approvals.js';
-import type { WorkStore } from '../agent/work-store.js';
+import type { WorkStore } from '../execution/store.js';
+import { fleetTaskDigest, receiptCoversContract } from './fleet-evidence.js';
+import { scopeOfFleet, type Scope } from '../execution/scope.js';
 
 /**
  * Fleet persistence: one standing agent team per (user, project) with its own
@@ -50,6 +52,10 @@ export interface FleetListRow extends FleetRow {
 export interface FleetTaskRow extends GoalTaskRow {
   fleet_id: string; details: string | null; member_id: string | null; file_scope_json: string | null; acceptance_json: string | null;
   hold_question: string | null; hold_asked_at: number | null; created_by: FleetTaskCreator;
+  /** sha256 of the contract the verification ran against (fleet-evidence.ts); null before 0167. */
+  task_digest: string | null;
+  /** HEAD of the tree the verify_command ran in. */
+  verified_commit: string | null;
 }
 export interface FleetJournalRow extends GoalJournalRow { fleet_id: string; task_id: string | null }
 export interface FleetTaskDraft {
@@ -140,17 +146,6 @@ export function parseFileScope(value: string | null): string[] {
 
 function isGitRoot(projectRoot: string): boolean {
   try { fs.lstatSync(path.join(projectRoot, '.git')); return true; } catch { return false; }
-}
-
-function toGoalRow(fleet: FleetRow): GoalRow {
-  return {
-    id: fleet.id, user_id: fleet.user_id, conversation_id: fleet.conversation_id, project_id: fleet.project_id,
-    title: fleet.title, spec: fleet.instructions, status: fleet.status,
-    blocked_reason: null, pending_question: null, grants_json: fleet.grants_json, auto_continue: 1, single_run_request_id: null,
-    workspace_kind: fleet.workspace_kind, workspace_path: fleet.workspace_path, workspace_branch: fleet.workspace_branch,
-    workspace_base_commit: fleet.workspace_base_commit, workspace_target_branch: fleet.workspace_target_branch,
-    created_at: fleet.created_at, updated_at: fleet.updated_at, completed_at: null
-  };
 }
 
 const TASK_COLUMNS = 't.*, t.fleet_id AS goal_id';
@@ -267,8 +262,15 @@ export class FleetStore implements WorkStore {
     if (task.status === 'cancelled') throw this.cancelledError(task);
     if (task.status === 'passes') throw invalid(`Task #${task.seq} already passed; its acceptance criteria are final`);
     const acceptance = normalizeAcceptance(criteria);
-    this.db.prepare('UPDATE fleet_tasks SET acceptance_json=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
-      .run(acceptance ? JSON.stringify(acceptance) : null, Date.now(), this.userId, fleetId, taskId);
+    const next = acceptance ? JSON.stringify(acceptance) : null;
+    if (next === task.acceptance_json) return task;
+    // Acceptance is part of the contract: redefining "done" invalidates the receipt.
+    const invalidated = task.verified_at !== null;
+    this.db.prepare(`UPDATE fleet_tasks SET acceptance_json=?, verified_at=NULL, verify_exit_code=NULL,
+        task_digest=NULL, verified_commit=NULL, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?`)
+      .run(next, Date.now(), this.userId, fleetId, taskId);
+    if (invalidated)
+      this.appendJournal(fleetId, null, `Acceptance of task #${task.seq} changed; its earlier verification no longer covers the task (re-run fleet_run_checks).`, taskId);
     return this.getTask(fleetId, taskId)!;
   }
 
@@ -283,10 +285,10 @@ export class FleetStore implements WorkStore {
 
   // --- WorkStore -------------------------------------------------------------
 
-  /** The fleet projected onto a goal row (spec = instructions; no blocked/pending/completed state). */
-  getGoal(id: string): GoalRow | undefined {
+  /** @deprecated Execution reads go through loadScope (a Scope); kept for tests and older call sites. */
+  getGoal(id: string): Scope | undefined {
     const fleet = this.getFleet(id);
-    return fleet ? toGoalRow(fleet) : undefined;
+    return fleet ? scopeOfFleet(fleet) : undefined;
   }
 
   listTasks(fleetId: string): FleetTaskRow[] {
@@ -316,6 +318,11 @@ export class FleetStore implements WorkStore {
       if (existing.verify_command) {
         if (existing.verified_at === null || existing.verify_exit_code !== 0)
           throw new AgentError('COPILOT_GOAL_VERIFY_REQUIRED', `Task '${existing.description}' requires its verify_command to exit 0 (fleet_run_checks with taskId) before it can pass`);
+        // The receipt names the contract it was produced for: redefining the task
+        // (acceptance, or a direct edit) must not keep an old green alive.
+        if (!receiptCoversContract(existing))
+          throw new AgentError('FLEET_TASK_EVIDENCE_STALE',
+            `Task #${existing.seq}'s verification was recorded against a different task contract; re-run fleet_run_checks (taskId) before marking it passes`);
       } else if (!evidence?.trim() && !existing.evidence?.trim()) {
         throw new AgentError('COPILOT_GOAL_EVIDENCE_REQUIRED', 'A passes task must carry evidence');
       }
@@ -327,25 +334,32 @@ export class FleetStore implements WorkStore {
     return this.getTask(fleetId, taskId);
   }
 
-  markTaskVerified(fleetId: string, taskId: string, exitCode: number, evidenceSummary: string): FleetTaskRow {
+  /**
+   * Records a verification. `binding.commit` is the HEAD of the tree the command ran
+   * in; the digest names the contract (fleet-evidence.ts). A receipt only ever covers
+   * this exact pair, so `passes` can refuse an outdated green.
+   */
+  markTaskVerified(fleetId: string, taskId: string, exitCode: number, evidenceSummary: string,
+    binding?: { commit?: string | null | undefined } | undefined): FleetTaskRow {
     const existing = this.getTask(fleetId, taskId);
     if (!existing) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
     const evidence = existing.evidence?.trim() ? `${existing.evidence}\n${evidenceSummary}` : evidenceSummary;
     const now = Date.now();
-    this.db.prepare('UPDATE fleet_tasks SET verified_at=?, verify_exit_code=?, evidence=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
-      .run(now, exitCode, evidence, now, this.userId, fleetId, taskId);
+    this.db.prepare(`UPDATE fleet_tasks SET verified_at=?, verify_exit_code=?, evidence=?, task_digest=?, verified_commit=?, updated_at=?
+        WHERE user_id=? AND fleet_id=? AND id=?`)
+      .run(now, exitCode, evidence, fleetTaskDigest(existing), binding?.commit ?? null, now, this.userId, fleetId, taskId);
     return this.getTask(fleetId, taskId)!;
   }
 
   /** Recorded once; an existing record is never replaced. */
-  setWorkspace(fleetId: string, workspace: GoalWorkspaceRecord): GoalRow {
+  setWorkspace(fleetId: string, workspace: GoalWorkspaceRecord): Scope {
     this.db.prepare(`UPDATE fleets SET workspace_kind=?, workspace_path=?, workspace_branch=?, workspace_base_commit=?,
         workspace_target_branch=?, updated_at=? WHERE user_id=? AND id=? AND workspace_kind IS NULL`)
       .run(workspace.kind, workspace.path, workspace.branch ?? null, workspace.baseCommit ?? null, workspace.targetBranch ?? null,
         Date.now(), this.userId, fleetId);
-    const fleet = this.getGoal(fleetId);
+    const fleet = this.getFleet(fleetId);
     if (!fleet) throw new AgentError('COPILOT_NOT_FOUND', 'Fleet not found');
-    return fleet;
+    return scopeOfFleet(fleet);
   }
 
   setWorkspaceBase(fleetId: string, baseCommit: string): void {

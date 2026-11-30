@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { Database } from '../../../db/types.js';
 import { AgentError } from '../types.js';
-import { isFleetStore, workStore, type WorkStore } from '../work-store.js';
+import { isFleetStore, workStore, loadScope, type WorkStore } from '../../execution/store.js';
 import { normalizeAcceptance, normalizeFileScope, parseAcceptance, type FleetStore, type FleetTaskRow } from '../../fleet/fleet-store.js';
-import { taskWorkspaceStatus } from '../goal-task-workspace.js';
-import { linkGoalTasksToBoard, mirrorGoalTaskToBoard } from '../goal-board.js';
+import { taskWorkspaceStatus } from '../../execution/task-worktree.js';
+import { linkGoalTasksToBoard, mirrorGoalTaskToBoard } from '../../execution/board.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
@@ -44,8 +44,8 @@ const updateTaskInput = z.object({
 
 
 /** A task with its own worktree (directory or kept branch) may only pass once that work is in the goal branch; otherwise the owner would merge a goal branch missing it. */
-async function assertTaskIntegrated(db: Database, store: WorkStore, goalId: string, taskId: string): Promise<void> {
-  const goal = store.getGoal(goalId);
+async function assertTaskIntegrated(db: Database, userId: string, goalId: string, taskId: string): Promise<void> {
+  const goal = loadScope(db, userId, goalId);
   if (!goal) return;
   const state = await taskWorkspaceStatus(db, goal, taskId);
   if (!state.exists && !state.lost) return;
@@ -87,6 +87,7 @@ export function createGoalTools(): AgentTool[] {
   return [
     {
       name: 'fleet_add_tasks',
+      stateMoving: true,
       description: 'Add tasks to the fleet board. Optional per task: acceptance (1-10 checkable criteria, required before dispatch or delegation), verifyCommand (must exit 0 via fleet_run_checks before the task can pass), details, fileScope (repository-relative path prefixes; parallel dispatches with overlapping scopes are refused). {workItemId} adopts an open board work item (see pm_get_plan); no work items are created. Each entry is a plain description string or an object, e.g. {"descriptions":["Fix README typo",{"description":"Retry failed fetches","acceptance":["3 retries on 5xx"],"verifyCommand":"pnpm test retry","fileScope":["src/net/"]}]}. 向舰队看板添加任务。',
       risk: 'read',
       requiresApproval: false,
@@ -95,7 +96,7 @@ export function createGoalTools(): AgentTool[] {
         const db = context.db as Database;
         const goalId = goalIdForRun(context);
         const store = scopeStore(context, goalId);
-        const goal = store.getGoal(goalId);
+        const goal = loadScope(db, context.userId, goalId);
         if (!goal) throw new AgentError('COPILOT_NOT_FOUND', 'Fleet not found');
         const drafts = addTasksInput.parse(input).descriptions.map(entry => typeof entry === 'string' ? { description: entry } : entry);
         for (const draft of drafts) {
@@ -109,6 +110,7 @@ export function createGoalTools(): AgentTool[] {
     },
     {
       name: 'fleet_update_task',
+      stateMoving: true,
       description: 'Set a fleet task\'s status (pending/in_progress/passes/failed) and/or replace its acceptance criteria (1-10; not from a delegated sub-run). passes needs evidence, an exit-0 fleet_run_checks with that taskId when the task has a verifyCommand, and fleet_integrate_task first when it has its own worktree. Give status and/or acceptance; evidence only together with a status, e.g. {"taskId":"…","status":"passes","evidence":"fleet_run_checks exit 0: pnpm test"}. 推进舰队任务状态。',
       risk: 'read',
       requiresApproval: false,
@@ -125,13 +127,13 @@ export function createGoalTools(): AgentTool[] {
         const store = scopeStore(context, goalId);
         const db = context.db as Database;
         if (acceptance !== undefined && !isFleetStore(store)) throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'Acceptance criteria are fleet task fields');
-        if (status === 'passes') await assertTaskIntegrated(db, store, goalId, taskId);
+        if (status === 'passes') await assertTaskIntegrated(db, context.userId, goalId, taskId);
         // Criteria and status change together or not at all.
         const task = db.transaction(() => {
           let updated: ReturnType<WorkStore['updateTask']> = acceptance !== undefined && isFleetStore(store) ? setLeadAcceptance(store, goalId, taskId, acceptance, context.runId) : undefined;
           if (status !== undefined) {
             updated = store.updateTask(goalId, taskId, status, evidence);
-            if (updated) mirrorGoalTaskToBoard(db, context.userId, store.getGoal(goalId)!, updated);
+            if (updated) mirrorGoalTaskToBoard(db, context.userId, loadScope(context.db as Database, context.userId, goalId)!, updated);
           }
           return updated;
         }).immediate();

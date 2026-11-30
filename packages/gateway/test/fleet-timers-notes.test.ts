@@ -12,7 +12,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
+import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { ForgeBadgerEventBus } from "../src/services/event-bus.js";

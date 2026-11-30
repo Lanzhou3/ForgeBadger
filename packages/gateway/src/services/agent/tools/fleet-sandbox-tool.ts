@@ -4,12 +4,12 @@ import type { Database } from '../../../db/types.js';
 import { ProjectRepository } from '../../../db/repositories/project-repository.js';
 import { findModifiedVerifySurfacePaths } from '../../fleet/fleet-dispatch.js';
 import { AgentError } from '../types.js';
-import { isFleetStore, workStore } from '../work-store.js';
+import { isFleetStore, workStore, loadScope } from '../../execution/store.js';
 import { editSandboxFile, readSandboxFile, runSandboxCommand, sandboxCommandEnv, writeSandboxFile } from '../goal-sandbox.js';
 import { SANDBOX_FAILURE_HINT, goalCheckSandboxMode, prepareCheckSandbox, type GoalCheckIsolation } from '../command-sandbox.js';
-import { ensureGoalWorkspace } from '../goal-workspace.js';
-import { ensureTaskWorkspace, existingTaskWorkspace, listTaskWorkspaceChanges, taskWorkspaceIdentity, taskWorkspaceState } from '../goal-task-workspace.js';
-import { goalIdForRun } from './goals.js';
+import { ensureGoalWorkspace } from '../../execution/workspace.js';
+import { ensureTaskWorkspace, existingTaskWorkspace, listTaskWorkspaceChanges, taskWorkspaceIdentity, taskWorkspaceState } from '../../execution/task-worktree.js';
+import { goalIdForRun } from './fleet-task-tool.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
@@ -63,14 +63,14 @@ interface GoalSandboxTarget {
 async function goalSandboxFor(context: AgentToolContext, taskId?: string, requireTask = false): Promise<GoalSandboxTarget> {
   const db = context.db as Database;
   const goalId = goalIdForRun(context);
-  const goal = workStore(db, context.userId, goalId).getGoal(goalId);
+  const goal = loadScope(db, context.userId, goalId);
   if (!goal?.project_id)
     throw new AgentError('COPILOT_GOAL_PROJECT_REQUIRED', 'This goal has no project; sandbox file tools are unavailable');
   const project = new ProjectRepository(db, context.userId).getById(goal.project_id);
   if (!project) throw new AgentError('COPILOT_PROJECT_NOT_FOUND', 'Goal project no longer exists');
   const workspace = await ensureGoalWorkspace(db, context.userId, goal, project);
   if (taskId) {
-    const fresh = workStore(db, context.userId, goalId).getGoal(goalId) ?? goal;
+    const fresh = loadScope(db, context.userId, goalId) ?? goal;
     // A task whose directory was deleted but whose branch lives on is restored, never silently run against the goal tree.
     if (await taskWorkspaceState(db, fresh, taskId) === 'lost') await ensureTaskWorkspace(db, context.userId, fresh, taskId);
     const task = existingTaskWorkspace(db, fresh, taskId);
@@ -160,6 +160,7 @@ export function createGoalSandboxTools(): AgentTool[] {
     },
     {
       name: 'fleet_run_checks',
+      stateMoving: true,
       description: 'Run a shell command in the fleet workspace (with taskId: that task\'s own worktree when it has one) and return exit code, stdout/stderr, timeout status and the tree it ran in. Exit 0 with taskId refreshes that task\'s verify record. Needs the sandbox_checks grant or owner approval. When the result carries isolation, it ran without network, with read-only Git metadata and no access outside the workspace; unsandboxed: true runs it on the host and always needs owner approval of that exact call. 在舰队工作区执行校验命令。',
       // Arbitrary shell (OS isolation is opt-in and macOS-only): operate-class, never auto-run as a read.
       risk: 'operate',
@@ -182,13 +183,16 @@ export function createGoalSandboxTools(): AgentTool[] {
           if (task.verify_command.trim() !== command.trim())
             throw new AgentError('COPILOT_GOAL_VERIFY_MISMATCH',
               `Command does not match the task verify_command (${task.verify_command}); refusing to record verification`);
-          const goal = store.getGoal(goalId);
+          const goal = loadScope(context.db as Database, context.userId, goalId);
           const identity = tree === 'task-worktree' && goal ? await taskWorkspaceIdentity(context.db as Database, goal, taskId).catch(() => undefined) : undefined;
           if (isFleetStore(store) && tree === 'task-worktree' && goal) {
             const changes = await listTaskWorkspaceChanges(context.db as Database, goal, taskId).catch(() => []);
             modifiedVerifyFiles = findModifiedVerifySurfacePaths(changes);
           }
-          const refreshed = store.markTaskVerified(goalId, taskId, 0, verifySummary(command, result, isolation, identity, modifiedVerifyFiles));
+          // The receipt names the tree it ran in; a later commit in that tree invalidates it.
+          const head = gitHeadShort(sandboxDir);
+          const refreshed = store.markTaskVerified(goalId, taskId, 0, verifySummary(command, result, isolation, identity, modifiedVerifyFiles),
+            { ...(head ? { commit: head } : {}) });
           verified = { taskId: refreshed.id, verifiedAt: refreshed.verified_at };
         } else if (!taskId && tree === 'goal' && isFleetStore(store)) {
           const head = gitHeadShort(sandboxDir);

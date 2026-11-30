@@ -8,16 +8,16 @@ import { normalizeAdapter } from '../../session-launch-plan.js';
 import type { InMemorySessionManager } from '../../session-manager.js';
 import { recordStartFailure, startSessionRuntime, type SessionRuntimeDeps } from '../../session-runtime.js';
 import { dispatchSessionInput } from '../platform-access.js';
-import { ensureGoalWorkspace } from '../goal-workspace.js';
-import { workStore, type WorkStore } from '../work-store.js';
+import { ensureGoalWorkspace } from '../../execution/workspace.js';
+import { workStore, loadScope, type WorkStore } from '../../execution/store.js';
 import { assertScopeTaskOpen } from '../../fleet/fleet-dispatch.js';
 import {
   abandonReviewAttempt, cleanupReview, discardReviewCheckout, MAX_REVIEW_ROUNDS, pickReviewer, prepareReview, readReviewState, recordReviewStarted,
   reportedRounds, reviewInstructions, runningReviews, severityCounts, writerAdapterOf
-} from '../goal-review.js';
+} from '../../execution/review.js';
 import { copilotTeamRoster } from '../team-roster.js';
 import { AgentError } from '../types.js';
-import { goalIdForRun } from './goals.js';
+import { goalIdForRun } from './fleet-task-tool.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
@@ -49,7 +49,7 @@ function goalTask(context: AgentToolContext, taskId: string) {
   const db = context.db as Database;
   const goalId = goalIdForRun(context);
   const store = workStore(db, context.userId, goalId);
-  const goal = store.getGoal(goalId);
+  const goal = loadScope(db, context.userId, goalId);
   if (!goal?.project_id) throw new AgentError('COPILOT_GOAL_PROJECT_REQUIRED', 'This goal has no project; task review is unavailable');
   const task = store.listTasks(goalId).find(entry => entry.id === taskId);
   if (!task) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
@@ -73,6 +73,7 @@ export function createGoalReviewTools(): AgentTool[] {
   return [
     {
       name: 'fleet_review_task',
+      stateMoving: true,
       description: `Have a reviewer member on a different CLI than the task's writer (or memberId) review the task's changes in a throwaway checkout (task and diff only, never the writer's conversation); the fleet waits for its turn, then read the findings with fleet_get_review and hand the ones that matter back with fleet_dispatch_task. Use after the writer's turn and before fleet_integrate_task; at most ${MAX_REVIEW_ROUNDS} rounds per task. Findings are evidence only: they never verify, pass or merge a task. Needs the pm_dispatch grant or owner approval and a git workspace. 让另一个 CLI 审查任务改动。`,
       risk: 'operate',
       requiresApproval: true,
@@ -95,7 +96,7 @@ export function createGoalReviewTools(): AgentTool[] {
         starting.add(key);
         try {
           await ensureGoalWorkspace(db, context.userId, goal, project);
-          const fresh = store.getGoal(goalId)!;
+          const fresh = loadScope(db, context.userId, goalId)!;
           const prepared = await prepareReview(db, context.userId, fresh, task);
           const repository = new SessionRepository(db, context.userId);
           const runtime: SessionRuntimeDeps = {

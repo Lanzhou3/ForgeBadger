@@ -14,18 +14,20 @@ import { z } from "zod";
 
 import { authenticate } from "../auth/middleware.js";
 import type { AgentStackDeps } from "../services/agent/agent-stack.js";
-import { boardStatusOf } from "../services/agent/goal-board.js";
+import { boardStatusOf } from "../services/execution/board.js";
 import { GOAL_GRANTS, parseGoalGrants } from "../services/agent/goal-grants.js";
-import { cleanupIntegratedTaskWorkspaces, listUnintegratedTasks } from "../services/agent/goal-task-workspace.js";
-import { goalTeamView } from "../services/agent/goal-team-view.js";
-import { diffGoalWorkspace, existingGoalWorkspace, mergeGoalWorkspace } from "../services/agent/goal-workspace.js";
+import { cleanupIntegratedTaskWorkspaces, listUnintegratedTasks } from "../services/execution/task-worktree.js";
+import { goalTeamView } from "../services/execution/team-view.js";
+import { diffGoalWorkspace, existingGoalWorkspace, mergeGoalWorkspace } from "../services/execution/workspace.js";
 import { AgentError } from "../services/agent/types.js";
 import { acquireFleetMergeLock, enqueueFleetEvent, FleetInbox, wakeFleet } from "../services/fleet/fleet-inbox.js";
 import { decideFleetApproval, listFleetApprovals } from "../services/fleet/fleet-approvals.js";
 import { liveSessionsInTree } from "../services/fleet/fleet-dispatch.js";
 import { FleetNotes } from "../services/fleet/fleet-notes.js";
 import { FleetStore, parseAcceptance, parseFileScope, type FleetJournalRow, type FleetListRow, type FleetRow, type FleetTaskRow } from "../services/fleet/fleet-store.js";
+import { loadScope } from "../services/execution/store.js";
 import { FleetTimers, type FleetTimerRow } from "../services/fleet/fleet-timers.js";
+import { fleetDiagnostics } from "../services/fleet/fleet-diagnostics.js";
 import { ProjectRepository } from "../db/repositories/project-repository.js";
 import type { Database } from "../db/types.js";
 import { domainError, idSchema, notFound, ok, parseId, userId, withBody } from "./copilot-helpers.js";
@@ -157,7 +159,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
   router.use(authenticate);
   const tasksOut = (owner: string, fleet: FleetRow, tasks: FleetTaskRow[]) => {
     const store = new FleetStore(deps.db, owner);
-    const goal = store.getGoal(fleet.id)!;
+    const goal = loadScope(deps.db, owner, fleet.id)!;
     const notes = new FleetNotes(deps.db, owner);
     return tasks.map(task => taskDto(task, task.work_item_id ? boardStatusOf(deps.db, owner, goal, task) : null, notes.taskNote(fleet.id, task.id, TASK_NOTE_CHARS)));
   };
@@ -199,7 +201,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
   // Same projection as the goal team view (runs git, hence its own read).
   router.get("/:id/team", (req, res) => handle(res, async () => {
     const scope = ownFleet(req, res); if (!scope) return;
-    res.json(ok(await goalTeamView(deps.db, scope.owner, scope.store.getGoal(scope.fleet.id)!)));
+    res.json(ok(await goalTeamView(deps.db, scope.owner, loadScope(deps.db, scope.owner, scope.fleet.id)!)));
   }));
 
   router.patch("/:id", (req, res) => {
@@ -328,6 +330,15 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
     res.json(ok({ approvals: listFleetApprovals(deps.db, scope.owner, scope.fleet.id) }));
   }));
 
+  // Why the fleet is in this state, and what it costs: board counts, evidence freshness,
+  // recent runs, effective governance limits (with provenance) and sweep timings.
+  router.get("/:id/diagnostics", (req, res) => handle(res, () => {
+    const scope = ownFleet(req, res); if (!scope) return;
+    const diagnostics = fleetDiagnostics(deps.db, scope.owner, scope.fleet.id);
+    if (!diagnostics) return notFound(res);
+    res.json(ok(diagnostics));
+  }));
+
   router.patch("/:id/approvals/:actionId", (req, res) => {
     const scope = ownFleet(req, res); if (!scope) return;
     const actionId = parseId(req.params.actionId, res); if (!actionId) return;
@@ -340,7 +351,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
 
   router.get("/:id/diff", (req, res) => handle(res, async () => {
     const scope = ownFleet(req, res); if (!scope) return;
-    const goal = scope.store.getGoal(scope.fleet.id)!;
+    const goal = loadScope(deps.db, scope.owner, scope.fleet.id)!;
     const project = new ProjectRepository(deps.db, scope.owner).getById(scope.fleet.project_id);
     if (!project) return notFound(res);
     const workspace = existingGoalWorkspace(deps.db, goal);
@@ -354,7 +365,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
     const { owner, store, fleet } = scope;
     const project = new ProjectRepository(deps.db, owner).getById(fleet.project_id);
     if (!project) return notFound(res);
-    if (!existingGoalWorkspace(deps.db, store.getGoal(fleet.id)!))
+    if (!existingGoalWorkspace(deps.db, loadScope(deps.db, owner, fleet.id)!))
       throw new AgentError("COPILOT_GOAL_SANDBOX_MISSING", "The fleet workspace does not exist yet; nothing to merge");
     // One lock for gate → merge → cleanup: no flagship run can start until it is released (which wakes the fleet).
     const release = acquireFleetMergeLock(deps.db, owner, fleet.id);
@@ -366,7 +377,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
 
   /** Caller holds the fleet merge lock. */
   async function mergeFleet(owner: string, store: FleetStore, fleetId: string, project: { id: string; path: string }) {
-    const goal = store.getGoal(fleetId)!;
+    const goal = loadScope(deps.db, owner, fleetId)!;
     const workspace = existingGoalWorkspace(deps.db, goal)!;
     const fleet = store.getFleet(fleetId)!;
     // Gate (re-checked under the lock): no flagship run, and no session alive in the shared integration tree,
@@ -379,7 +390,7 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
     const result = await mergeGoalWorkspace(deps.db, owner, goal, workspace, project);
     const listing = [...result.merged, ...result.deleted.map(path => `${path} (deleted)`), ...result.kept.map(path => `${path} (kept)`)].slice(0, 50).join(", ");
     store.appendJournal(fleetId, null, `Owner merged ${workspace.kind === "worktree" ? `fleet branch ${workspace.branch}` : "the fleet workspace"} into the project${result.commit ? ` at ${result.commit.slice(0, 12)}` : ""}: ${listing || "(no changes)"}.`);
-    const merged = store.getGoal(fleetId)!;
+    const merged = loadScope(deps.db, owner, fleetId)!;
     const cleaned = await cleanupIntegratedTaskWorkspaces(deps.db, deps, owner, merged);
     if (cleaned.removed.length)
       store.appendJournal(fleetId, null, `Removed ${cleaned.removed.length} integrated task worktree(s) after the merge${cleaned.kept.length ? `; kept ${cleaned.kept.length} with work that is not in the fleet branch` : ""}.`);

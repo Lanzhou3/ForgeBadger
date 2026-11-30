@@ -11,7 +11,7 @@ import { writeSandboxFile, readSandboxFile } from "../src/services/agent/goal-sa
 import type { GoalRow } from "../src/services/agent/goal-store.js";
 import {
   diffGoalWorkspace, ensureGoalWorkspace, existingGoalWorkspace, mergeGoalWorkspace, type GoalWorkspace
-} from "../src/services/agent/goal-workspace.js";
+} from "../src/services/execution/workspace.js";
 import { AgentError } from "../src/services/agent/types.js";
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet, gitIn as git, migratedDb } from "./helpers/fleet-fixture.js";

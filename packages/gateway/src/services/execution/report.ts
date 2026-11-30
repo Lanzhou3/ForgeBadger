@@ -1,9 +1,9 @@
+import type { Scope } from '../execution/scope.js';
 import { execFileSync } from 'node:child_process';
 import type { ForgeBadgerEvent } from '../event-bus.js';
 import { cliText, type CliSummary } from '../notifications/cli-observation.js';
-import type { GoalRow } from './goal-store.js';
-import { taskWorktreeDirFor } from './goal-task-workspace.js';
-import { GOAL_MANAGED_PATHS } from './goal-workspace.js';
+import { taskWorktreeDirFor } from './task-worktree.js';
+import { GOAL_MANAGED_PATHS } from './workspace.js';
 
 /**
  * Handoff report appended to the journal when a dispatched CLI turn settles:
@@ -63,7 +63,7 @@ export function formatChangedFiles(paths: string[]): string {
 }
 
 /** A task with its own worktree reports that tree's work (vs. its fork point with the goal branch), not the shared goal tree's. */
-function describeTaskChangedFiles(goal: GoalRow, taskId: string): string | undefined {
+function describeTaskChangedFiles(goal: Scope, taskId: string): string | undefined {
   const directory = taskWorktreeDirFor(goal, taskId);
   if (!directory || !goal.workspace_branch) return undefined;
   try {
@@ -73,7 +73,7 @@ function describeTaskChangedFiles(goal: GoalRow, taskId: string): string | undef
   } catch { return 'changed files: unavailable'; }
 }
 
-export function describeChangedFiles(goal: GoalRow | undefined, taskId?: string): string {
+export function describeChangedFiles(goal: Scope | undefined, taskId?: string): string {
   if (!goal?.workspace_kind) return 'changed files: unavailable';
   const taskReport = taskId ? describeTaskChangedFiles(goal, taskId) : undefined;
   if (taskReport) return taskReport;
@@ -83,7 +83,7 @@ export function describeChangedFiles(goal: GoalRow | undefined, taskId?: string)
 }
 
 /** Best-effort changed file paths for a task (task worktree vs. fork point, or shared goal tree vs. base commit). Never throws. */
-export function listTaskChangedPaths(goal: GoalRow | undefined, taskId?: string): string[] | undefined {
+export function listTaskChangedPaths(goal: Scope | undefined, taskId?: string): string[] | undefined {
   if (!goal?.workspace_kind || goal.workspace_kind !== 'worktree') return undefined;
   if (taskId) {
     const directory = taskWorktreeDirFor(goal, taskId);
@@ -101,7 +101,7 @@ export function listTaskChangedPaths(goal: GoalRow | undefined, taskId?: string)
 }
 
 /** Suffix for the settle journal note (hook path). Never throws. */
-export function buildHookReportSuffix(goal: GoalRow | undefined, event: SessionNotification, taskId?: string): string {
+export function buildHookReportSuffix(goal: Scope | undefined, event: SessionNotification, taskId?: string): string {
   let message: string;
   try { message = describeCliMessage(event.cliSummary, event.notificationType); }
   catch { message = 'no final message reported by this adapter'; }
@@ -109,6 +109,6 @@ export function buildHookReportSuffix(goal: GoalRow | undefined, event: SessionN
 }
 
 /** Suffix for the dead-session / timeout path (no CLI message exists). */
-export function buildEndedReportSuffix(goal: GoalRow | undefined, taskId?: string): string {
+export function buildEndedReportSuffix(goal: Scope | undefined, taskId?: string): string {
   return ` ${describeChangedFiles(goal, taskId)}.`;
 }

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { authenticate, type AuthenticatedRequest } from "../auth/middleware.js";
 import { AcpRuntimeError, type AcpRuntimeManager } from "../services/acp/acp-manager.js";
-import { GOAL_MANAGED_PATHS } from "../services/agent/goal-workspace.js";
+import { GOAL_MANAGED_PATHS } from "../services/execution/workspace.js";
 import { getProjectGitChanges } from "../services/project-git.js";
 
 const createSessionSchema = z

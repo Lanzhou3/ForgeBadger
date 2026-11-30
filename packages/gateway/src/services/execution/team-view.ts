@@ -1,10 +1,11 @@
+import type { Scope } from '../execution/scope.js';
 import type { Database } from '../../db/types.js';
 import { SessionRepository } from '../../db/repositories/session-repository.js';
-import type { GoalRow, GoalTaskRow } from './goal-store.js';
-import { workStore } from './work-store.js';
-import { taskWorkspaceStatus } from './goal-task-workspace.js';
-import { MAX_REVIEW_ROUNDS, readReviewState, reportedRounds, type ReviewAttempt } from './goal-review.js';
-import { copilotTeamRoster } from './team-roster.js';
+import type { GoalTaskRow } from '../agent/goal-store.js';
+import { workStore } from './store.js';
+import { taskWorkspaceStatus } from './task-worktree.js';
+import { MAX_REVIEW_ROUNDS, readReviewState, reportedRounds, type ReviewAttempt } from './review.js';
+import { copilotTeamRoster } from '../agent/team-roster.js';
 
 /**
  * Owner-facing projection of a goal's team work for the goal page: who works
@@ -67,14 +68,14 @@ function reviewOf(db: Database, goalId: string, taskId: string): GoalTaskReviewV
   };
 }
 
-async function workspaceOf(db: Database, goal: GoalRow, taskId: string): Promise<Pick<GoalTaskTeamView, 'workspace' | 'integrated'>> {
+async function workspaceOf(db: Database, goal: Scope, taskId: string): Promise<Pick<GoalTaskTeamView, 'workspace' | 'integrated'>> {
   try {
     const status = await taskWorkspaceStatus(db, goal, taskId);
     return status.exists || status.lost ? { workspace: 'own', integrated: status.integrated } : { workspace: 'shared', integrated: null };
   } catch { return { workspace: 'own', integrated: null }; }
 }
 
-export async function goalTeamView(db: Database, userId: string, goal: GoalRow): Promise<GoalTeamView> {
+export async function goalTeamView(db: Database, userId: string, goal: Scope): Promise<GoalTeamView> {
   const roster = copilotTeamRoster();
   const tasks: GoalTaskTeamView[] = [];
   for (const task of workStore(db, userId, goal.id).listTasks(goal.id)) {

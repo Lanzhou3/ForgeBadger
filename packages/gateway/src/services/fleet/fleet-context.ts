@@ -1,9 +1,9 @@
 import type { Database } from '../../db/types.js';
 import { GOAL_GRANT_TOOLS, parseGoalGrants } from '../agent/goal-grants.js';
-import { reviewSummaryForModel } from '../agent/goal-review.js';
-import { taskWorktreeExists } from '../agent/goal-task-workspace.js';
+import { reviewSummaryForModel } from '../execution/review.js';
+import { taskWorktreeExists } from '../execution/task-worktree.js';
 import { copilotTeamRoster, enabledWriterMembers, rosterForModel } from '../agent/team-roster.js';
-import { scopeKind } from '../agent/work-store.js';
+import { scopeKind, loadScope } from '../execution/store.js';
 import { openFleetApprovals } from './fleet-approvals.js';
 import { FleetNotes } from './fleet-notes.js';
 import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseAcceptance, parseFileScope, type FleetTaskRow } from './fleet-store.js';
@@ -84,7 +84,7 @@ function selectBoardTasks(tasks: FleetTaskRow[]): {
 export function fleetContextMessage(db: Database, userId: string, fleetId: string): string | undefined {
   const store = new FleetStore(db, userId);
   const fleet = store.getFleet(fleetId);
-  const goal = store.getGoal(fleetId);
+  const goal = loadScope(db, userId, fleetId);
   if (!fleet || !goal) return undefined;
   const tasks = store.listTasks(fleetId);
   const { shown, omittedOpen, omittedClosed, openTotal, passedTotal, cancelledTotal } = selectBoardTasks(tasks);

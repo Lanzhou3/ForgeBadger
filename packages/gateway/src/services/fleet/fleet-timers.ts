@@ -3,6 +3,7 @@ import type { Database } from '../../db/types.js';
 import { AgentError } from '../agent/types.js';
 import { FleetInbox, wakeFleet } from './fleet-inbox.js';
 import { FleetStore } from './fleet-store.js';
+import { FLEET_LIMITS } from './fleet-defaults.js';
 
 /**
  * One-shot follow-ups the lead sets for itself (spec §3.2). No recurring
@@ -11,7 +12,7 @@ import { FleetStore } from './fleet-store.js';
  * (key `timer:<id>`) in the same transaction.
  */
 
-export const MAX_PENDING_TIMERS = 20;
+export const MAX_PENDING_TIMERS = FLEET_LIMITS.maxPendingTimers;
 export const MIN_TIMER_MINUTES = 1;
 export const MAX_TIMER_MINUTES = 1440;
 export const MAX_TIMER_NOTE = 1000;

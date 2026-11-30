@@ -3,11 +3,11 @@ import type { Database } from '../../db/types.js';
 import { SessionRepository } from '../../db/repositories/session-repository.js';
 import type { ForgeBadgerEvent } from '../event-bus.js';
 import { buildAgentStack, type AgentStackDeps } from '../agent/agent-stack.js';
-import { buildEndedReportSuffix, buildHookReportSuffix, listTaskChangedPaths } from '../agent/goal-dispatch-report.js';
+import { buildEndedReportSuffix, buildHookReportSuffix, listTaskChangedPaths } from '../execution/report.js';
 import { CopilotConversationLog } from '../agent/conversation-log.js';
-import { awaitingReviews, readReviewState, reviewTaskIdsOnDisk, settleGoalReviewFromHook } from '../agent/goal-review.js';
+import { awaitingReviews, readReviewState, reviewTaskIdsOnDisk, settleGoalReviewFromHook } from '../execution/review.js';
 import type { TurnInput } from '../agent/run-ledger.js';
-import { scopeKind } from '../agent/work-store.js';
+import { scopeKind, loadScope } from '../execution/store.js';
 import { findOutOfScopePaths } from './fleet-dispatch.js';
 import {
   dispatchEventKey, enqueueSettledFleetReviews, FleetInbox, fleetMergeLocked, MAX_EVENT_ATTEMPTS, OWNER_EVENT_KINDS, parseEventPayload,
@@ -17,6 +17,10 @@ import { notifyFleetApprovalRequired, notifyFleetClearedIfDone, notifyFleetEvent
 import { clipText } from './fleet-notes.js';
 import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseFileScope, type FleetRow, type FleetTaskRow } from './fleet-store.js';
 import { FleetTimers } from './fleet-timers.js';
+import { FLEET_LIMITS } from './fleet-defaults.js';
+import { recordSweepPhase, type SweepPhase } from './fleet-metrics.js';
+import { cachedReviewTaskIds } from '../execution/read-cache.js';
+import { stateMovingToolNames, sqlPlaceholders } from './fleet-state-moving.js';
 import { approvalEventLine, approvedFleetActions, expireStaleFleetApprovals, seedApprovedActions } from './fleet-approvals.js';
 import { CopilotRunLedger } from '../agent/run-ledger.js';
 
@@ -45,11 +49,11 @@ export const DISPATCH_REPORT_TIMEOUT_MS = 60 * 60_000;
  * worker on the same database resumes from the rows alone.
  */
 
-export const LEAD_RUNS_PER_HOUR = 30;
+export const LEAD_RUNS_PER_HOUR = FLEET_LIMITS.leadRunsPerHour;
 export { NO_PROGRESS_RUN_LIMIT };
 const RUN_RATE_WINDOW_MS = 60 * 60_000;
-export const DEFAULT_RETRY_DELAY_MS = 15_000;
-export const FLEET_SWEEP_INTERVAL_MS = 5000;
+export const DEFAULT_RETRY_DELAY_MS = FLEET_LIMITS.retryDelayMs;
+export const FLEET_SWEEP_INTERVAL_MS = FLEET_LIMITS.sweepIntervalMs;
 const TERMINAL_RUN_STATES = ['completed', 'failed', 'stopped', 'cancelled', 'indeterminate'];
 /** Admission refusals that say "not now" rather than "this batch cannot run". */
 const TRANSIENT_ENQUEUE_ERRORS = new Set(['COPILOT_RUNTIME_STOPPED', 'COPILOT_CONVERSATION_BUSY']);
@@ -254,9 +258,10 @@ function trackProgress(db: Database, userId: string, fleetId: string, runId: str
   const boardChanged = !!db.prepare(`SELECT 1 FROM fleet_tasks WHERE user_id=? AND fleet_id=? AND updated_at>=?
       AND NOT (dispatch_updated_at IS NOT NULL AND dispatch_updated_at = updated_at AND dispatch_status IN ('completed','failed','ended')) LIMIT 1`)
     .get(userId, fleetId, run.created_at);
-  const toolProgressed = !!db.prepare(`SELECT 1 FROM copilot_run_steps WHERE user_id=? AND run_id=? AND status='completed'
-      AND tool_name IN ('fleet_add_tasks','fleet_update_task','fleet_dispatch_task','fleet_integrate_task','fleet_review_task','fleet_run_checks','fleet_hold_task') LIMIT 1`)
-    .get(userId, runId);
+  const names = [...stateMovingToolNames()];
+  const toolProgressed = names.length > 0 && !!db.prepare(`SELECT 1 FROM copilot_run_steps WHERE user_id=? AND run_id=? AND status='completed'
+      AND tool_name IN (${sqlPlaceholders(names.length)}) LIMIT 1`)
+    .get(userId, runId, ...names);
   if (boardChanged || toolProgressed || events.some(event => OWNER_EVENT_KINDS.has(event.kind))) {
     db.prepare('UPDATE fleets SET idle_lead_runs=0 WHERE user_id=? AND id=?').run(userId, fleetId);
     return;
@@ -329,7 +334,7 @@ export function settleFleetDispatchFromHook(db: Database, event: ForgeBadgerEven
   const settled: Array<{ userId: string; fleetId: string }> = [];
   for (const task of store.runningDispatchesForSession(event.sessionId)) {
     // Computed before the transaction: it runs git and must not hold the write lock.
-    const goal = store.getGoal(task.fleet_id);
+    const goal = loadScope(db, event.userId, task.fleet_id);
     const suffix = buildHookReportSuffix(goal, event, task.id);
     const scope = parseFileScope(task.file_scope_json);
     const changed = scope.length ? listTaskChangedPaths(goal, task.id) : undefined;
@@ -359,7 +364,7 @@ export function sweepFleetDispatches(db: Database, userId: string, fleetId: stri
   const store = new FleetStore(db, userId);
   const inbox = new FleetInbox(db, userId);
   const sessions = new SessionRepository(db, userId);
-  const goal = store.getGoal(fleetId);
+  const goal = loadScope(db, userId, fleetId);
   let ended = 0;
   for (const task of store.listTasks(fleetId)) {
     if (task.dispatch_status !== 'running' || !task.dispatched_session_id) continue;
@@ -395,7 +400,7 @@ export function sweepFleetDispatches(db: Database, userId: string, fleetId: stri
 
 /** Review records are read only for unresolved tasks that actually have a review JSON file on disk. */
 function hasRunningReview(db: Database, userId: string, fleetId: string): boolean {
-  const taskIds = reviewTaskIdsOnDisk(db, fleetId);
+  const taskIds = cachedReviewTaskIds(db, fleetId, reviewTaskIdsOnDisk);
   if (!taskIds.length) return false;
   const diskSet = new Set(taskIds);
   for (const task of new FleetStore(db, userId).listTasks(fleetId)) {
@@ -407,16 +412,35 @@ function hasRunningReview(db: Database, userId: string, fleetId: string): boolea
 }
 
 function sweepFleet(deps: AgentStackDeps, userId: string, fleetId: string, options: FleetWorkerOptions, now: number): void {
-  sweepFleetDispatches(deps.db, userId, fleetId, now);
-  // Settles dead/silent reviewer turns; review_settled is idempotent per attempt, whichever path settled it.
-  if (hasRunningReview(deps.db, userId, fleetId)) awaitingReviews(deps.db, deps, userId, fleetId, now);
-  enqueueSettledFleetReviews(deps.db, userId, fleetId, { unresolvedOnly: true });
-  const store = new FleetStore(deps.db, userId);
-  const fleet = store.getFleet(fleetId);
-  const approval = fleet ? store.activeApproval(fleetId) : null;
-  if (fleet && approval) notifyFleetApprovalRequired(deps.db, userId, fleet, approval);
-  expireStaleFleetApprovals(deps.db, userId, fleetId, now);
-  pumpFleet(deps, userId, fleetId, options);
+  const started = performance.now();
+  let at = started;
+  const phase = (name: SweepPhase): void => {
+    const stamp = performance.now();
+    recordSweepPhase(deps.db, name, stamp - at, now);
+    at = stamp;
+  };
+  try {
+    sweepFleetDispatches(deps.db, userId, fleetId, now);
+    phase('dispatches');
+    // Settles dead/silent reviewer turns; review_settled is idempotent per attempt, whichever path settled it.
+    if (hasRunningReview(deps.db, userId, fleetId)) awaitingReviews(deps.db, deps, userId, fleetId, now);
+    enqueueSettledFleetReviews(deps.db, userId, fleetId, { unresolvedOnly: true });
+    phase('reviews');
+    const store = new FleetStore(deps.db, userId);
+    const fleet = store.getFleet(fleetId);
+    const approval = fleet ? store.activeApproval(fleetId) : null;
+    if (fleet && approval) notifyFleetApprovalRequired(deps.db, userId, fleet, approval);
+    expireStaleFleetApprovals(deps.db, userId, fleetId, now);
+    phase('approvals');
+    pumpFleet(deps, userId, fleetId, options);
+    phase('pump');
+  } finally {
+    const total = performance.now() - started;
+    recordSweepPhase(deps.db, 'total', total, now);
+    // One line per slow fleet, not per pass: enough to notice a regression, quiet otherwise.
+    if (total > FLEET_LIMITS.slowSweepMs)
+      console.warn('[fleet sweep] slow pass', { userId, fleetId, ms: Math.round(total), threshold: FLEET_LIMITS.slowSweepMs });
+  }
 }
 
 /** One recovery pass over every tenant's fleets. Idempotent; resumes everything from rows after a restart. */

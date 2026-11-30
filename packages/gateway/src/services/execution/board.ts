@@ -1,3 +1,4 @@
+import type { Scope } from '../execution/scope.js';
 import type { Database } from '../../db/types.js';
 import { ProjectRepository } from '../../db/repositories/project-repository.js';
 import {
@@ -5,9 +6,9 @@ import {
 } from '../../db/repositories/project-manager-repository.js';
 import { governedProject } from '../project-manager/access.js';
 import { readTaskDispatchAttempt } from '../project-manager/task-execution.js';
-import type { GoalRow, GoalTaskInput, GoalTaskRow, GoalTaskStatus } from './goal-store.js';
-import { workStore } from './work-store.js';
-import { AgentError } from './types.js';
+import type { GoalTaskInput, GoalTaskRow, GoalTaskStatus } from '../agent/goal-store.js';
+import { workStore } from './store.js';
+import { AgentError } from '../agent/types.js';
 
 /**
  * Fleet task ↔ project board linkage. A fleet task may adopt an open work item
@@ -22,7 +23,7 @@ const GOAL_TO_BOARD: Record<Exclude<GoalTaskStatus, 'cancelled'>, ProjectManager
 const FINAL_BOARD_STATUSES: readonly ProjectManagerWorkItemStatus[] = ['done', 'cancelled'];
 
 /** The goal's project id when it has a personal board to link with. */
-export function goalBoardProject(db: Database, userId: string, goal: GoalRow): string | undefined {
+export function goalBoardProject(db: Database, userId: string, goal: Scope): string | undefined {
   if (!goal.project_id || governedProject(db, goal.project_id)) return undefined;
   return new ProjectRepository(db, userId).getById(goal.project_id) ? goal.project_id : undefined;
 }
@@ -35,7 +36,7 @@ export type GoalTaskDraft = Omit<GoalTaskInput, 'description'> & { description?:
  * task. The fleet board is the plan, so no work items are created here.
  * Without a board, adoption is refused and plain tasks pass through unlinked.
  */
-export function linkGoalTasksToBoard(db: Database, userId: string, goal: GoalRow, drafts: GoalTaskDraft[]): GoalTaskInput[] {
+export function linkGoalTasksToBoard(db: Database, userId: string, goal: Scope, drafts: GoalTaskDraft[]): GoalTaskInput[] {
   const projectId = goalBoardProject(db, userId, goal);
   if (!projectId) {
     if (drafts.some(draft => draft.workItemId))
@@ -102,7 +103,7 @@ function liveBoardDispatch(item: ProjectManagerWorkItem): boolean {
  * conflicts (final items, a live board dispatch owning the item, concurrent
  * edits) are journaled and never fail the goal tool.
  */
-export function mirrorGoalTaskToBoard(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow): void {
+export function mirrorGoalTaskToBoard(db: Database, userId: string, goal: Scope, task: GoalTaskRow): void {
   if (!task.work_item_id || task.status === 'cancelled') return;
   const projectId = goalBoardProject(db, userId, goal);
   if (!projectId) return;
@@ -132,14 +133,14 @@ export function mirrorGoalTaskToBoard(db: Database, userId: string, goal: GoalRo
 }
 
 /** Board view of a linked task for the model context and the goal DTO. */
-export function boardStatusOf(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow): ProjectManagerWorkItemStatus | null {
+export function boardStatusOf(db: Database, userId: string, goal: Scope, task: GoalTaskRow): ProjectManagerWorkItemStatus | null {
   const projectId = goalBoardProject(db, userId, goal);
   if (!projectId || !task.work_item_id) return null;
   return new ProjectManagerRepository(db, userId).getWorkItem(projectId, task.work_item_id)?.status ?? null;
 }
 
 /** The linked work item of a goal task, when the goal has a board. */
-export function linkedWorkItem(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow): { repo: ProjectManagerRepository; item: ProjectManagerWorkItem } | undefined {
+export function linkedWorkItem(db: Database, userId: string, goal: Scope, task: GoalTaskRow): { repo: ProjectManagerRepository; item: ProjectManagerWorkItem } | undefined {
   const projectId = goalBoardProject(db, userId, goal);
   if (!projectId || !task.work_item_id) return undefined;
   const repo = new ProjectManagerRepository(db, userId);

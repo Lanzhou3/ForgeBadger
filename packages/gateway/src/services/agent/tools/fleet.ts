@@ -5,8 +5,8 @@ import { notifyFleetHold } from '../../fleet/fleet-notify.js';
 import { FleetStore, type FleetRow } from '../../fleet/fleet-store.js';
 import { FleetTimers, MAX_TIMER_MINUTES, MAX_TIMER_NOTE, MIN_TIMER_MINUTES, type FleetTimerRow } from '../../fleet/fleet-timers.js';
 import { AgentError } from '../types.js';
-import { scopeKind } from '../work-store.js';
-import { goalIdForRun } from './goals.js';
+import { scopeKind } from '../../execution/store.js';
+import { goalIdForRun } from './fleet-task-tool.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
@@ -56,6 +56,7 @@ export function createFleetTools(): AgentTool[] {
   return [
     {
       name: 'fleet_hold_task',
+      stateMoving: true,
       description: 'Put ONE fleet task on hold with a question for the owner (fleet runs only). Only that task waits: other tasks keep moving and the fleet stays active. A held task cannot be dispatched; when the owner answers, a hold_answered event wakes you. 挂起单个任务等 owner 决定。',
       risk: 'read',
       requiresApproval: false,

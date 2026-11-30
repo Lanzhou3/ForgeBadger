@@ -4,6 +4,7 @@ import { inputDigest, type CopilotRunLedger, type RunStep } from '../agent/run-l
 import { traceRunEvent } from '../agent/run-trace.js';
 import { AgentError } from '../agent/types.js';
 import { FleetInbox } from './fleet-inbox.js';
+import { FLEET_LIMITS } from './fleet-defaults.js';
 
 /**
  * Deferred fleet approvals (P1-D, `.planning/COPILOT-DEFERRED-APPROVAL-REVIEW-2026-11-23.md` §6-7).
@@ -26,11 +27,11 @@ import { FleetInbox } from './fleet-inbox.js';
 
 /** Fleet execution tools without a platform intent; platform-command tools keep the classic park. */
 export const DEFERRABLE_TOOLS: ReadonlySet<string> = new Set(['fleet_dispatch_task', 'fleet_review_task', 'fleet_run_checks']);
-export const MAX_UNDECIDED_PER_FLEET = 3;
+export const MAX_UNDECIDED_PER_FLEET = FLEET_LIMITS.maxUndecidedApprovals;
 /** An approved call must start within this window after the decision, or it expires. */
-export const APPROVED_EXECUTE_WINDOW_MS = 15 * 60_000;
+export const APPROVED_EXECUTE_WINDOW_MS = FLEET_LIMITS.approvedExecuteWindowMs;
 /** An undecided call expires after this long. */
-export const UNDECIDED_TTL_MS = 24 * 60 * 60_000;
+export const UNDECIDED_TTL_MS = FLEET_LIMITS.undecidedTtlMs;
 const SEED_CALL_PREFIX = 'fbd_';
 
 let deferredApprovals = false;

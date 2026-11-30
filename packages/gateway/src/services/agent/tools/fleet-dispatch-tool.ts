@@ -8,21 +8,23 @@ import type { ForgeBadgerEventBus } from '../../event-bus.js';
 import { normalizeAdapter } from '../../session-launch-plan.js';
 import type { InMemorySessionManager } from '../../session-manager.js';
 import { recordStartFailure, startSessionRuntime, type SessionRuntimeDeps } from '../../session-runtime.js';
-import { ensureGoalWorkspace, type GoalWorkspace } from '../goal-workspace.js';
-import { linkedWorkItem } from '../goal-board.js';
+import { ensureGoalWorkspace, type GoalWorkspace } from '../../execution/workspace.js';
+import { linkedWorkItem } from '../../execution/board.js';
 import { assertTaskDependenciesResolved } from '../../project-manager/task-execution.js';
 import { dispatchSessionInput } from '../platform-access.js';
 import { assertAdapterAutonomy } from '../goal-grants.js';
 import { copilotTeamRoster, writerMemberById, writerMemberFor, type TeamMember } from '../team-roster.js';
-import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from '../goal-task-workspace.js';
+import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from '../../execution/task-worktree.js';
 import type { GoalRow, GoalTaskRow } from '../goal-store.js';
 import type { FleetTaskRow } from '../../fleet/fleet-store.js';
-import { isFleetStore, workStore, type WorkStore } from '../work-store.js';
+import { isFleetStore, workStore, loadScope, type WorkStore } from '../../execution/store.js';
+import type { Scope } from '../../execution/scope.js';
 import { assertFleetTaskDispatchable, assertNoFileScopeOverlap, assertScopeTaskOpen, fleetDispatchNotes } from '../../fleet/fleet-dispatch.js';
 import { assertTaskAcceptance, reportFormat, taskBrief } from '../../fleet/fleet-brief.js';
-import { runningReviews } from '../goal-review.js';
+import { invalidateFleetWorktrees } from '../../execution/read-cache.js';
+import { runningReviews } from '../../execution/review.js';
 import { AgentError } from '../types.js';
-import { goalIdForRun } from './goals.js';
+import { goalIdForRun } from './fleet-task-tool.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
@@ -62,7 +64,7 @@ function goalContextFor(context: AgentToolContext): { goalId: string; store: Wor
   const db = context.db as Database;
   const goalId = goalIdForRun(context);
   const store = workStore(db, context.userId, goalId);
-  const goal = store.getGoal(goalId);
+  const goal = loadScope(db, context.userId, goalId);
   if (!goal?.project_id)
     throw new AgentError('COPILOT_GOAL_PROJECT_REQUIRED', 'This goal has no project; delegation and dispatch are unavailable');
   return { goalId, store, projectId: goal.project_id };
@@ -113,7 +115,7 @@ function runningDispatches(tasks: GoalTaskRow[], exceptTaskId: string): GoalTask
  * without it the shared goal tree has exactly one writer at a time. The roster's
  * maxParallelWriters caps running dispatches for every dispatch of the goal.
  */
-async function resolveDispatchTarget(db: Database, userId: string, goal: GoalRow, task: GoalTaskRow, goalWorkspace: GoalWorkspace, parallel: boolean): Promise<DispatchTarget> {
+async function resolveDispatchTarget(db: Database, userId: string, goal: Scope, task: GoalTaskRow, goalWorkspace: GoalWorkspace, parallel: boolean): Promise<DispatchTarget> {
   const store = workStore(db, userId, goal.id);
   const others = runningDispatches(store.listTasks(goal.id), task.id);
   const limit = copilotTeamRoster().maxParallelWriters;
@@ -183,6 +185,7 @@ export function createGoalDelegateTools(): AgentTool[] {
     },
     {
       name: 'fleet_dispatch_task',
+      stateMoving: true,
       description: 'Dispatch one task to a member CLI in the fleet workspace (reuses the task\'s running session or starts one) and submit your instructions with delivery confirmation; the fleet waits for the member\'s turn to end. The task needs acceptance criteria: the platform sends the member a brief (description, details, acceptance, verifyCommand, fileScope) and a report format, so instructions add only approach and context. Needs an enabled writer member (give memberId, or aiTool for the first writer on that CLI) and the pm_dispatch grant or owner approval. parallel: true (needs a verifyCommand) gives the task its own worktree so members write concurrently: verify with fleet_run_checks {taskId}, then fleet_integrate_task. Dispatch is not completion. 把任务派发给成员 CLI 执行。',
       risk: 'operate',
       requiresApproval: true,
@@ -200,12 +203,12 @@ export function createGoalDelegateTools(): AgentTool[] {
         const fleetTask = isFleetStore(store) ? store.getTask(goalId, taskId) : undefined;
         if (fleetTask && isFleetStore(store)) {
           assertFleetTaskDispatchable(fleetTask);
-          const fleetGoal = store.getGoal(goalId);
+          const fleetGoal = loadScope(db, context.userId, goalId);
           if (parsed.parallel === true || (fleetGoal && await taskWorkspaceState(db, fleetGoal, taskId) !== 'none'))
             await assertNoFileScopeOverlap(db, store, goalId, fleetTask);
         }
         // The board's dependency graph gates CLI work exactly like PM dispatch.
-        const board = linkedWorkItem(db, context.userId, store.getGoal(goalId)!, task);
+        const board = linkedWorkItem(db, context.userId, loadScope(db, context.userId, goalId)!, task);
         if (board) {
           try { assertTaskDependenciesResolved(board.repo, board.item); }
           catch (error) { throw new AgentError('COPILOT_GOAL_TASK_BLOCKED', error instanceof Error ? error.message : 'Task dependencies are not done'); }
@@ -215,8 +218,8 @@ export function createGoalDelegateTools(): AgentTool[] {
         if (!sessionManager) throw new AgentError('SESSION_RUNTIME_UNAVAILABLE', 'Session runtime unavailable');
         const project = new ProjectRepository(db, context.userId).getById(projectId);
         if (!project) throw new AgentError('COPILOT_PROJECT_NOT_FOUND', 'Goal project no longer exists');
-        const goalWorkspace = await ensureGoalWorkspace(db, context.userId, store.getGoal(goalId)!, project);
-        const { workspace, label, taskTree } = await resolveDispatchTarget(db, context.userId, store.getGoal(goalId)!, task, goalWorkspace, parsed.parallel === true);
+        const goalWorkspace = await ensureGoalWorkspace(db, context.userId, loadScope(db, context.userId, goalId)!, project);
+        const { workspace, label, taskTree } = await resolveDispatchTarget(db, context.userId, loadScope(db, context.userId, goalId)!, task, goalWorkspace, parsed.parallel === true);
         const repository = new SessionRepository(db, context.userId);
         // Never an owner-interactive session: either this task's own goal
         // session (still running in the workspace) or a fresh dedicated one.
@@ -241,8 +244,10 @@ export function createGoalDelegateTools(): AgentTool[] {
         // find the dispatch to settle. A failed submit releases the goal.
         // Fleets record which member got the task; goals ignore it.
         store.setTaskDispatched(goalId, taskId, session.id, member?.id ?? null);
+        // This dispatch may have forked or restored a worktree; cached sweep readings are stale.
+        invalidateFleetWorktrees(db, goalId);
         let result: Awaited<ReturnType<typeof dispatchSessionInput>>;
-        const fleetNotes = fleetTask ? fleetDispatchNotes(db, context.userId, goalId, fleetTask, member?.id, store.getGoal(goalId)) : '';
+        const fleetNotes = fleetTask ? fleetDispatchNotes(db, context.userId, goalId, fleetTask, member?.id, loadScope(db, context.userId, goalId)) : '';
         const extras = `${rolePreamble(member)}${fleetNotes}${workspaceNote(workspace, taskTree)}`;
         const message = brief ? brief.wrap(instructions, extras) : `${instructions}${extras}`;
         try { result = await dispatchSessionInput(sessionManager, session.id, adapter, message, {}); }

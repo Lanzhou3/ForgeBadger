@@ -1,3 +1,4 @@
+import type { Scope } from '../execution/scope.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from '../../db/types.js';
@@ -8,10 +9,10 @@ import {
 import { CollaborationError } from '../collaboration/types.js';
 import { FORGEBADGER_OPENCODE_PLUGIN_RELATIVE } from '../opencode-notification-settings.js';
 import { governedProject } from '../project-manager/access.js';
-import { goalSandboxBase, isBinary, unifiedDiff, type GoalFileChange, type GoalMergeResult } from './goal-sandbox.js';
-import type { GoalRow, GoalWorkspaceRecord } from './goal-store.js';
-import { workStore } from './work-store.js';
-import { AgentError } from './types.js';
+import { goalSandboxBase, isBinary, unifiedDiff, type GoalFileChange, type GoalMergeResult } from '../agent/goal-sandbox.js';
+import type { GoalWorkspaceRecord } from '../agent/goal-store.js';
+import { workStore } from './store.js';
+import { AgentError } from '../agent/types.js';
 
 /**
  * Fleet workspace: where every fleet edit lands before the owner merges it.
@@ -53,7 +54,7 @@ export function assertGoalProjectWritable(db: Database, userId: string, projectI
 }
 
 /** The scope's recorded workspace, without creating one. */
-export function existingGoalWorkspace(_db: Database, goal: GoalRow): GoalWorkspace | undefined {
+export function existingGoalWorkspace(_db: Database, goal: Scope): GoalWorkspace | undefined {
   if (!goal.workspace_kind || !goal.workspace_path) return undefined;
   return {
     kind: goal.workspace_kind, path: goal.workspace_path,
@@ -73,7 +74,7 @@ function isGitRoot(projectRoot: string): boolean {
   try { fs.lstatSync(path.join(projectRoot, '.git')); return true; } catch { return false; }
 }
 
-async function provisionGoalWorkspace(db: Database, userId: string, goal: GoalRow, projectRoot: string): Promise<GoalWorkspace> {
+async function provisionGoalWorkspace(db: Database, userId: string, goal: Scope, projectRoot: string): Promise<GoalWorkspace> {
   const store = workStore(db, userId, goal.id);
   const source = fs.realpathSync(projectRoot);
   if (!isGitRoot(source)) throw new AgentError('FLEET_GIT_REQUIRED', 'A fleet needs a git project: members work in git worktrees of it');
@@ -102,7 +103,7 @@ async function provisionGoalWorkspace(db: Database, userId: string, goal: GoalRo
  * goal and the database record is written once, so concurrent tool calls
  * converge on the same tree.
  */
-export async function ensureGoalWorkspace(db: Database, userId: string, goal: GoalRow, project: { id: string; path: string }): Promise<GoalWorkspace> {
+export async function ensureGoalWorkspace(db: Database, userId: string, goal: Scope, project: { id: string; path: string }): Promise<GoalWorkspace> {
   const existing = existingGoalWorkspace(db, goal);
   if (existing) return assertPresent(existing);
   assertGoalProjectWritable(db, userId, project.id, project.path);
@@ -163,7 +164,7 @@ export async function diffGoalWorkspace(workspace: GoalWorkspace): Promise<{ fil
 
 export interface GoalWorkspaceMergeResult extends GoalMergeResult { commit?: string }
 
-function commitMessage(goal: GoalRow): string {
+function commitMessage(goal: Scope): string {
   const title = goal.title.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim().slice(0, 120) || 'goal changes';
   return `goal: ${title}\n\nForgeBadger Copilot goal ${goal.id}`;
 }
@@ -172,7 +173,7 @@ function commitMessage(goal: GoalRow): string {
  * Owner merge: commit pending edits on the fleet branch and fast-forward the
  * project branch (see integrateGoalWorktree), then advance the recorded merge base.
  */
-export async function mergeGoalWorkspace(db: Database, userId: string, goal: GoalRow, workspace: GoalWorkspace, project: { id: string; path: string }): Promise<GoalWorkspaceMergeResult> {
+export async function mergeGoalWorkspace(db: Database, userId: string, goal: Scope, workspace: GoalWorkspace, project: { id: string; path: string }): Promise<GoalWorkspaceMergeResult> {
   assertGoalProjectWritable(db, userId, project.id, project.path);
   assertPresent(workspace);
   const { branch, targetBranch } = worktreeParts(workspace);

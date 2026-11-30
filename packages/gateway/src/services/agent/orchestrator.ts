@@ -9,7 +9,7 @@ import { fleetContextMessage } from '../fleet/fleet-context.js';
 import { DEFERRABLE_TOOLS, deferFleetAction, deferredResult, deferredTaskGuard, fleetDeferredApprovalsEnabled, seededActionId, seededApprovalUsable } from '../fleet/fleet-approvals.js';
 import { notifyFleetApprovalDeferred } from '../fleet/fleet-notify.js';
 import { FleetStore } from '../fleet/fleet-store.js';
-import { scopeKind, workStore } from './work-store.js';
+import { scopeKind, workStore, loadScope } from '../execution/store.js';
 import { goalGrantForTool } from './goal-grants.js';
 import { isUnsandboxedCheckRequest } from './command-sandbox.js';
 import { parseSlashInput, resolveLocalCommandReply, type SlashCommandContext } from "./slash-commands.js";
@@ -264,7 +264,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
                     ledger.finish(c, 'stopped', 'fleet_missing');
                     emit(ledger, c.runId); return;
                 }
-                const goalStatus = workStore(deps.db, input.userId, input.goalId).getGoal(input.goalId)?.status;
+                const goalStatus = loadScope(deps.db, input.userId, input.goalId)?.status;
                 if (goalStatus && goalStatus !== 'active') {
                     ledger.finish(c, 'stopped', `goal_${goalStatus}`);
                     emit(ledger, c.runId); return;

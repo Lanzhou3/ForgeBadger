@@ -8,8 +8,8 @@ import Database from "better-sqlite3";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { runSandboxCommand, sandboxCommandEnv, readSandboxFile, writeSandboxFile } from "../src/services/agent/goal-sandbox.js";
-import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/agent/goal-workspace.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/goal-sandbox.js";
+import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/execution/workspace.js";
+import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { addGitProject, createTestFleet, insertScopedRun, migratedDb } from "./helpers/fleet-fixture.js";

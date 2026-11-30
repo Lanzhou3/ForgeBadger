@@ -159,10 +159,11 @@
   "0158_agy_adapter.sql": "dfe5cf3bdd0fe181b1df87643fffe52718ec21f0a1b5b66113484075cbd6488a",
   "0159_copilot_inbox.sql": "43734c59bb2271090fa125e2744932ffe8352f0141c5462aa607b09f1adabc12",
   "0160_drop_copilot_goals.sql": "2483f2a8a9b5d5fc1031121673c7f22d29f50b2ae605942fbf15909d28c8c6be",
-  "0162_copilot_project_memory.sql": "e06b0b6dd6374add688b60b0e7ce0b72643f555184e7f42f8bcb36085cd64d77",
   "0161_copilot_conversation_todos.sql": "cd737f8f36aa4f0774434743612408a13b17fab4a54c97ccbc42d4984a854b21",
+  "0162_copilot_project_memory.sql": "e06b0b6dd6374add688b60b0e7ce0b72643f555184e7f42f8bcb36085cd64d77",
   "0163_session_worktrees.sql": "497e4a8617cca81a21615f5e04b93b416a35e7054d8ded247df17de5e4c8f69b",
   "0164_attention_triage.sql": "cc1e28b2f4e8030bc7970cea12fc42463e7e88ea7743deb48e95cf5a75dd19bf",
   "0165_fleet_task_acceptance.sql": "f477589e48a0d313fddc7f846289ad53703a43cc58fd941fd99b7beead8de686",
-  "0166_copilot_fleet_tool_names.sql": "99c68149bc8d276311417f71451122b1058b267dbebabf36af5174c5781988f5"
+  "0166_copilot_fleet_tool_names.sql": "99c68149bc8d276311417f71451122b1058b267dbebabf36af5174c5781988f5",
+  "0167_fleet_task_evidence.sql": "4f3be76b10da0686b24f93f7244d948764e74d4f4cc4d1b22baae95e704bf9a8"
 }

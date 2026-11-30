@@ -18,10 +18,10 @@ import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";
 import type { TurnInput } from "../src/services/agent/run-ledger.js";
-import { createGoalTools } from "../src/services/agent/tools/goals.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/goal-delegate.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/goal-sandbox.js";
-import { createGoalReviewTools } from "../src/services/agent/tools/goal-review.js";
+import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createGoalReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import {
