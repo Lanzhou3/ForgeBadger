@@ -44,7 +44,7 @@ export const GOAL_TOOLS = new Set(['fleet_add_tasks', 'fleet_update_task',
  * fleet (ToolSurfaceInput.fleet); each tool also refuses a non-fleet run itself.
  */
 export const FLEET_TOOLS: ReadonlySet<string> = new Set<string>(['fleet_hold_task', 'fleet_set_timer', 'fleet_cancel_timer',
-  'fleet_write_note', 'fleet_read_note']);
+  'fleet_write_plan', 'fleet_write_note', 'fleet_read_note']);
 /**
  * Self-set follow-ups of a plain conversation (conversation-timers.ts):
  * owner and reactive runs only; goals, fleets (fleet_set_timer), channels,

@@ -13,6 +13,7 @@ import { AgentError } from '../agent/types.js';
 import { expireOpenFleetApprovals } from './fleet-approvals.js';
 import type { WorkStore } from '../execution/store.js';
 import { fleetTaskDigest, receiptCoversContract } from './fleet-evidence.js';
+import type { FleetMemberReport } from './fleet-report.js';
 import { scopeOfFleet, type Scope } from '../execution/scope.js';
 
 /**
@@ -56,12 +57,25 @@ export interface FleetTaskRow extends GoalTaskRow {
   task_digest: string | null;
   /** HEAD of the tree the verify_command ran in. */
   verified_commit: string | null;
+  /** Task ids of this fleet that must pass (or be cancelled) before this one may start. */
+  depends_on_json: string;
+  /** CLI dispatches used so far. */
+  attempts: number;
+  /** Per-task attempt budget (1-10). */
+  max_attempts: number;
+  /** Structured member report of the last settled turn; untrusted data, never a pass signal. */
+  report_json: string | null;
+  /** Why the platform parked this task in `blocked`; null when it is not blocked. */
+  blocked_reason: FleetBlockedReason | null;
 }
+export type FleetBlockedReason = 'dependency' | 'attempts';
+export const FLEET_BLOCKED_REASONS: readonly FleetBlockedReason[] = ['dependency', 'attempts'];
 export interface FleetJournalRow extends GoalJournalRow { fleet_id: string; task_id: string | null }
 export interface FleetTaskDraft {
   description: string; details?: string | undefined; verifyCommand?: string | undefined;
   fileScope?: readonly string[] | undefined; acceptance?: readonly string[] | undefined;
   workItemId?: string | undefined; createdBy: FleetTaskCreator;
+  dependsOn?: readonly string[] | undefined; maxAttempts?: number | undefined;
 }
 
 const MAX_TITLE = 200;
@@ -76,6 +90,10 @@ const MAX_FILE_SCOPE_CHARS = 200;
 export const MAX_ACCEPTANCE_CRITERIA = 10;
 export const MAX_ACCEPTANCE_CHARS = 300;
 const MAX_PAUSED_REASON = 200;
+const MAX_DEPENDS_ON = 20;
+const MIN_ATTEMPTS = 1;
+const MAX_ATTEMPTS = 10;
+const DEFAULT_MAX_ATTEMPTS = 3;
 const FINAL_BOARD_STATUSES = ['done', 'cancelled'];
 
 function invalid(message: string): AgentError {
@@ -142,6 +160,26 @@ export function parseFileScope(value: string | null): string[] {
     const parsed = JSON.parse(value) as unknown;
     return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : [];
   } catch { return []; }
+}
+
+/** Task ids this task waits for (empty when it declares none or the column is unreadable). */
+export function parseDependencies(task: Pick<FleetTaskRow, 'depends_on_json'>): string[] {
+  return parseFileScope(task.depends_on_json);
+}
+
+/** The parsed member report of the last settled turn, or null. */
+export function parseTaskReport(task: Pick<FleetTaskRow, 'report_json'>): FleetMemberReport | null {
+  if (!task.report_json) return null;
+  try {
+    const parsed = JSON.parse(task.report_json) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const value = parsed as Partial<FleetMemberReport>;
+    return {
+      acceptance: Array.isArray(value.acceptance) ? value.acceptance : [],
+      checks: Array.isArray(value.checks) ? value.checks : [],
+      open: typeof value.open === 'string' ? value.open : null
+    };
+  } catch { return null; }
 }
 
 function isGitRoot(projectRoot: string): boolean {
@@ -274,6 +312,45 @@ export class FleetStore implements WorkStore {
     return this.getTask(fleetId, taskId)!;
   }
 
+  /**
+   * Platform-owned parking. `blocked` is not a decision the lead makes: it records
+   * that a task cannot start for a mechanical reason, and it is cleared when the
+   * reason disappears (dependency passed, budget raised).
+   */
+  setBlocked(fleetId: string, taskId: string, reason: FleetBlockedReason): FleetTaskRow {
+    const task = this.requireTask(fleetId, taskId);
+    if (task.status === 'blocked' && task.blocked_reason === reason) return task;
+    this.db.prepare(`UPDATE fleet_tasks SET status='blocked', blocked_reason=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?`)
+      .run(reason, Date.now(), this.userId, fleetId, taskId);
+    return this.getTask(fleetId, taskId)!;
+  }
+
+  /** Back to `pending` once nothing mechanical stops the task. Never revives cancelled work. */
+  clearBlocked(fleetId: string, taskId: string): FleetTaskRow {
+    const task = this.requireTask(fleetId, taskId);
+    if (task.status !== 'blocked') return task;
+    this.db.prepare(`UPDATE fleet_tasks SET status='pending', blocked_reason=NULL, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?`)
+      .run(Date.now(), this.userId, fleetId, taskId);
+    return this.getTask(fleetId, taskId)!;
+  }
+
+  /** Raise (or lower) a task's attempt budget; the sweep unblocks it when that was the reason. */
+  setMaxAttempts(fleetId: string, taskId: string, maxAttempts: number): FleetTaskRow {
+    this.requireTask(fleetId, taskId);
+    const value = this.validMaxAttempts(maxAttempts);
+    this.db.prepare('UPDATE fleet_tasks SET max_attempts=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
+      .run(value, Date.now(), this.userId, fleetId, taskId);
+    return this.getTask(fleetId, taskId)!;
+  }
+
+  /** The structured report of the last settled turn; null when it did not parse. */
+  setTaskReport(fleetId: string, taskId: string, report: FleetMemberReport | null): FleetTaskRow {
+    this.requireTask(fleetId, taskId);
+    this.db.prepare('UPDATE fleet_tasks SET report_json=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
+      .run(report ? JSON.stringify(report) : null, Date.now(), this.userId, fleetId, taskId);
+    return this.getTask(fleetId, taskId)!;
+  }
+
   /** Owner cancellation: final, idempotent, clears an open hold. A running CLI session is not stopped here. */
   cancelTask(fleetId: string, taskId: string): FleetTaskRow {
     const task = this.requireTask(fleetId, taskId);
@@ -301,12 +378,14 @@ export class FleetStore implements WorkStore {
     const inputs = normalizeTaskInputs(tasks);
     return this.db.transaction(() => inputs.map(task => this.insertTask(fleetId, {
       description: task.description, verifyCommand: task.verifyCommand, workItemId: task.workItemId,
-      details: task.details, fileScope: task.fileScope, acceptance: task.acceptance, createdBy: 'lead'
+      details: task.details, fileScope: task.fileScope, acceptance: task.acceptance, createdBy: 'lead',
+    dependsOn: task.dependsOn, maxAttempts: task.maxAttempts
     }))).immediate();
   }
 
   updateTask(fleetId: string, taskId: string, status: GoalTaskStatus, evidence?: string): FleetTaskRow | undefined {
     if (!GOAL_TASK_STATUSES.includes(status)) throw new AgentError('COPILOT_GOAL_INPUT_INVALID', `Unknown task status: ${status}`);
+    if (status === 'blocked') throw invalid('blocked is set by the platform when a task cannot start; finish its dependencies or raise maxAttempts instead');
     const existing = this.getTask(fleetId, taskId);
     if (!existing) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
     // `cancelled` is owner-final: only cancelTask sets it, nothing changes it afterwards.
@@ -371,7 +450,7 @@ export class FleetStore implements WorkStore {
   setTaskDispatched(fleetId: string, taskId: string, sessionId: string, memberId: string | null = null): FleetTaskRow {
     const now = Date.now();
     const changed = this.db.prepare(`UPDATE fleet_tasks SET dispatched_session_id=?, dispatch_status='running', dispatch_updated_at=?, updated_at=?,
-        verified_at=NULL, verify_exit_code=NULL, member_id=? WHERE user_id=? AND fleet_id=? AND id=?`)
+        verified_at=NULL, verify_exit_code=NULL, member_id=?, attempts=attempts+1 WHERE user_id=? AND fleet_id=? AND id=?`)
       .run(sessionId, now, now, memberId, this.userId, fleetId, taskId).changes;
     if (!changed) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
     return this.getTask(fleetId, taskId)!;
@@ -474,17 +553,42 @@ export class FleetStore implements WorkStore {
     const verifyCommand = draft.verifyCommand === undefined ? null : boundedText(draft.verifyCommand, MAX_VERIFY_COMMAND, 'verifyCommand');
     const fileScope = normalizeFileScope(draft.fileScope);
     const acceptance = normalizeAcceptance(draft.acceptance);
+    const dependsOn = this.validDependencies(fleetId, draft.dependsOn);
+    const maxAttempts = this.validMaxAttempts(draft.maxAttempts);
     const workItemId = draft.workItemId === undefined ? null : this.adoptableWorkItem(fleet, draft.workItemId);
     const seq = (this.db.prepare('SELECT COALESCE(MAX(seq),0) AS max_seq FROM fleet_tasks WHERE user_id=? AND fleet_id=?')
       .get(this.userId, fleetId) as { max_seq: number }).max_seq + 1;
     const id = randomUUID();
     const now = Date.now();
-    this.db.prepare(`INSERT INTO fleet_tasks(id,user_id,fleet_id,seq,description,details,status,verify_command,file_scope_json,acceptance_json,work_item_id,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)`)
+    this.db.prepare(`INSERT INTO fleet_tasks(id,user_id,fleet_id,seq,description,details,status,verify_command,file_scope_json,acceptance_json,work_item_id,created_by,depends_on_json,max_attempts,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`)
       .run(id, this.userId, fleetId, seq, description, details, verifyCommand, fileScope ? JSON.stringify(fileScope) : null,
-        acceptance ? JSON.stringify(acceptance) : null, workItemId, draft.createdBy, now, now);
+        acceptance ? JSON.stringify(acceptance) : null, workItemId, draft.createdBy, JSON.stringify(dependsOn), maxAttempts, now, now);
     this.db.prepare('UPDATE fleets SET updated_at=? WHERE user_id=? AND id=?').run(now, this.userId, fleetId);
     return this.getTask(fleetId, id)!;
+  }
+
+  private validMaxAttempts(maxAttempts: number | undefined): number {
+    if (maxAttempts === undefined) return DEFAULT_MAX_ATTEMPTS;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < MIN_ATTEMPTS || maxAttempts > MAX_ATTEMPTS)
+      throw invalid(`maxAttempts must be an integer ${MIN_ATTEMPTS}-${MAX_ATTEMPTS}`);
+    return maxAttempts;
+  }
+
+  /** Dependencies are task ids of this fleet; a task may not depend on itself. */
+  private validDependencies(fleetId: string, dependsOn: readonly string[] | undefined): string[] {
+    if (dependsOn === undefined) return [];
+    if (!Array.isArray(dependsOn) || dependsOn.length > MAX_DEPENDS_ON)
+      throw invalid(`dependsOn takes at most ${MAX_DEPENDS_ON} task ids`);
+    const ids: string[] = [];
+    for (const raw of dependsOn) {
+      const id = boundedText(typeof raw === 'string' ? raw : '', 128, 'dependsOn id');
+      if (ids.includes(id)) continue;
+      if (!this.db.prepare('SELECT 1 FROM fleet_tasks WHERE user_id=? AND fleet_id=? AND id=?').get(this.userId, fleetId, id))
+        throw invalid(`dependsOn id ${id} is not a task of this fleet`);
+      ids.push(id);
+    }
+    return ids;
   }
 
   /** An optional link to an open work item on the fleet's own project board, at most once per fleet. */

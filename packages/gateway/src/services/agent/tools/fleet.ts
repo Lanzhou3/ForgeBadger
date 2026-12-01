@@ -4,6 +4,7 @@ import { FleetNotes, FLEET_NOTE_SCOPES } from '../../fleet/fleet-notes.js';
 import { notifyFleetHold } from '../../fleet/fleet-notify.js';
 import { FleetStore, type FleetRow } from '../../fleet/fleet-store.js';
 import { FleetTimers, MAX_TIMER_MINUTES, MAX_TIMER_NOTE, MIN_TIMER_MINUTES, type FleetTimerRow } from '../../fleet/fleet-timers.js';
+import { FleetPlans, MAX_PLAN_NODES } from '../../fleet/fleet-plan.js';
 import { AgentError } from '../types.js';
 import { scopeKind } from '../../execution/store.js';
 import { goalIdForRun } from './fleet-task-tool.js';
@@ -28,6 +29,15 @@ const cancelTimerInput = z.object({ timerId: z.string().trim().min(1).max(128) }
 const noteRef = { scope: z.enum(FLEET_NOTE_SCOPES), refId: z.string().trim().max(128).optional() };
 const writeNoteInput = z.object({ ...noteRef, body: z.string().trim().min(1).max(4000) }).strict();
 const readNoteInput = z.object(noteRef).strict();
+const planNode = z.object({
+  taskId: z.string().trim().min(1).max(128).describe('A task id of this fleet'),
+  memberId: z.string().trim().min(1).max(64).optional().describe('Roster member to dispatch to'),
+  parallel: z.boolean().optional().describe('Give the task its own git worktree (needs a verifyCommand)')
+}).strict();
+const planInput = z.object({
+  nodes: z.array(planNode).max(MAX_PLAN_NODES).describe('Ordered execution recipe; a runner walks it top-down'),
+  status: z.enum(['draft', 'active', 'paused']).optional().describe('active lets a runner dispatch; draft/paused leave it to you')
+}).strict();
 
 /** The fleet of the current lead run; anything else (goal run, plain chat, delegate child) is refused. */
 export function fleetForLeadRun(context: AgentToolContext): FleetRow {
@@ -95,6 +105,21 @@ export function createFleetTools(): AgentTool[] {
         const fleet = fleetForLeadRun(context);
         const timer = new FleetTimers(context.db as Database, context.userId).cancel(fleet.id, cancelTimerInput.parse(input).timerId);
         return { timer: timerDto(timer) };
+      }
+    },
+    {
+      name: 'fleet_write_plan',
+      description: 'Replace the fleet plan (fleet runs only): an ordered recipe of board tasks, each with an optional memberId and parallel flag. Write the fan-out down once instead of deciding it again every run; the owner page shows what a runner would do with it. 写舰队执行计划（可重排执行顺序）。',
+      risk: 'read',
+      requiresApproval: false,
+      inputSchema: planInput,
+      async execute(input, context) {
+        const fleet = fleetForLeadRun(context);
+        const parsed = planInput.parse(input);
+        const plans = new FleetPlans(context.db as Database, context.userId);
+        const plan = plans.save(fleet.id, parsed);
+        const preview = plans.preview(fleet.id);
+        return { plan: { version: plan.version, status: plan.status, nodes: plan.nodes.length }, summary: preview?.summary ?? null };
       }
     },
     {

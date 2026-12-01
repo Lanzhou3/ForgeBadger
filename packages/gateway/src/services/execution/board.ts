@@ -18,7 +18,7 @@ import { AgentError } from '../agent/types.js';
  */
 
 const GOAL_TO_BOARD: Record<Exclude<GoalTaskStatus, 'cancelled'>, ProjectManagerWorkItemStatus> = {
-  pending: 'todo', in_progress: 'in_progress', passes: 'ready_for_review', failed: 'blocked'
+  pending: 'todo', in_progress: 'in_progress', passes: 'ready_for_review', failed: 'blocked', blocked: 'blocked'
 };
 const FINAL_BOARD_STATUSES: readonly ProjectManagerWorkItemStatus[] = ['done', 'cancelled'];
 

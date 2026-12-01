@@ -124,6 +124,7 @@ describe("db schema", () => {
       "fleet_events",
       "fleet_journal",
       "fleet_notes",
+      "fleet_plans",
       "fleet_tasks",
       "fleet_timers",
       "fleets",

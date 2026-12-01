@@ -4,7 +4,8 @@ import { AgentError } from '../types.js';
 import { isFleetStore, workStore, loadScope, type WorkStore } from '../../execution/store.js';
 import { normalizeAcceptance, normalizeFileScope, parseAcceptance, type FleetStore, type FleetTaskRow } from '../../fleet/fleet-store.js';
 import { taskWorkspaceStatus } from '../../execution/task-worktree.js';
-import { linkGoalTasksToBoard, mirrorGoalTaskToBoard } from '../../execution/board.js';
+import { linkGoalTasksToBoard } from '../../execution/board.js';
+import { updateTaskStatus } from '../../execution/task-status.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
 
 /**
@@ -19,7 +20,11 @@ const acceptanceField = z.array(z.string().trim().min(1).max(300)).min(1).max(10
 const fleetTaskFields = {
   details: z.string().trim().min(1).max(8000).optional(),
   fileScope: z.array(z.string().min(1).max(200)).min(1).max(20).optional(),
-  acceptance: acceptanceField.optional()
+  acceptance: acceptanceField.optional(),
+  /** Task ids of this fleet that must pass (or be cancelled) before this one may start. */
+  dependsOn: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
+  /** CLI attempt budget for this task (1-10, default 3). */
+  maxAttempts: z.number().int().min(1).max(10).optional()
 };
 const taskInput = z.union([
   z.string().trim().min(1).max(500),
@@ -38,8 +43,10 @@ const updateTaskInput = z.object({
   status: z.enum(['pending', 'in_progress', 'passes', 'failed']).optional(),
   evidence: z.string().trim().min(1).max(8000).optional(),
   /** Replaces the task's acceptance criteria. */
-  acceptance: acceptanceField.optional()
-}).strict().refine(value => value.status !== undefined || value.acceptance !== undefined, { message: 'status or acceptance is required' })
+  acceptance: acceptanceField.optional(),
+  /** Raises (or lowers) the CLI attempt budget; a task blocked on attempts unblocks on the next sweep. */
+  maxAttempts: z.number().int().min(1).max(10).optional()
+}).strict().refine(value => value.status !== undefined || value.acceptance !== undefined || value.maxAttempts !== undefined, { message: 'status, acceptance or maxAttempts is required' })
   .refine(value => value.evidence === undefined || value.status !== undefined, { message: 'evidence goes with a status' });
 
 
@@ -117,26 +124,25 @@ export function createGoalTools(): AgentTool[] {
       inputSchema: updateTaskInput,
       async execute(input, context) {
         const goalId = goalIdForRun(context);
-        const { taskId, status, evidence, acceptance } = updateTaskInput.parse(input);
+        const { taskId, status, evidence, acceptance, maxAttempts } = updateTaskInput.parse(input);
         const delegated = typeof context.delegateTaskId === 'string';
         if (delegated && context.delegateTaskId !== taskId)
           throw new AgentError('COPILOT_GOAL_TASK_SCOPE', `This delegated sub-run may only update task ${context.delegateTaskId}`);
         // The worker never rewrites the contract it is judged against.
-        if (delegated && acceptance !== undefined)
-          throw new AgentError('COPILOT_GOAL_TASK_SCOPE', 'A delegated sub-run cannot change acceptance criteria; report disagreements to the lead');
+        if (delegated && (acceptance !== undefined || maxAttempts !== undefined))
+          throw new AgentError('COPILOT_GOAL_TASK_SCOPE', 'A delegated sub-run cannot change acceptance criteria or the attempt budget; report disagreements to the lead');
         const store = scopeStore(context, goalId);
         const db = context.db as Database;
         if (acceptance !== undefined && !isFleetStore(store)) throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'Acceptance criteria are fleet task fields');
-        if (status === 'passes') await assertTaskIntegrated(db, context.userId, goalId, taskId);
-        // Criteria and status change together or not at all.
-        const task = db.transaction(() => {
-          let updated: ReturnType<WorkStore['updateTask']> = acceptance !== undefined && isFleetStore(store) ? setLeadAcceptance(store, goalId, taskId, acceptance, context.runId) : undefined;
-          if (status !== undefined) {
-            updated = store.updateTask(goalId, taskId, status, evidence);
-            if (updated) mirrorGoalTaskToBoard(db, context.userId, loadScope(context.db as Database, context.userId, goalId)!, updated);
-          }
-          return updated;
-        }).immediate();
+        // The operation applies the gates (integration, receipt, board mirror) so the plan runner shares them.
+        const task = await updateTaskStatus({
+          db, userId: context.userId, scopeId: goalId, taskId,
+          ...(status !== undefined ? { status } : {}),
+          ...(evidence !== undefined ? { evidence } : {}),
+          ...(acceptance !== undefined ? { acceptance } : {}),
+          ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+          runId: typeof context.runId === 'string' ? context.runId : null
+        });
         return { task };
       }
     }

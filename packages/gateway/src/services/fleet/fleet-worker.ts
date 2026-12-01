@@ -20,6 +20,9 @@ import { FleetTimers } from './fleet-timers.js';
 import { FLEET_LIMITS } from './fleet-defaults.js';
 import { recordSweepPhase, type SweepPhase } from './fleet-metrics.js';
 import { cachedReviewTaskIds } from '../execution/read-cache.js';
+import { reconcileBlockedTasks } from './fleet-dispatch.js';
+import { memberFinalMessage, parseMemberReport } from './fleet-report.js';
+import { advanceActivePlans } from './fleet-plan.js';
 import { stateMovingToolNames, sqlPlaceholders } from './fleet-state-moving.js';
 import { approvalEventLine, approvedFleetActions, expireStaleFleetApprovals, seedApprovedActions } from './fleet-approvals.js';
 import { CopilotRunLedger } from '../agent/run-ledger.js';
@@ -344,8 +347,14 @@ export function settleFleetDispatchFromHook(db: Database, event: ForgeBadgerEven
       : '';
     const done = db.transaction(() => {
       if (!store.settleDispatch(task.id, outcome)) return false;
+      // Parsed before the transaction (pure text work); a parse failure is not an error.
+      const report = parseMemberReport(memberFinalMessage(event.cliSummary, event.notificationType));
+      // Untrusted member data: it informs the lead, it never passes the task.
+      store.setTaskReport(task.fleet_id, task.id, report);
       store.appendJournal(task.fleet_id, null, `CLI session ${event.sessionId} reported ${event.notificationType} for task '${task.id}' `
-        + `(the CLI turn ended; this is not verification — run the task verify_command before marking it passes).${suffix}${scopeWarn}`, task.id);
+        + `(the CLI turn ended; this is not verification — run the task verify_command before marking it passes).`
+        + (report ? ' Structured member report stored.' : ' No structured member report; the excerpt below is prose only.')
+        + `${suffix}${scopeWarn}`, task.id);
       inbox.enqueue(task.fleet_id, {
         kind: 'member_turn_ended', dedupeKey: dispatchEventKey(task.id, task.dispatch_updated_at, task.dispatched_session_id), taskId: task.id,
         payload: { sessionId: event.sessionId, outcome, memberId: task.member_id, ...(outOfScope.length ? { outOfScopeFiles: outOfScope.slice(0, 10) } : {}) }
@@ -428,6 +437,8 @@ function sweepFleet(deps: AgentStackDeps, userId: string, fleetId: string, optio
     phase('reviews');
     const store = new FleetStore(deps.db, userId);
     const fleet = store.getFleet(fleetId);
+    // Mechanical parking is a fact about the board, not a decision: recompute it each pass.
+    try { reconcileBlockedTasks(store, fleetId); } catch (error) { logFleetError('blocked-reconcile', userId, error); }
     const approval = fleet ? store.activeApproval(fleetId) : null;
     if (fleet && approval) notifyFleetApprovalRequired(deps.db, userId, fleet, approval);
     expireStaleFleetApprovals(deps.db, userId, fleetId, now);
@@ -467,6 +478,8 @@ export interface FleetWorker {
   stop(): void;
   /** Run one periodic pass now. */
   sweep(): void;
+  /** Advance every active fleet plan now (the interval does this too). */
+  advancePlans(): Promise<void>;
 }
 
 /**
@@ -532,10 +545,21 @@ export function attachFleetWorker(deps: AgentStackDeps, options: FleetWorkerOpti
     catch (error) { logFleetError('sweep', '', error); }
   };
   const intervalMs = options.intervalMs ?? FLEET_SWEEP_INTERVAL_MS;
-  const timer = intervalMs > 0 ? setInterval(sweep, intervalMs) : undefined;
+  // Plans run outside the sweep: dispatch starts CLI sessions, so one in-flight pass at a
+  // time is enough and a slow dispatch must not stack up behind the 5s interval.
+  let plansInFlight = false;
+  const advancePlans = async (): Promise<void> => {
+    if (stopped || plansInFlight || !deps.db.open) return;
+    plansInFlight = true;
+    try { await advanceActivePlans(deps); }
+    catch (error) { logFleetError('plan-runner', '', error); }
+    finally { plansInFlight = false; }
+  };
+  const timer = intervalMs > 0 ? setInterval(() => { sweep(); void advancePlans(); }, intervalMs) : undefined;
   timer?.unref();
   return {
     sweep,
+    advancePlans,
     stop() {
       if (stopped) return;
       stopped = true;

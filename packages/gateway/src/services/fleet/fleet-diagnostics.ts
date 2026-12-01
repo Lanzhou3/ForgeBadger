@@ -1,5 +1,6 @@
 import type { Database } from '../../db/types.js';
-import { parseAcceptance, parseFileScope, FleetStore, type FleetTaskRow } from './fleet-store.js';
+import { parseAcceptance, parseDependencies, parseFileScope, parseTaskReport, FleetStore, type FleetTaskRow } from './fleet-store.js';
+import { summarizeReport } from './fleet-report.js';
 import { receiptCoversContract } from './fleet-evidence.js';
 import { FLEET_LIMITS, FLEET_LIMIT_PROVENANCE } from './fleet-defaults.js';
 import { openFleetApprovals } from './fleet-approvals.js';
@@ -26,12 +27,16 @@ export interface FleetTaskDiagnostic {
   id: string; seq: number; status: string;
   dispatchStatus: string | null; dispatchedSessionId: string | null; memberId: string | null;
   hold: boolean;
+  /** Attempts used out of the budget, and why the platform parked the task (0168). */
+  attempts: number; maxAttempts: number; blockedReason: string | null; dependsOn: number;
   acceptance: number;
   fileScope: number;
   verifyCommand: boolean;
   verifyExitCode: number | null;
   /** `none` = never verified; `stale` = receipt predates the current contract (0167). */
   evidence: 'none' | 'stale' | 'fresh';
+  /** The member's own last claim, summarised (untrusted). */
+  report: { acceptance: string; failedChecks: number; open: boolean } | null;
   isolatedWorktree: boolean;
   updatedAt: number;
 }
@@ -73,11 +78,14 @@ export function fleetDiagnostics(db: Database, userId: string, fleetId: string, 
       id: task.id, seq: task.seq, status: task.status,
       dispatchStatus: task.dispatch_status, dispatchedSessionId: task.dispatched_session_id, memberId: task.member_id,
       hold: task.hold_question !== null,
+      attempts: task.attempts, maxAttempts: task.max_attempts, blockedReason: task.blocked_reason,
+      dependsOn: parseDependencies(task).length,
       acceptance: parseAcceptance(task.acceptance_json).length,
       fileScope: parseFileScope(task.file_scope_json).length,
       verifyCommand: task.verify_command !== null,
       verifyExitCode: task.verify_exit_code,
       evidence: evidenceOf(task),
+      report: summarizeReport(parseTaskReport(task)),
       // Cheaper than a git call: the row tells us whether the task was ever dispatched,
       // and the scope tells us whether this fleet works in worktrees at all.
       isolatedWorktree: scopeRecord?.workspace_kind === 'worktree' && task.dispatch_status !== null,

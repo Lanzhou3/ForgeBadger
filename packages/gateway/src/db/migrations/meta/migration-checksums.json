@@ -165,5 +165,7 @@
   "0164_attention_triage.sql": "cc1e28b2f4e8030bc7970cea12fc42463e7e88ea7743deb48e95cf5a75dd19bf",
   "0165_fleet_task_acceptance.sql": "f477589e48a0d313fddc7f846289ad53703a43cc58fd941fd99b7beead8de686",
   "0166_copilot_fleet_tool_names.sql": "99c68149bc8d276311417f71451122b1058b267dbebabf36af5174c5781988f5",
-  "0167_fleet_task_evidence.sql": "4f3be76b10da0686b24f93f7244d948764e74d4f4cc4d1b22baae95e704bf9a8"
+  "0167_fleet_task_evidence.sql": "4f3be76b10da0686b24f93f7244d948764e74d4f4cc4d1b22baae95e704bf9a8",
+  "0168_fleet_task_contract.sql": "b75bbba9418eafe9a20a1d1e6d54cbdd2bacfc76939ffc69d57677c13d27eea1",
+  "0169_fleet_plans.sql": "1aab8c8fdf69a44d775c72155e7d08f9ab0ef4917abb2193ac7aede2adde8ade"
 }

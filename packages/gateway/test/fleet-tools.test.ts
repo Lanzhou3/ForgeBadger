@@ -106,7 +106,7 @@ describe("fleet lead tools", () => {
   it("registers the five fleet tools as read-risk, approval-free and fleet-only in the catalog", () => {
     const registry = createAgentToolRegistry(createPlatformTools());
     const names = [...FLEET_TOOLS].sort();
-    assert.deepEqual(names, ["fleet_cancel_timer", "fleet_hold_task", "fleet_read_note", "fleet_set_timer", "fleet_write_note"]);
+    assert.deepEqual(names, ["fleet_cancel_timer", "fleet_hold_task", "fleet_read_note", "fleet_set_timer", "fleet_write_note", "fleet_write_plan"]);
     for (const name of names) {
       const tool = registry.tools.get(name);
       assert.ok(tool, name);

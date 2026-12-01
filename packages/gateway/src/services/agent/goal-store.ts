@@ -8,7 +8,7 @@ import { AgentError } from './types.js';
 
 export const GOAL_STATUSES = ['active', 'paused', 'completed', 'blocked', 'cancelled'] as const;
 export type GoalStatus = (typeof GOAL_STATUSES)[number];
-export const GOAL_TASK_STATUSES = ['pending', 'in_progress', 'passes', 'failed', 'cancelled'] as const;
+export const GOAL_TASK_STATUSES = ['pending', 'in_progress', 'passes', 'failed', 'cancelled', 'blocked'] as const;
 /** Statuses the model may set; `cancelled` only comes from the owner's board. */
 /** Tasks that no longer gate goal completion. */
 export const RESOLVED_TASK_STATUSES: readonly GoalTaskStatus[] = ['passes', 'cancelled'];
@@ -44,6 +44,10 @@ export interface GoalTaskInput {
   description: string; verifyCommand?: string | undefined; workItemId?: string | undefined;
   /** Fleet scope only (goals reject them at the tool boundary). */
   details?: string | undefined; fileScope?: string[] | undefined; acceptance?: string[] | undefined;
+  /** Fleet scope only: task ids that must pass first. */
+  dependsOn?: string[] | undefined;
+  /** Fleet scope only: CLI attempt budget (1-10, default 3). */
+  maxAttempts?: number | undefined;
 }
 export interface GoalJournalRow { id: string; user_id: string; goal_id: string; run_id: string | null; note: string; created_at: number }
 

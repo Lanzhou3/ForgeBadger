@@ -28,6 +28,7 @@ import { FleetStore, parseAcceptance, parseFileScope, type FleetJournalRow, type
 import { loadScope } from "../services/execution/store.js";
 import { FleetTimers, type FleetTimerRow } from "../services/fleet/fleet-timers.js";
 import { fleetDiagnostics } from "../services/fleet/fleet-diagnostics.js";
+import { FleetPlans, MAX_PLAN_NODES } from "../services/fleet/fleet-plan.js";
 import { ProjectRepository } from "../db/repositories/project-repository.js";
 import type { Database } from "../db/types.js";
 import { domainError, idSchema, notFound, ok, parseId, userId, withBody } from "./copilot-helpers.js";
@@ -62,6 +63,16 @@ const taskPatchSchema = z.object({ acceptance: z.array(z.string().max(300)).max(
 const answerSchema = z.object({ answer: z.string().trim().min(1).max(4000) }).strict();
 const messageSchema = z.object({ text: z.string().trim().min(1).max(8000) }).strict();
 const approvalDecisionSchema = z.object({ status: z.enum(["approved", "rejected"]) }).strict();
+
+const planNodeSchema = z.object({
+  taskId: z.string().trim().min(1).max(128),
+  memberId: z.string().trim().min(1).max(64).optional(),
+  parallel: z.boolean().optional()
+}).strict();
+const planSchema = z.object({
+  nodes: z.array(planNodeSchema).max(MAX_PLAN_NODES),
+  status: z.enum(["draft", "active", "paused"]).optional()
+}).strict();
 
 function fleetDto(row: FleetRow, projectName: string) {
   return {
@@ -325,6 +336,23 @@ export function createFleetRoutes(deps: AgentStackDeps): Router {
   });
 
   // Deferred approvals (runtime setting fleet_deferred_approvals): calls the flagship left for the owner.
+  // The execution recipe: an ordered list of board tasks the owner can read and change.
+  // `actions` is what a runner would do with it right now, from board state alone.
+  router.get("/:id/plan", (req, res) => handle(res, () => {
+    const scope = ownFleet(req, res); if (!scope) return;
+    const preview = new FleetPlans(deps.db, scope.owner).preview(scope.fleet.id);
+    res.json(ok(preview ?? { plan: null, actions: [], summary: { dispatch: 0, verify: 0, deferred: {} }, running: 0, limit: 0 }));
+  }));
+
+  router.put("/:id/plan", (req, res) => {
+    const scope = ownFleet(req, res); if (!scope) return;
+    withFleetBody(req.body, planSchema, res, (value) => {
+      const plans = new FleetPlans(deps.db, scope.owner);
+      plans.save(scope.fleet.id, value);
+      res.json(ok(plans.preview(scope.fleet.id)));
+    });
+  });
+
   router.get("/:id/approvals", (req, res) => handle(res, () => {
     const scope = ownFleet(req, res); if (!scope) return;
     res.json(ok({ approvals: listFleetApprovals(deps.db, scope.owner, scope.fleet.id) }));

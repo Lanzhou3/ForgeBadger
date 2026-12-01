@@ -31,6 +31,10 @@ export interface TaskStore {
   recentJournal(scopeId: string, limit?: number, taskId?: string): GoalJournalRow[];
   hasActiveGoalRun(scopeId: string): boolean;
   hasActiveRun(conversationId: string): boolean;
+  /** Platform-owned parking for tasks that cannot start (see fleet-dispatch reconcileBlockedTasks). */
+  setBlocked(scopeId: string, taskId: string, reason: 'dependency' | 'attempts'): GoalTaskRow;
+  clearBlocked(scopeId: string, taskId: string): GoalTaskRow;
+  setMaxAttempts(scopeId: string, taskId: string, maxAttempts: number): GoalTaskRow;
 }
 
 /** 'fleet' when this tenant owns a fleet with the scope id, otherwise undefined. */

@@ -44,6 +44,20 @@ export function taskBrief(task: FleetTaskRow, acceptance: readonly string[]): st
   return lines.join('\n');
 }
 
+/**
+ * The platform-built brief around the lead's instructions. Refuses a task without
+ * acceptance criteria, so every dispatch path (tool and plan runner) sends the same
+ * contract and asks for the same report shape.
+ */
+export function memberBrief(task: FleetTaskRow): { wrap: (instructions: string, extras?: string) => string } {
+  const acceptance = assertTaskAcceptance(task);
+  const head = taskBrief(task, acceptance);
+  return {
+    wrap: (instructions, extras = '') =>
+      `${head}\n\n[ForgeBadger] Instructions from the lead:\n${instructions}${extras}\n\n${reportFormat(acceptance.length)}`
+  };
+}
+
 /** Short enough for the CLI final-message excerpt (600 characters) the lead receives. */
 export function reportFormat(acceptanceCount: number): string {
   const marks = Array.from({ length: Math.min(acceptanceCount, 10) }, (_, index) => `${index + 1} ✓|✗`).join(', ');

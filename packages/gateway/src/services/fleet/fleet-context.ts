@@ -6,7 +6,8 @@ import { copilotTeamRoster, enabledWriterMembers, rosterForModel } from '../agen
 import { scopeKind, loadScope } from '../execution/store.js';
 import { openFleetApprovals } from './fleet-approvals.js';
 import { FleetNotes } from './fleet-notes.js';
-import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseAcceptance, parseFileScope, type FleetTaskRow } from './fleet-store.js';
+import { FleetStore, NO_PROGRESS_RUN_LIMIT, parseAcceptance, parseDependencies, parseFileScope, parseTaskReport, type FleetTaskRow } from './fleet-store.js';
+import { summarizeReport } from './fleet-report.js';
 import { FleetTimers } from './fleet-timers.js';
 
 /**
@@ -104,6 +105,7 @@ export function fleetContextMessage(db: Database, userId: string, fleetId: strin
       // `id` is what fleet_update_task / fleet_dispatch_task / fleet_run_checks / fleet_review_task / fleet_integrate_task / fleet_* take.
       ...shown.map(task => {
         const review = reviewSummaryForModel(db, fleetId, task.id);
+        const reportSummary = summarizeReport(parseTaskReport(task));
         const fileScope = parseFileScope(task.file_scope_json);
         const acceptance = parseAcceptance(task.acceptance_json);
         const open = task.status !== 'passes' && task.status !== 'cancelled';
@@ -117,6 +119,10 @@ export function fleetContextMessage(db: Database, userId: string, fleetId: strin
           ...(taskWorktreeExists(db, goal, task.id) ? { isolatedWorktree: true } : {}),
           ...(review ? { review: { ...review, untrusted: true } } : {}),
           ...(task.hold_question ? { hold: { question: clip(task.hold_question, HOLD_MAX_CHARS), askedAt: iso(task.hold_asked_at) } } : {}),
+          ...(task.status === 'blocked' && task.blocked_reason ? { blockedReason: task.blocked_reason } : {}),
+          ...(task.attempts > 0 || task.max_attempts !== 3 ? { attempts: `${task.attempts}/${task.max_attempts}` } : {}),
+          ...(parseDependencies(task).length ? { dependsOn: parseDependencies(task).map(id => tasks.find(entry => entry.id === id)?.seq ?? id) } : {}),
+          ...(reportSummary ? { memberReport: { ...reportSummary, untrusted: true } } : {}),
           ...(fileScope.length ? { fileScope } : {}),
           ...(open ? { acceptance: acceptance.length ? acceptance.map(entry => clip(entry, ACCEPTANCE_MAX_CHARS)) : 'missing: set it before dispatch' } : {}),
           ...(note ? { note: clip(note, NOTE_SUMMARY_CHARS) } : {})

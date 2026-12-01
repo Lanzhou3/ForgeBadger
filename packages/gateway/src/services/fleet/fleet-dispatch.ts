@@ -10,7 +10,7 @@ import { FleetNotes } from './fleet-notes.js';
 import { FLEET_LIMITS } from './fleet-defaults.js';
 import { scopeOfFleet } from '../execution/scope.js';
 import { cachedTaskWorkspaceStatus } from '../execution/read-cache.js';
-import { parseFileScope, type FleetStore, type FleetTaskRow } from './fleet-store.js';
+import { parseAcceptance, parseDependencies, parseFileScope, type FleetStore, type FleetTaskRow } from './fleet-store.js';
 
 /**
  * Fleet-only additions to the shared member dispatch (fleet_dispatch_task) and
@@ -86,12 +86,65 @@ export function findModifiedVerifySurfacePaths(changes: ReadonlyArray<{ path: st
     .filter(isVerifySurfacePath);
 }
 
-/** A held task waits for the owner; a cancelled one is final. */
+/** A held task waits for the owner; a cancelled one is final; a blocked one waits on the platform's reason. */
 export function assertFleetTaskDispatchable(task: FleetTaskRow): void {
   if (task.status === 'cancelled')
     throw new AgentError('COPILOT_GOAL_TASK_CANCELLED', `Task #${task.seq} was cancelled by the owner; it can no longer be worked on`);
+  if (task.status === 'blocked')
+    throw new AgentError('FLEET_TASK_BLOCKED',
+      `Task #${task.seq} is blocked (${task.blocked_reason ?? 'unknown'}); finish its dependencies or ask the owner to raise maxAttempts before dispatching it again`);
   if (task.hold_question)
     throw new AgentError('FLEET_TASK_HELD', `Task #${task.seq} is on hold waiting for the owner's answer; work on other tasks meanwhile (a hold_answered event wakes you when it is answered)`);
+  if (task.attempts >= task.max_attempts)
+    throw new AgentError('FLEET_TASK_ATTEMPTS_EXHAUSTED',
+      `Task #${task.seq} already used ${task.attempts}/${task.max_attempts} CLI attempts; re-plan it, ask the owner, or raise maxAttempts before dispatching again`);
+}
+
+/**
+ * Dependencies are facts from the board: a task waits until every task it declared
+ * has passed or been cancelled. Missing ids behave as unmet (never dispatch into a gap).
+ */
+export function assertDependenciesSatisfied(store: FleetStore, fleetId: string, task: FleetTaskRow): void {
+  const dependsOn = parseDependencies(task);
+  if (!dependsOn.length) return;
+  const byId = new Map(store.listTasks(fleetId).map(entry => [entry.id, entry]));
+  const open = dependsOn.filter(id => {
+    const dependency = byId.get(id);
+    return !dependency || (dependency.status !== 'passes' && dependency.status !== 'cancelled');
+  });
+  if (!open.length) return;
+  const described = open.map(id => {
+    const dependency = byId.get(id);
+    return dependency ? `#${dependency.seq} (${dependency.status})` : `${id} (missing)`;
+  }).join(', ');
+  throw new AgentError('FLEET_TASK_DEPENDENCY_OPEN', `Task #${task.seq} waits for ${described}; dispatch those first or cancel the dependency`);
+}
+
+/**
+ * Park tasks that cannot start for a mechanical reason, and release them once it is
+ * gone. Called by the periodic pass; returns how many rows changed. A held task is
+ * left alone (the owner is already deciding) and finished work is never touched.
+ */
+export function reconcileBlockedTasks(store: FleetStore, fleetId: string): number {
+  const tasks = store.listTasks(fleetId);
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  let changed = 0;
+  for (const task of tasks) {
+    if (task.status === 'passes' || task.status === 'cancelled' || task.hold_question) continue;
+    const dependencyOpen = parseDependencies(task).some(id => {
+      const dependency = byId.get(id);
+      return !dependency || (dependency.status !== 'passes' && dependency.status !== 'cancelled');
+    });
+    const reason = task.attempts >= task.max_attempts ? 'attempts' : dependencyOpen ? 'dependency' : undefined;
+    if (reason) {
+      if (task.status === 'blocked' && task.blocked_reason === reason) continue;
+      store.setBlocked(fleetId, task.id, reason);
+      changed += 1;
+      continue;
+    }
+    if (task.status === 'blocked') { store.clearBlocked(fleetId, task.id); changed += 1; }
+  }
+  return changed;
 }
 
 /**

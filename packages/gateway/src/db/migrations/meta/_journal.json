@@ -1170,6 +1170,20 @@
       "when": 1795600000000,
       "tag": "0167_fleet_task_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 167,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0168_fleet_task_contract",
+      "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0169_fleet_plans",
+      "breakpoints": true
     }
   ]
 }
