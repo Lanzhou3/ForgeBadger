@@ -5,12 +5,12 @@ import type { InMemorySessionManager } from '../session-manager.js';
 import { taskWorktreeDirFor, taskWorkspaceStatus } from '../execution/task-worktree.js';
 import { GOAL_MANAGED_PATHS } from '../execution/workspace.js';
 import { AgentError } from '../agent/types.js';
-import { isFleetStore, type WorkStore } from '../execution/store.js';
+import type { TaskStore } from '../execution/store.js';
 import { FleetNotes } from './fleet-notes.js';
 import { FLEET_LIMITS } from './fleet-defaults.js';
 import { scopeOfFleet } from '../execution/scope.js';
 import { cachedTaskWorkspaceStatus } from '../execution/read-cache.js';
-import { parseAcceptance, parseDependencies, parseFileScope, type FleetStore, type FleetTaskRow } from './fleet-store.js';
+import { FleetStore, parseAcceptance, parseDependencies, parseFileScope, type FleetTaskRow } from './fleet-store.js';
 
 /**
  * Fleet-only additions to the shared member dispatch (fleet_dispatch_task) and
@@ -152,8 +152,8 @@ export function reconcileBlockedTasks(store: FleetStore, fleetId: string): numbe
  * cancelled task. Used by fleet_delegate, fleet_dispatch_task,
  * fleet_integrate_task and fleet_review_task.
  */
-export function assertScopeTaskOpen(store: WorkStore, scopeId: string, taskId: string): void {
-  if (!isFleetStore(store)) return;
+export function assertScopeTaskOpen(store: TaskStore, scopeId: string, taskId: string): void {
+  if (!(store instanceof FleetStore)) return;
   const task = store.getTask(scopeId, taskId);
   if (task) assertFleetTaskDispatchable(task);
 }

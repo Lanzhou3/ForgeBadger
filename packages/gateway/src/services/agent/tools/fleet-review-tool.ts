@@ -9,7 +9,7 @@ import type { InMemorySessionManager } from '../../session-manager.js';
 import { recordStartFailure, startSessionRuntime, type SessionRuntimeDeps } from '../../session-runtime.js';
 import { dispatchSessionInput } from '../platform-access.js';
 import { ensureGoalWorkspace } from '../../execution/workspace.js';
-import { workStore, loadScope, type WorkStore } from '../../execution/store.js';
+import { taskStore, loadScope, type TaskStore } from '../../execution/store.js';
 import { assertScopeTaskOpen } from '../../fleet/fleet-dispatch.js';
 import {
   abandonReviewAttempt, cleanupReview, discardReviewCheckout, MAX_REVIEW_ROUNDS, pickReviewer, prepareReview, readReviewState, recordReviewStarted,
@@ -48,7 +48,7 @@ const starting = new Set<string>();
 function goalTask(context: AgentToolContext, taskId: string) {
   const db = context.db as Database;
   const goalId = goalIdForRun(context);
-  const store = workStore(db, context.userId, goalId);
+  const store = taskStore(db, context.userId, goalId);
   const goal = loadScope(db, context.userId, goalId);
   if (!goal?.project_id) throw new AgentError('COPILOT_GOAL_PROJECT_REQUIRED', 'This goal has no project; task review is unavailable');
   const task = store.listTasks(goalId).find(entry => entry.id === taskId);
@@ -57,12 +57,12 @@ function goalTask(context: AgentToolContext, taskId: string) {
 }
 
 /** Starting a review is work on the task: a held or cancelled fleet task refuses it (goals unchanged). */
-function assertReviewable(store: WorkStore, goalId: string, taskId: string): void {
+function assertReviewable(store: TaskStore, goalId: string, taskId: string): void {
   assertScopeTaskOpen(store, goalId, taskId);
 }
 
 /** Reviewer turns spend the same subscription budget as writer turns: one cap for both. */
-function assertCapacity(db: Database, userId: string, goalId: string, store: WorkStore): void {
+function assertCapacity(db: Database, userId: string, goalId: string, store: TaskStore): void {
   const busy = store.listTasks(goalId).filter(entry => entry.dispatch_status === 'running').length + runningReviews(db, userId, goalId).length;
   const limit = copilotTeamRoster().maxParallelWriters;
   if (busy >= limit)

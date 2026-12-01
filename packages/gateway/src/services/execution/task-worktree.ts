@@ -10,7 +10,7 @@ import {
 } from '../collaboration/git-workspaces.js';
 import type { GoalTaskRow } from '../agent/goal-store.js';
 import type { Scope } from '../execution/scope.js';
-import { workStore, loadScope } from './store.js';
+import { taskStore, loadScope } from './store.js';
 import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase, type GoalWorkspace } from './workspace.js';
 import { AgentError } from '../agent/types.js';
 import { invalidateFleetWorktrees } from './read-cache.js';
@@ -72,7 +72,7 @@ export function taskWorktreeExists(db: Database, goal: Scope, taskId: string): b
 export function existingTaskWorkspace(db: Database, goal: Scope, taskId: string): GoalWorkspace | undefined {
   const location = taskWorktreeLocation(db, goal, taskId);
   if (!location || !isLinkedWorktree(location.path)) return undefined;
-  if (!workStore(db, goal.user_id, goal.id).listTasks(goal.id).some(task => task.id === taskId)) return undefined;
+  if (!taskStore(db, goal.user_id, goal.id).listTasks(goal.id).some(task => task.id === taskId)) return undefined;
   return asWorkspace(goal, taskId, location.path);
 }
 
@@ -83,11 +83,11 @@ function goalTrees(goal: Scope): { goalPath: string; goalBranch: string } {
 }
 
 function isTaskOfGoal(db: Database, goal: Scope, taskId: string): boolean {
-  return workStore(db, goal.user_id, goal.id).listTasks(goal.id).some(task => task.id === taskId);
+  return taskStore(db, goal.user_id, goal.id).listTasks(goal.id).some(task => task.id === taskId);
 }
 
 function assertGoalTask(db: Database, userId: string, goalId: string, taskId: string): Scope {
-  const store = workStore(db, userId, goalId);
+  const store = taskStore(db, userId, goalId);
   const goal = loadScope(db, userId, goalId);
   if (!goal || !store.listTasks(goalId).some(task => task.id === taskId)) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
   if (!UUID.test(taskId)) throw unavailable('Task id is not a valid UUID');
@@ -115,7 +115,7 @@ export async function taskWorkspaceState(db: Database, goal: Scope, taskId: stri
 export function sharedTreeWriters(db: Database, goal: Scope): GoalTaskRow[] {
   if (!goal.workspace_path) return [];
   const sessions = new SessionRepository(db, goal.user_id);
-  return workStore(db, goal.user_id, goal.id).listTasks(goal.id).filter(task => {
+  return taskStore(db, goal.user_id, goal.id).listTasks(goal.id).filter(task => {
     if (task.dispatch_status !== 'running' || !task.dispatched_session_id) return false;
     const session = sessions.getById(task.dispatched_session_id);
     return session?.status === 'running' && session.workingDir === goal.workspace_path;
@@ -131,7 +131,7 @@ function assertNoSharedWriter(db: Database, goal: Scope): void {
 
 function journalRecovered(db: Database, goal: Scope, recovered: string[]): void {
   if (!recovered.length) return;
-  workStore(db, goal.user_id, goal.id).appendJournal(goal.id, null,
+  taskStore(db, goal.user_id, goal.id).appendJournal(goal.id, null,
     `Aborted an unfinished merge left in the ${recovered.join(' and ')} worktree (probably a crash); the tree was reset to its pre-merge state.`);
 }
 
@@ -251,7 +251,7 @@ export async function listTaskWorkspaceChanges(db: Database, goal: Scope, taskId
 export async function listUnintegratedTasks(db: Database, goal: Scope): Promise<Array<{ taskId: string; description: string }>> {
   if (goal.workspace_kind !== 'worktree') return [];
   const result: Array<{ taskId: string; description: string }> = [];
-  for (const task of workStore(db, goal.user_id, goal.id).listTasks(goal.id)) {
+  for (const task of taskStore(db, goal.user_id, goal.id).listTasks(goal.id)) {
     if (task.status === 'cancelled') continue;
     try {
       const status = await taskWorkspaceStatus(db, goal, task.id);
@@ -288,7 +288,7 @@ async function stopSessionsIn(db: Database, sessionManager: InMemorySessionManag
 export async function cleanupIntegratedTaskWorkspaces(db: Database, deps: { sessionManager?: InMemorySessionManager | undefined }, userId: string, goal: Scope): Promise<{ removed: string[]; kept: string[] }> {
   const result = { removed: [] as string[], kept: [] as string[] };
   if (goal.workspace_kind !== 'worktree' || !goal.workspace_path || !goal.workspace_branch) return result;
-  const store = workStore(db, userId, goal.id);
+  const store = taskStore(db, userId, goal.id);
   // Re-read each task when it is reached: earlier awaits may have let a dispatch start.
   const current = (taskId: string) => store.listTasks(goal.id).find(entry => entry.id === taskId);
   for (const { id: taskId } of store.listTasks(goal.id)) {

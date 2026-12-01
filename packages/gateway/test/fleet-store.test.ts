@@ -14,7 +14,7 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 import { AgentError } from "../src/services/agent/types.js";
-import { isFleetStore, loadScope, scopeKind, taskStore } from "../src/services/execution/store.js";
+import { loadScope, scopeKind, taskStore } from "../src/services/execution/store.js";
 import { FleetStore, normalizeFileScope, parseFileScope } from "../src/services/fleet/fleet-store.js";
 import { scopeOfFleet } from "../src/services/execution/scope.js";
 
@@ -78,7 +78,7 @@ describe("FleetStore", () => {
     assert.equal(conversation?.project_id, f.projectId, "the lead conversation is bound to the project");
     assert.equal(f.store.getFleetByProject(f.projectId)?.id, fleet.id);
     assert.equal(scopeKind(f.db, f.userId, fleet.id), "fleet");
-    assert.ok(isFleetStore(taskStore(f.db, f.userId, fleet.id)));
+    assert.ok(taskStore(f.db, f.userId, fleet.id) instanceof FleetStore);
 
     assert.throws(() => f.store.createFleet({ projectId: f.projectId }), rejectsWith("FLEET_EXISTS"));
     const plain = addProject(f.db, f.userId, projectDir(false), "plain");

@@ -3,7 +3,8 @@ import type { Database } from '../../../db/types.js';
 import { ProjectRepository } from '../../../db/repositories/project-repository.js';
 import { AgentError } from '../types.js';
 import type { GoalRow, GoalTaskRow } from '../goal-store.js';
-import { isFleetStore, workStore, loadScope } from '../../execution/store.js';
+import { taskStore, loadScope } from '../../execution/store.js';
+import { FleetStore } from '../../fleet/fleet-store.js';
 import type { Scope } from '../../execution/scope.js';
 import { assertFleetChangesInScope, assertScopeTaskOpen, findModifiedVerifySurfacePaths } from '../../fleet/fleet-dispatch.js';
 import { ensureGoalWorkspace } from '../../execution/workspace.js';
@@ -36,7 +37,7 @@ export function createFleetIntegrateTools(): AgentTool[] {
       const db = context.db as Database;
       const goalId = goalIdForRun(context);
       const { taskId } = integrateInput.parse(input);
-      const store = workStore(db, context.userId, goalId);
+      const store = taskStore(db, context.userId, goalId);
       const goal = loadScope(db, context.userId, goalId);
       if (!goal?.project_id) throw new AgentError('COPILOT_GOAL_PROJECT_REQUIRED', 'This goal has no project; task integration is unavailable');
       const task = store.listTasks(goalId).find(entry => entry.id === taskId);
@@ -49,7 +50,7 @@ export function createFleetIntegrateTools(): AgentTool[] {
       await assertReady(db, context.userId, fresh, task);
       let modifiedVerifyFiles: string[] = [];
       let verifySurfaceWarning: string | undefined;
-      const fleetMode = isFleetStore(store);
+      const fleetMode = store instanceof FleetStore;
       if (fleetMode) {
         const pendingChanges = await listTaskWorkspaceChanges(db, fresh, taskId);
         const fleetTask = store.getTask(goalId, taskId)!;

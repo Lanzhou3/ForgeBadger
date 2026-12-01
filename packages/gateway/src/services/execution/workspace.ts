@@ -11,7 +11,7 @@ import { FORGEBADGER_OPENCODE_PLUGIN_RELATIVE } from '../opencode-notification-s
 import { governedProject } from '../project-manager/access.js';
 import { goalSandboxBase, isBinary, unifiedDiff, type GoalFileChange, type GoalMergeResult } from '../agent/goal-sandbox.js';
 import type { GoalWorkspaceRecord } from '../agent/goal-store.js';
-import { workStore } from './store.js';
+import { taskStore } from './store.js';
 import { AgentError } from '../agent/types.js';
 
 /**
@@ -75,7 +75,7 @@ function isGitRoot(projectRoot: string): boolean {
 }
 
 async function provisionGoalWorkspace(db: Database, userId: string, goal: Scope, projectRoot: string): Promise<GoalWorkspace> {
-  const store = workStore(db, userId, goal.id);
+  const store = taskStore(db, userId, goal.id);
   const source = fs.realpathSync(projectRoot);
   if (!isGitRoot(source)) throw new AgentError('FLEET_GIT_REQUIRED', 'A fleet needs a git project: members work in git worktrees of it');
   const workspacesRoot = goalWorktreeBase(db);
@@ -182,7 +182,7 @@ export async function mergeGoalWorkspace(db: Database, userId: string, goal: Sco
     const integration = await integrateGoalWorktree({
       sourcePath: fs.realpathSync(project.path), path: workspace.path, branch, targetBranch, excludePaths: GOAL_MANAGED_PATHS
     });
-    workStore(db, userId, goal.id).setWorkspaceBase(goal.id, integration.commit);
+    taskStore(db, userId, goal.id).setWorkspaceBase(goal.id, integration.commit);
     return {
       merged: integration.changes.filter(change => change.status !== 'deleted').map(change => change.path).sort(),
       deleted: integration.changes.filter(change => change.status === 'deleted').map(change => change.path).sort(),

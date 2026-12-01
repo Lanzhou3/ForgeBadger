@@ -9,7 +9,7 @@ import { redactAgentText } from "./redaction.js";
 import { runDuration, settleApprovalWait } from './approval-clock.js';
 import { traceRunEvent } from './run-trace.js';
 import { PARENT_CHAIN_MAX_DEPTH, parseRunInput } from './run-authorization.js';
-import { scopeKind, workStore, loadScope } from '../execution/store.js';
+import { scopeKind, taskStore, loadScope } from '../execution/store.js';
 import { CopilotPreferencesRepository } from "../../db/repositories/copilot-preferences-repository.js";
 export interface TurnInput {
     /** Server-derived conversation project scope plus optional channel authority; historical JSON field name, never accepted from HTTP/model JSON. */

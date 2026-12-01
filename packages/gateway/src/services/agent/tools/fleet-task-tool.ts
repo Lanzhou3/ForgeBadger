@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { Database } from '../../../db/types.js';
 import { AgentError } from '../types.js';
-import { isFleetStore, workStore, loadScope, type WorkStore } from '../../execution/store.js';
+import { taskStore, loadScope, type TaskStore } from '../../execution/store.js';
+import { FleetStore } from '../../fleet/fleet-store.js';
 import { normalizeAcceptance, normalizeFileScope } from '../../fleet/fleet-store.js';
 import { linkGoalTasksToBoard } from '../../execution/board.js';
 import { updateTaskStatus } from '../../execution/task-status.js';
@@ -61,8 +62,8 @@ export function goalIdForRun(context: AgentToolContext): string {
   return row.goal_id;
 }
 
-function scopeStore(context: AgentToolContext, scopeId: string): WorkStore {
-  return workStore(context.db as Database, context.userId, scopeId);
+function scopeStore(context: AgentToolContext, scopeId: string): TaskStore {
+  return taskStore(context.db as Database, context.userId, scopeId);
 }
 
 export function createFleetTaskTools(): AgentTool[] {
@@ -108,7 +109,7 @@ export function createFleetTaskTools(): AgentTool[] {
           throw new AgentError('COPILOT_GOAL_TASK_SCOPE', 'A delegated sub-run cannot change acceptance criteria or the attempt budget; report disagreements to the lead');
         const store = scopeStore(context, goalId);
         const db = context.db as Database;
-        if (acceptance !== undefined && !isFleetStore(store)) throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'Acceptance criteria are fleet task fields');
+        if (acceptance !== undefined && !(store instanceof FleetStore)) throw new AgentError('COPILOT_GOAL_CONTEXT_REQUIRED', 'Acceptance criteria are fleet task fields');
         // The operation applies the gates (integration, receipt, board mirror) so the plan runner shares them.
         const task = await updateTaskStatus({
           db, userId: context.userId, scopeId: goalId, taskId,

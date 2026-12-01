@@ -12,7 +12,7 @@ import { scopeOfFleet, type Scope, type ScopeKind } from './scope.js';
  * Member dispatch, task worktrees, verification, review and integration work
  * against this method set. It deliberately does NOT expose the scope's own
  * record: callers that need the title/spec/workspace/status ask `loadScope` and
- * get a `Scope`. That is what removed `WorkStore.getGoal` and its fake goal row —
+ * get a `Scope`. That is what removed `TaskStore.getGoal` and its fake goal row —
  * a fleet never has to pretend to be a goal to be executed.
  */
 export interface TaskStore {
@@ -52,17 +52,3 @@ export function loadScope(db: Database, userId: string, scopeId: string): Scope 
   const fleet = new FleetStore(db, userId).getFleet(scopeId);
   return fleet ? scopeOfFleet(fleet) : undefined;
 }
-
-/**
- * Narrowing helper: is this store the fleet one (today the only implementation)?
- * Kept as a type guard for call sites that need fleet-only methods; it grants
- * nothing by itself.
- */
-export function isFleetStore(store: TaskStore): store is FleetStore {
-  return store instanceof FleetStore;
-}
-
-/** Historical name for `taskStore`; new code should call it `taskStore`. */
-export { taskStore as workStore };
-/** Historical name for `TaskStore`. */
-export type { TaskStore as WorkStore };

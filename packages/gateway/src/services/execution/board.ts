@@ -7,7 +7,7 @@ import {
 import { governedProject } from '../project-manager/access.js';
 import { readTaskDispatchAttempt } from '../project-manager/task-execution.js';
 import type { GoalTaskInput, GoalTaskRow, GoalTaskStatus } from '../agent/goal-store.js';
-import { workStore } from './store.js';
+import { taskStore } from './store.js';
 import { AgentError } from '../agent/types.js';
 
 /**
@@ -107,7 +107,7 @@ export function mirrorGoalTaskToBoard(db: Database, userId: string, goal: Scope,
   if (!task.work_item_id || task.status === 'cancelled') return;
   const projectId = goalBoardProject(db, userId, goal);
   if (!projectId) return;
-  const store = workStore(db, userId, goal.id);
+  const store = taskStore(db, userId, goal.id);
   try {
     const repo = new ProjectManagerRepository(db, userId);
     const item = repo.getWorkItem(projectId, task.work_item_id);

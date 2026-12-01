@@ -9,7 +9,7 @@ import { fleetContextMessage } from '../fleet/fleet-context.js';
 import { DEFERRABLE_TOOLS, deferFleetAction, deferredResult, deferredTaskGuard, fleetDeferredApprovalsEnabled, seededActionId, seededApprovalUsable } from '../fleet/fleet-approvals.js';
 import { notifyFleetApprovalDeferred } from '../fleet/fleet-notify.js';
 import { FleetStore } from '../fleet/fleet-store.js';
-import { scopeKind, workStore, loadScope } from '../execution/store.js';
+import { scopeKind, taskStore, loadScope } from '../execution/store.js';
 import { goalGrantForTool } from './goal-grants.js';
 import { isUnsandboxedCheckRequest } from './command-sandbox.js';
 import { parseSlashInput, resolveLocalCommandReply, type SlashCommandContext } from "./slash-commands.js";
@@ -579,7 +579,7 @@ export function createCopilotOrchestrator(deps: CopilotOrchestratorDependencies)
             }
             if (!rejection && goalGrant && tool.risk === "operate") {
                 ledger.commit(c, () => {
-                    workStore(deps.db, input.userId, grantGoalId!).appendJournal(grantGoalId!, c.runId, `自动执行 ${tool.name}（授权 ${goalGrant}）`);
+                    taskStore(deps.db, input.userId, grantGoalId!).appendJournal(grantGoalId!, c.runId, `自动执行 ${tool.name}（授权 ${goalGrant}）`);
                 });
                 traceRunEvent(deps.db, input.userId, c.runId, c.fence, 'tool_gate', { toolName: tool.name, decision: 'auto_approved', reason: `goal_grant:${goalGrant}` }, step.id);
             }

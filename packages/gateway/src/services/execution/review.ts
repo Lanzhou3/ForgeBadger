@@ -10,7 +10,7 @@ import { PROGRAMMATIC_SUBMIT_ADAPTERS } from '../programmatic-terminal-submit.js
 import { createGoalReviewCheckout, readGoalReviewDiff, removeGoalReviewCheckout, type GoalReviewCheckout } from '../collaboration/git-workspaces.js';
 import type { GoalTaskRow } from '../agent/goal-store.js';
 import type { Scope } from '../execution/scope.js';
-import { workStore, loadScope } from './store.js';
+import { taskStore, loadScope } from './store.js';
 import { GOAL_MANAGED_PATHS, goalGitError, goalWorktreeBase } from './workspace.js';
 import { invalidateReviewTaskIds } from './read-cache.js';
 import { ensureTaskWorkspace, sharedTreeWriters, taskWorkspaceState } from './task-worktree.js';
@@ -133,7 +133,7 @@ function runningAttempt(state: ReviewState): ReviewAttempt | undefined {
 /** Reviews of this goal whose reviewer turn has not settled yet. */
 export function runningReviews(db: Database, userId: string, goalId: string): Array<{ task: GoalTaskRow; attempt: ReviewAttempt }> {
   const result: Array<{ task: GoalTaskRow; attempt: ReviewAttempt }> = [];
-  for (const task of workStore(db, userId, goalId).listTasks(goalId)) {
+  for (const task of taskStore(db, userId, goalId).listTasks(goalId)) {
     const attempt = runningAttempt(safeReviewState(db, goalId, task.id) ?? { version: 1, taskId: task.id, attempts: [] });
     if (attempt) result.push({ task, attempt });
   }
@@ -372,7 +372,7 @@ function journalNote(task: GoalTaskRow, attempt: ReviewAttempt): string {
 
 /** Settle a running attempt from what is on disk. Returns the settled attempt, or undefined when it was not running any more. */
 function settleAttempt(db: Database, userId: string, goalId: string, taskId: string, attemptNumber: number, fallback: 'no_report' | 'ended'): ReviewAttempt | undefined {
-  const store = workStore(db, userId, goalId);
+  const store = taskStore(db, userId, goalId);
   const task = store.listTasks(goalId).find(entry => entry.id === taskId);
   const state = safeReviewState(db, goalId, taskId);
   const current = state?.attempts.find(entry => entry.attempt === attemptNumber);
@@ -449,7 +449,7 @@ export function awaitingReviews(db: Database, deps: ReviewCleanupDeps, userId: s
   const root = reviewsRoot(db, goalId);
   if (!root || !fs.existsSync(root)) return false;
   let waiting = false;
-  for (const task of workStore(db, userId, goalId).listTasks(goalId)) {
+  for (const task of taskStore(db, userId, goalId).listTasks(goalId)) {
     for (const attempt of safeReviewState(db, goalId, task.id)?.attempts ?? []) {
       if (attempt.status === 'running') {
         const alive = sessions.getById(attempt.sessionId)?.status === 'running';

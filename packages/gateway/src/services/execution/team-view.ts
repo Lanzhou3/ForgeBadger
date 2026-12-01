@@ -2,7 +2,7 @@ import type { Scope } from '../execution/scope.js';
 import type { Database } from '../../db/types.js';
 import { SessionRepository } from '../../db/repositories/session-repository.js';
 import type { GoalTaskRow } from '../agent/goal-store.js';
-import { workStore } from './store.js';
+import { taskStore } from './store.js';
 import { taskWorkspaceStatus } from './task-worktree.js';
 import { MAX_REVIEW_ROUNDS, readReviewState, reportedRounds, type ReviewAttempt } from './review.js';
 import { copilotTeamRoster } from '../agent/team-roster.js';
@@ -78,7 +78,7 @@ async function workspaceOf(db: Database, goal: Scope, taskId: string): Promise<P
 export async function goalTeamView(db: Database, userId: string, goal: Scope): Promise<GoalTeamView> {
   const roster = copilotTeamRoster();
   const tasks: GoalTaskTeamView[] = [];
-  for (const task of workStore(db, userId, goal.id).listTasks(goal.id)) {
+  for (const task of taskStore(db, userId, goal.id).listTasks(goal.id)) {
     tasks.push({ taskId: task.id, worker: workerOf(db, userId, task), ...await workspaceOf(db, goal, task.id), review: reviewOf(db, goal.id, task.id) });
   }
   return {

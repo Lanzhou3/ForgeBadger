@@ -11,14 +11,14 @@ import {
 import { assertGoalProjectWritable } from '../execution/workspace.js';
 import { AgentError } from '../agent/types.js';
 import { expireOpenFleetApprovals } from './fleet-approvals.js';
-import type { WorkStore } from '../execution/store.js';
+import type { TaskStore } from '../execution/store.js';
 import { fleetTaskDigest, receiptCoversContract } from './fleet-evidence.js';
 import type { FleetMemberReport } from './fleet-report.js';
 import { scopeOfFleet, type Scope } from '../execution/scope.js';
 
 /**
  * Fleet persistence: one standing agent team per (user, project) with its own
- * task board and handover journal. The execution methods implement WorkStore
+ * task board and handover journal. The execution methods implement TaskStore
  * and return rows structurally compatible with GoalRow / GoalTaskRow, so the
  * goal execution machinery (dispatch, task worktrees, verification, review,
  * integration) works on a fleet unchanged. All statements are parameterized
@@ -189,7 +189,7 @@ function isGitRoot(projectRoot: string): boolean {
 const TASK_COLUMNS = 't.*, t.fleet_id AS goal_id';
 const JOURNAL_COLUMNS = 'j.*, j.fleet_id AS goal_id';
 
-export class FleetStore implements WorkStore {
+export class FleetStore implements TaskStore {
   constructor(private db: Database, private userId: string) {}
 
   // --- Fleet-native operations ---------------------------------------------
@@ -360,7 +360,7 @@ export class FleetStore implements WorkStore {
     return this.getTask(fleetId, taskId)!;
   }
 
-  // --- WorkStore -------------------------------------------------------------
+  // --- TaskStore -------------------------------------------------------------
 
   listTasks(fleetId: string): FleetTaskRow[] {
     return this.db.prepare(`SELECT ${TASK_COLUMNS} FROM fleet_tasks t WHERE t.user_id=? AND t.fleet_id=? ORDER BY t.seq`)
