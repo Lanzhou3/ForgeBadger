@@ -20,11 +20,11 @@ import { computeToolSurface, FLEET_TOOLS, GOAL_TOOLS } from "../src/services/age
 import { goalGrantForTool } from "../src/services/agent/goal-grants.js";
 import { REVIEW_REPORT_FILE, settleGoalReviewFromHook } from "../src/services/execution/review.js";
 import { goalTeamView } from "../src/services/execution/team-view.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
-import { createGoalIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
-import { createGoalReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
+import { createFleetReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
@@ -32,6 +32,7 @@ import { settleFleetDispatchFromHook } from "../src/services/fleet/fleet-worker.
 import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
 import { ForgeBadgerEventBus, type ForgeBadgerEvent } from "../src/services/event-bus.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const masterKey = "abcdef0123456789abcdef0123456789";
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-exec-state-")));
@@ -97,7 +98,7 @@ function roster(): void {
   setCopilotTeamRoster({ maxParallelWriters: 3, members: [member("claude-a", "claude", ["writer"]), member("claude-b", "claude", ["writer"]), member("codex-rev", "codex", ["reviewer"])] });
 }
 
-const allTools = () => [...createGoalTools(), ...createGoalDelegateTools(), ...createGoalSandboxTools(), ...createGoalIntegrateTools(), ...createGoalReviewTools()];
+const allTools = () => [...createFleetTaskTools(), ...createFleetDispatchTools(), ...createFleetSandboxTools(), ...createFleetIntegrateTools(), ...createFleetReviewTools()];
 const tool = (name: string) => allTools().find(entry => entry.name === name)!;
 const run = <T>(f: Fixture, name: string, input: Record<string, unknown>) => tool(name).execute(input, f.context) as Promise<T>;
 const rejectsWith = (code: string) => (error: unknown) => error instanceof AgentError && error.code === code;
@@ -200,7 +201,7 @@ describe("goal execution machinery on a fleet scope", () => {
     assert.equal(passed.task.status, "passes");
 
     // Owner-facing team view prefers the stored member.
-    const view = await goalTeamView(f.db, f.userId, f.store.getGoal(f.fleetId)!);
+    const view = await goalTeamView(f.db, f.userId, scopeOfFleet(f.store.getFleet(f.fleetId)!));
     const byTask = new Map(view.tasks.map(entry => [entry.taskId, entry]));
     assert.deepEqual([byTask.get(taskA)!.worker?.memberId, byTask.get(taskA)!.workspace, byTask.get(taskA)!.integrated, byTask.get(taskA)!.review?.rounds],
       ["claude-b", "own", true, 1]);

@@ -31,9 +31,10 @@ import { addGitProject, createTestFleet, insertScopedRun } from "./helpers/fleet
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry, type AgentToolContext } from "../src/services/agent/tool-registry.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-check-sandbox-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -335,9 +336,9 @@ async function toolFixture(): Promise<ToolFixture> {
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   const goalId = fleet.id;
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
-  await ensureGoalWorkspace(db, user.id, store.getGoal(goalId)!, { id: projectId, path: projectDir });
+  await ensureGoalWorkspace(db, user.id, scopeOfFleet(store.getFleet(goalId)!), { id: projectId, path: projectDir });
   const sandboxDir = path.join(goalWorktreeBase(db), goalId);
-  const tool = createGoalSandboxTools().find(entry => entry.name === "fleet_run_checks")!;
+  const tool = createFleetSandboxTools().find(entry => entry.name === "fleet_run_checks")!;
   const base = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return { db, goalId, projectDir, sandboxDir, store, run: (input, context) => tool.execute(input, { ...base, ...context }) as Promise<Record<string, unknown>> };
 }

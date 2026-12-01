@@ -9,11 +9,12 @@ import Database from "better-sqlite3";
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { runSandboxCommand } from "../src/services/agent/goal-sandbox.js";
 import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/execution/workspace.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { AgentError } from "../src/services/agent/types.js";
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet, insertScopedRun, migratedDb } from "./helpers/fleet-fixture.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-checks-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -36,8 +37,8 @@ async function createFixture(): Promise<ChecksFixture> {
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   const goalId = fleet.id;
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
-  await ensureGoalWorkspace(db, user.id, store.getGoal(goalId)!, { id: projectId, path: projectDir });
-  const tool = createGoalSandboxTools().find(entry => entry.name === "fleet_run_checks")!;
+  await ensureGoalWorkspace(db, user.id, scopeOfFleet(store.getFleet(goalId)!), { id: projectId, path: projectDir });
+  const tool = createFleetSandboxTools().find(entry => entry.name === "fleet_run_checks")!;
   const context = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return {
     db, userId: user.id, goalId, runId, sandboxDir: path.join(goalWorktreeBase(db), goalId), store,

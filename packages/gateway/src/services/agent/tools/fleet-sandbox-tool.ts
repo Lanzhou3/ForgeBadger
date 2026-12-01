@@ -39,7 +39,7 @@ const runChecksInput = z.object({
   unsandboxed: z.boolean().optional()
 }).strict();
 
-export function createGoalSandboxTools(): AgentTool[] {
+export function createFleetSandboxTools(): AgentTool[] {
   return [
     {
       name: 'fleet_file_read',

@@ -15,6 +15,7 @@ import {
 import { AgentError } from "../src/services/agent/types.js";
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet, gitIn as git, migratedDb } from "./helpers/fleet-fixture.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-worktree-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -35,7 +36,7 @@ function fixture(options: { git: boolean } = { git: true }): Fixture {
   const { projectId, projectDir } = addGitProject(db, user.id, { "README.md": "# Demo\nline2\n", "src/app.txt": "original app\n", ".gitignore": "node_modules\n" }, "worktree-project");
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   if (!options.git) fs.rmSync(path.join(projectDir, ".git"), { recursive: true, force: true });
-  return { db, userId: user.id, projectId, projectDir, store, project: { id: projectId, path: projectDir }, goal: () => store.getGoal(fleet.id)! };
+  return { db, userId: user.id, projectId, projectDir, store, project: { id: projectId, path: projectDir }, goal: () => scopeOfFleet(store.getFleet(fleet.id)!) };
 }
 
 async function workspaceOf(f: Fixture): Promise<GoalWorkspace> {

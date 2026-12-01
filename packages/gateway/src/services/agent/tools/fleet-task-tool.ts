@@ -65,7 +65,7 @@ function scopeStore(context: AgentToolContext, scopeId: string): WorkStore {
   return workStore(context.db as Database, context.userId, scopeId);
 }
 
-export function createGoalTools(): AgentTool[] {
+export function createFleetTaskTools(): AgentTool[] {
   return [
     {
       name: 'fleet_add_tasks',

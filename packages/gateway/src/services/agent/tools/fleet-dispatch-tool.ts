@@ -56,7 +56,7 @@ function taskOf(store: TaskStore, goalId: string, taskId: string) {
 
 export interface CodingDelegateResult { runId: string; status: string; report: string }
 
-export function createGoalDelegateTools(): AgentTool[] {
+export function createFleetDispatchTools(): AgentTool[] {
   return [
     {
       name: 'fleet_delegate',

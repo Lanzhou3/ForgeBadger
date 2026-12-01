@@ -25,11 +25,11 @@ import { createUsageTools } from "./usage.js";
 import { createProjectManagerTools } from "./project-manager.js";
 import { createSkillTools } from "./skills.js";
 import { createGraphTools } from "./graph.js";
-import { createGoalTools } from "./fleet-task-tool.js";
-import { createGoalSandboxTools } from "./fleet-sandbox-tool.js";
-import { createGoalDelegateTools } from "./fleet-dispatch-tool.js";
-import { createGoalIntegrateTools } from "./fleet-integrate-tool.js";
-import { createGoalReviewTools } from "./fleet-review-tool.js";
+import { createFleetTaskTools } from "./fleet-task-tool.js";
+import { createFleetSandboxTools } from "./fleet-sandbox-tool.js";
+import { createFleetDispatchTools } from "./fleet-dispatch-tool.js";
+import { createFleetIntegrateTools } from "./fleet-integrate-tool.js";
+import { createFleetReviewTools } from "./fleet-review-tool.js";
 import { createFleetTools } from "./fleet.js";
 import { createFollowupTimerTools } from "./followup-timers.js";
 import { createPlanTools } from "./plan.js";
@@ -58,11 +58,11 @@ export function createPlatformTools(): AgentTool[] {
     ...createUsageTools(),
     ...createProjectManagerTools(),
     ...createGraphTools(),
-    ...createGoalTools(),
-    ...createGoalSandboxTools(),
-    ...createGoalDelegateTools(),
-    ...createGoalIntegrateTools(),
-    ...createGoalReviewTools(),
+    ...createFleetTaskTools(),
+    ...createFleetSandboxTools(),
+    ...createFleetDispatchTools(),
+    ...createFleetIntegrateTools(),
+    ...createFleetReviewTools(),
     ...createFleetTools(),
     ...createFollowupTimerTools(),
     ...createPlanTools(),

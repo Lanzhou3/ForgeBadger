@@ -23,9 +23,9 @@ import {
   awaitingReviews, MAX_REVIEW_ATTEMPTS, parseReviewReport, readReviewState, REVIEW_DIFF_FILE, REVIEW_REPORT_FILE, REVIEW_REPORT_TIMEOUT_MS, settleGoalReviewFromHook
 } from "../src/services/execution/review.js";
 import { goalTeamView } from "../src/services/execution/team-view.js";
-import { createGoalReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
 import { CODING_READS, GOAL_TOOLS } from "../src/services/agent/tool-surface.js";
 import { GOAL_GRANT_TOOLS } from "../src/services/agent/goal-grants.js";
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";
@@ -33,6 +33,7 @@ import { AgentError } from "../src/services/agent/types.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { ForgeBadgerEventBus, type ForgeBadgerEvent } from "../src/services/event-bus.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const masterKey = "abcdef0123456789abcdef0123456789";
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-review-state-")));
@@ -73,7 +74,7 @@ function fixture(): Fixture {
   return {
     db, userId: user.id, projectDir, store, goalId, taskA: a!.id, taskB: b!.id, sessionManager, project: { id: projectId, path: projectDir },
     context: { db, userId: user.id, masterKey: "k", runId, sessionManager, adapterCommandRunner, eventBus: new ForgeBadgerEventBus() } as AgentToolContext,
-    goal: () => store.getGoal(goalId)!, reviewsDir: () => path.join(stateRoot, "goal-worktrees", `reviews-${goalId}`),
+    goal: () => scopeOfFleet(store.getFleet(goalId)!), reviewsDir: () => path.join(stateRoot, "goal-worktrees", `reviews-${goalId}`),
     deps: { db, masterKey, eventBus: new ForgeBadgerEventBus(), sessionManager } as never
   };
 }
@@ -84,8 +85,8 @@ function member(adapter: TeamMember["adapter"], roles: TeamMember["roles"], over
 function roster(members: TeamMember[], maxParallelWriters = 3): void { setCopilotTeamRoster({ maxParallelWriters, members }); }
 
 const rejectsWith = (code: string) => (error: unknown) => error instanceof AgentError && error.code === code;
-const reviewTool = createGoalReviewTools().find(entry => entry.name === "fleet_review_task")!;
-const getTool = createGoalReviewTools().find(entry => entry.name === "fleet_get_review")!;
+const reviewTool = createFleetReviewTools().find(entry => entry.name === "fleet_review_task")!;
+const getTool = createFleetReviewTools().find(entry => entry.name === "fleet_get_review")!;
 type Started = { sessionId: string; round: number; roundsLeftAfterThis: number; reviewer: { id: string; adapter: string }; writerAdapter: string | null; scope: string; changedFiles: number };
 type Collected = { rounds: number; roundsLeft: number; attempts: Array<{ status: string; verdict?: string; findings?: Array<{ file: string; line: number | null; severity: string; message: string }>; droppedFindings?: number }> };
 
@@ -208,7 +209,7 @@ describe("fleet_review_task on a fleet", () => {
     const row = taskRow(f);
     assert.deepEqual([row.status, row.verified_at, row.verify_exit_code, row.evidence], [before.row.status, null, null, before.row.evidence]);
     assert.throws(() => f.store.updateTask(f.goalId, f.taskA, "passes", "review approved"), rejectsWith("COPILOT_GOAL_VERIFY_REQUIRED"));
-    const update = createGoalTools().find(entry => entry.name === "fleet_update_task")!;
+    const update = createFleetTaskTools().find(entry => entry.name === "fleet_update_task")!;
     await assert.rejects(update.execute({ taskId: f.taskA, status: "passes", evidence: "review approved" }, f.context) as Promise<unknown>);
     assert.equal(taskRow(f).status, before.row.status);
 
@@ -313,7 +314,7 @@ describe("fleet_review_task on a fleet", () => {
     assert.ok(stagedInputs.at(-1)!.includes("shares its tree with other tasks"));
     assert.equal(git(goalWs.path, "status", "--porcelain=v1", "--untracked-files=all").includes("shared.txt"), true, "the goal tree keeps its uncommitted edit");
     const limit = rejectsWith("COPILOT_GOAL_PARALLEL_LIMIT");
-    const dispatch = createGoalDelegateTools().find(entry => entry.name === "fleet_dispatch_task")!;
+    const dispatch = createFleetDispatchTools().find(entry => entry.name === "fleet_dispatch_task")!;
     await assert.rejects(dispatch.execute({ taskId: f.taskB, aiTool: "claude", instructions: "work" }, f.context) as Promise<unknown>, limit);
     await assert.rejects(start(f), limit);
     await assert.rejects(reviewTool.execute({ taskId: f.taskB }, f.context) as Promise<unknown>, limit);

@@ -12,7 +12,7 @@ import {
   getSymbolImpact,
   getFileGraph,
   searchGraphSymbols
-} from "../src/services/project-graph.js";
+} from "../../src/services/project-graph.js";
 
 /**
  * Builds a miniature `.codegraph/codegraph.db` fixture mirroring the

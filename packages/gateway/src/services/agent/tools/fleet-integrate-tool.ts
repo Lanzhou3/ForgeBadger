@@ -24,7 +24,7 @@ const MAX_REPORTED_FILES = 50;
 
 const integrateInput = z.object({ taskId: z.string().trim().min(1).max(128) }).strict();
 
-export function createGoalIntegrateTools(): AgentTool[] {
+export function createFleetIntegrateTools(): AgentTool[] {
   return [{
     name: 'fleet_integrate_task',
     stateMoving: true,

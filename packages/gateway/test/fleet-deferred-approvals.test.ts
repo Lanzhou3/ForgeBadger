@@ -18,10 +18,10 @@ import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";
 import type { TurnInput } from "../src/services/agent/run-ledger.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
-import { createGoalReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
 import { defaultCopilotTeam, setCopilotTeamRoster, type TeamMember } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import {
@@ -90,7 +90,7 @@ function fixture() {
   const sessionManager = terminalManager();
   const orchestrator = createCopilotOrchestrator({
     db, masterKey, llm, eventBus: new ForgeBadgerEventBus(), sessionManager, adapterCommandRunner,
-    toolRegistry: createAgentToolRegistry([...createGoalTools(), ...createGoalDelegateTools(), ...createGoalSandboxTools(), ...createGoalReviewTools()])
+    toolRegistry: createAgentToolRegistry([...createFleetTaskTools(), ...createFleetDispatchTools(), ...createFleetSandboxTools(), ...createFleetReviewTools()])
   });
   const deps = { db, masterKey, eventBus: new ForgeBadgerEventBus() } as AgentStackDeps;
   const log = new CopilotConversationLog(db, user.id);

@@ -69,7 +69,7 @@ function assertCapacity(db: Database, userId: string, goalId: string, store: Wor
     throw new AgentError('COPILOT_GOAL_PARALLEL_LIMIT', `${busy} dispatches and reviews are already running (limit ${limit}); wait for one to finish`);
 }
 
-export function createGoalReviewTools(): AgentTool[] {
+export function createFleetReviewTools(): AgentTool[] {
   return [
     {
       name: 'fleet_review_task',

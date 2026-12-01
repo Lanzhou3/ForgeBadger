@@ -12,7 +12,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
@@ -164,7 +164,7 @@ describe("fleet notes", () => {
     const memo = `Use pnpm, never npm. ${"m".repeat(MEMBER_MEMO_CHARS)}TAIL-NOT-SENT`;
     f.notes.write(f.fleetId, "member", "claude-a", memo);
     const task = f.store.addTask(f.fleetId, { description: "Build", fileScope: ["src"], acceptance: ["It builds"], createdBy: "owner" });
-    const dispatch = createGoalDelegateTools().find(tool => tool.name === "fleet_dispatch_task")!;
+    const dispatch = createFleetDispatchTools().find(tool => tool.name === "fleet_dispatch_task")!;
     await dispatch.execute({ taskId: task.id, memberId: "claude-a", instructions: "Do the thing" }, context);
     const sent = staged.at(-1)!;
     const role = sent.indexOf("You are Ada, Engineer.");

@@ -1,9 +1,9 @@
 import { createFleetTools } from '../agent/tools/fleet.js';
-import { createGoalTools } from '../agent/tools/fleet-task-tool.js';
-import { createGoalDelegateTools } from '../agent/tools/fleet-dispatch-tool.js';
-import { createGoalIntegrateTools } from '../agent/tools/fleet-integrate-tool.js';
-import { createGoalReviewTools } from '../agent/tools/fleet-review-tool.js';
-import { createGoalSandboxTools } from '../agent/tools/fleet-sandbox-tool.js';
+import { createFleetTaskTools } from '../agent/tools/fleet-task-tool.js';
+import { createFleetDispatchTools } from '../agent/tools/fleet-dispatch-tool.js';
+import { createFleetIntegrateTools } from '../agent/tools/fleet-integrate-tool.js';
+import { createFleetReviewTools } from '../agent/tools/fleet-review-tool.js';
+import { createFleetSandboxTools } from '../agent/tools/fleet-sandbox-tool.js';
 import type { AgentTool } from '../agent/tool-registry.js';
 
 /**
@@ -18,8 +18,8 @@ import type { AgentTool } from '../agent/tool-registry.js';
  * Composed from the tool factories (pure: no db, no clock) and cached once.
  */
 const FACTORIES: ReadonlyArray<() => AgentTool[]> = [
-  createGoalTools, createGoalDelegateTools, createGoalIntegrateTools,
-  createGoalReviewTools, createGoalSandboxTools, createFleetTools
+  createFleetTaskTools, createFleetDispatchTools, createFleetIntegrateTools,
+  createFleetReviewTools, createFleetSandboxTools, createFleetTools
 ];
 
 let cached: ReadonlySet<string> | undefined;

@@ -15,11 +15,11 @@ import { CopilotConversationLog } from "../src/services/agent/conversation-log.j
 import { createAgentToolRegistry, type AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { computeToolSurface, FLEET_TOOLS } from "../src/services/agent/tool-surface.js";
 import { createFleetTools } from "../src/services/agent/tools/fleet.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
-import { createGoalIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
-import { createGoalReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
+import { createFleetReviewTools } from "../src/services/agent/tools/fleet-review-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
 import { REVIEW_REPORT_FILE, settleGoalReviewFromHook } from "../src/services/execution/review.js";
 import { ensureTaskWorkspace } from "../src/services/execution/task-worktree.js";
 import { ensureGoalWorkspace } from "../src/services/execution/workspace.js";
@@ -35,6 +35,7 @@ import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
 import { fleetContextMessage } from "../src/services/fleet/fleet-context.js";
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-tools-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -90,7 +91,7 @@ function fixture(): Fixture {
   };
 }
 
-const tools = () => [...createFleetTools(), ...createGoalDelegateTools(), ...createGoalTools(), ...createGoalSandboxTools(), ...createGoalIntegrateTools(), ...createGoalReviewTools()];
+const tools = () => [...createFleetTools(), ...createFleetDispatchTools(), ...createFleetTaskTools(), ...createFleetSandboxTools(), ...createFleetIntegrateTools(), ...createFleetReviewTools()];
 const run = <T = Record<string, unknown>>(context: AgentToolContext, name: string, input: Record<string, unknown>) =>
   tools().find(entry => entry.name === name)!.execute(input, context) as Promise<T>;
 const rejectsWith = (code: string) => (error: unknown) => error instanceof AgentError && error.code === code;
@@ -435,9 +436,9 @@ describe("fleet lead tools", () => {
     // When no cross-CLI reviewer is enabled, integration proceeds with a journal warning instead of deadlocking.
     setCopilotTeamRoster({ maxParallelWriters: 3, members: [member("claude-a")] });
     const task2 = f.store.addTask(f.fleetId, { description: "Update feature 2", verifyCommand: "true", acceptance: ["It works"], createdBy: "lead" });
-    const goal = await ensureGoalWorkspace(f.db, f.userId, f.store.getGoal(f.fleetId)!, { id: f.projectId, path: f.projectDir });
+    const goal = await ensureGoalWorkspace(f.db, f.userId, scopeOfFleet(f.store.getFleet(f.fleetId)!), { id: f.projectId, path: f.projectDir });
     assert.ok(goal);
-    const tree2 = await ensureTaskWorkspace(f.db, f.userId, f.store.getGoal(f.fleetId)!, task2.id);
+    const tree2 = await ensureTaskWorkspace(f.db, f.userId, scopeOfFleet(f.store.getFleet(f.fleetId)!), task2.id);
     fs.writeFileSync(path.join(tree2.path, "package.json"), "{\"scripts\":{\"test\":\"echo ok\"}}\n");
     await run(f.context, "fleet_run_checks", { command: "true", taskId: task2.id });
     const fallback = await run<{ integrated: boolean; verifySurfaceWarning?: string }>(f.context, "fleet_integrate_task", { taskId: task2.id });

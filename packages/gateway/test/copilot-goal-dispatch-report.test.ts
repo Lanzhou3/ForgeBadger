@@ -13,7 +13,7 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import type { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { addGitProject, createTestFleet, insertScopedRun } from "./helpers/fleet-fixture.js";
 import { AgentError } from "../src/services/agent/types.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
 import { createCopilotOrchestrator } from "../src/services/agent/orchestrator.js";
 import type { AgentLlmClient, AgentLlmStreamEvent } from "../src/services/agent/orchestrator-types.js";
 import { createAgentToolRegistry } from "../src/services/agent/tool-registry.js";
@@ -22,6 +22,7 @@ import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { InMemorySessionManager } from "../src/services/session-manager.js";
 import { settleFleetDispatchFromHook } from "../src/services/fleet/fleet-worker.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const masterKey = "abcdef0123456789abcdef0123456789";
 // Session launch materializes Claude settings; keep them out of the real ~/.claude.
@@ -72,14 +73,14 @@ function dispatchFixture(): DispatchFixture {
   const [task] = store.addTasks(goalId, [{ description: "Dispatch task", acceptance: ["The CLI did the work"] }]);
   const [verifyTask] = store.addTasks(goalId, [{ description: "Verified dispatch task", verifyCommand: "make check", acceptance: ["make check passes"] }]);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
-  const tool = createGoalDelegateTools().find(entry => entry.name === "fleet_dispatch_task")!;
+  const tool = createFleetDispatchTools().find(entry => entry.name === "fleet_dispatch_task")!;
   const sessionManager = claudeSessionManager();
   return {
     db, userId: user.id, goalId, taskId: task.id, verifyTaskId: verifyTask.id,
     projectDir, tool, store,
     context: { db, userId: user.id, masterKey: "k", runId, sessionManager, adapterCommandRunner, eventBus: new ForgeBadgerEventBus() } as AgentToolContext,
     sessionManager,
-    workspaceDir: () => store.getGoal(goalId)!.workspace_path!
+    workspaceDir: () => scopeOfFleet(store.getFleet(goalId)!).workspace_path!
   };
 }
 

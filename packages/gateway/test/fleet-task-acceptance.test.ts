@@ -9,8 +9,8 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { reviewInstructions } from "../src/services/execution/review.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { ForgeBadgerEventBus } from "../src/services/event-bus.js";
 import { reportFormat, taskBrief } from "../src/services/fleet/fleet-brief.js";
@@ -50,8 +50,8 @@ function fixture() {
   return { db, userId: user.id, store, fleetId: fleet.id, staged, context };
 }
 
-const goalTool = (name: string) => createGoalTools().find(tool => tool.name === name)!;
-const delegateTool = (name: string) => createGoalDelegateTools().find(tool => tool.name === name)!;
+const goalTool = (name: string) => createFleetTaskTools().find(tool => tool.name === name)!;
+const delegateTool = (name: string) => createFleetDispatchTools().find(tool => tool.name === name)!;
 
 beforeEach(() => setCopilotTeamRoster({ maxParallelWriters: 2, members: [WRITER] }));
 after(() => { setCopilotTeamRoster(defaultCopilotTeam()); for (const db of dbs) if (db.open) db.close(); fs.rmSync(stateRoot, { recursive: true, force: true }); });

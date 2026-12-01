@@ -28,6 +28,7 @@ import {
   attachFleetWorker, describeEventBatch, LEAD_RUNS_PER_HOUR, NO_PROGRESS_RUN_LIMIT, pumpFleet, settleFleetDispatchFromHook, settleLeadRun, sweepFleetDispatches,
   DISPATCH_REPORT_TIMEOUT_MS
 } from "../src/services/fleet/fleet-worker.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-worker-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -455,8 +456,8 @@ describe("fleet inbox and worker", () => {
     const f = fixture();
     const projectDir = (f.db.prepare("SELECT path FROM projects WHERE id=?").get(f.projectId) as { path: string }).path;
     const task = f.store.addTask(f.fleetId, { description: "Scoped", verifyCommand: "true", fileScope: ["src"], createdBy: "owner" });
-    await ensureGoalWorkspace(f.db, f.userId, f.store.getGoal(f.fleetId)!, { id: f.projectId, path: projectDir });
-    const taskTree = await ensureTaskWorkspace(f.db, f.userId, f.store.getGoal(f.fleetId)!, task.id);
+    await ensureGoalWorkspace(f.db, f.userId, scopeOfFleet(f.store.getFleet(f.fleetId)!), { id: f.projectId, path: projectDir });
+    const taskTree = await ensureTaskWorkspace(f.db, f.userId, scopeOfFleet(f.store.getFleet(f.fleetId)!), task.id);
     fs.writeFileSync(path.join(taskTree.path, "leak.txt"), "outside\n");
     const sessionId = session(f);
     f.store.setTaskDispatched(f.fleetId, task.id, sessionId, "claude-a");

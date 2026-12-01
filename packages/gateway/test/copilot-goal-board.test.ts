@@ -8,8 +8,8 @@ import Database from "better-sqlite3";
 
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
-import { createGoalDelegateTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetDispatchTools } from "../src/services/agent/tools/fleet-dispatch-tool.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { computeToolSurface } from "../src/services/agent/tool-surface.js";
@@ -40,7 +40,7 @@ function fixture(): Fixture {
   const { projectId } = addGitProject(db, user.id, { "README.md": "# Board\n" }, "board-project");
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, fleet.id);
-  const tools = new Map([...createGoalTools(), ...createGoalDelegateTools()].map(tool => [tool.name, tool]));
+  const tools = new Map([...createFleetTaskTools(), ...createFleetDispatchTools()].map(tool => [tool.name, tool]));
   return {
     db, userId: user.id, projectId, goalId: fleet.id, store, board: new ProjectManagerRepository(db, user.id),
     context: { db, userId: user.id, masterKey: "k", runId } as AgentToolContext,

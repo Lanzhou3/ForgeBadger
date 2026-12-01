@@ -362,12 +362,6 @@ export class FleetStore implements WorkStore {
 
   // --- WorkStore -------------------------------------------------------------
 
-  /** @deprecated Execution reads go through loadScope (a Scope); kept for tests and older call sites. */
-  getGoal(id: string): Scope | undefined {
-    const fleet = this.getFleet(id);
-    return fleet ? scopeOfFleet(fleet) : undefined;
-  }
-
   listTasks(fleetId: string): FleetTaskRow[] {
     return this.db.prepare(`SELECT ${TASK_COLUMNS} FROM fleet_tasks t WHERE t.user_id=? AND t.fleet_id=? ORDER BY t.seq`)
       .all(this.userId, fleetId) as FleetTaskRow[];

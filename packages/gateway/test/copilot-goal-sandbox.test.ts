@@ -9,10 +9,11 @@ import Database from "better-sqlite3";
 import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { runSandboxCommand, sandboxCommandEnv, readSandboxFile, writeSandboxFile } from "../src/services/agent/goal-sandbox.js";
 import { ensureGoalWorkspace, goalWorktreeBase } from "../src/services/execution/workspace.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
 import { AgentError } from "../src/services/agent/types.js";
 import { addGitProject, createTestFleet, insertScopedRun, migratedDb } from "./helpers/fleet-fixture.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-sandbox-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -36,12 +37,12 @@ function createFixture(): SandboxFixture {
   const { projectId, projectDir } = addGitProject(db, user.id);
   const { store, fleet } = createTestFleet(db, user.id, projectId);
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, fleet.id);
-  const tools = new Map(createGoalSandboxTools().map(tool => [tool.name, tool]));
+  const tools = new Map(createFleetSandboxTools().map(tool => [tool.name, tool]));
   const context = { db, userId: user.id, masterKey: "k", runId } as AgentToolContext;
   return {
     db, userId: user.id, projectDir, goalId: fleet.id, runId, sandboxDir: path.join(goalWorktreeBase(db), fleet.id),
     tool: name => tools.get(name)!, context,
-    async provision() { return (await ensureGoalWorkspace(db, user.id, store.getGoal(fleet.id)!, { id: projectId, path: projectDir })).path; }
+    async provision() { return (await ensureGoalWorkspace(db, user.id, scopeOfFleet(store.getFleet(fleet.id)!), { id: projectId, path: projectDir })).path; }
   };
 }
 

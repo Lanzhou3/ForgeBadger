@@ -22,6 +22,7 @@ import { ensureTaskWorkspace, integrateTaskWorkspace } from "../src/services/exe
 import { FleetStore } from "../src/services/fleet/fleet-store.js";
 import { FleetTimers } from "../src/services/fleet/fleet-timers.js";
 import { inputDigest } from "../src/services/agent/run-ledger.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const jwtSecret = "0123456789abcdef0123456789abcdef";
 const masterKey = "abcdef0123456789abcdef0123456789";
@@ -312,14 +313,14 @@ describe("fleets routes", () => {
     const missing = await call(token, "POST", `/${fleetId}/merge`);
     assert.deepEqual([missing.status, missing.body.details?.code], [409, "COPILOT_GOAL_SANDBOX_MISSING"]);
 
-    const workspace = await ensureGoalWorkspace(db, userId, store.getGoal(fleetId)!, { id: projectId, path: dir });
+    const workspace = await ensureGoalWorkspace(db, userId, scopeOfFleet(store.getFleet(fleetId)!), { id: projectId, path: dir });
     fs.writeFileSync(path.join(workspace.path, "shared.txt"), "shared\n");
     const done = store.addTask(fleetId, { description: "Done task", verifyCommand: "true", createdBy: "lead" });
     const inflight = store.addTask(fleetId, { description: "In flight", verifyCommand: "true", createdBy: "lead" });
-    const doneTree = await ensureTaskWorkspace(db, userId, store.getGoal(fleetId)!, done.id);
+    const doneTree = await ensureTaskWorkspace(db, userId, scopeOfFleet(store.getFleet(fleetId)!), done.id);
     fs.writeFileSync(path.join(doneTree.path, "done.txt"), "done\n");
-    await integrateTaskWorkspace(db, userId, store.getGoal(fleetId)!, done.id);
-    const flightTree = await ensureTaskWorkspace(db, userId, store.getGoal(fleetId)!, inflight.id);
+    await integrateTaskWorkspace(db, userId, scopeOfFleet(store.getFleet(fleetId)!), done.id);
+    const flightTree = await ensureTaskWorkspace(db, userId, scopeOfFleet(store.getFleet(fleetId)!), inflight.id);
     fs.writeFileSync(path.join(flightTree.path, "wip.txt"), "wip\n");
     const sessions = new SessionRepository(db, userId);
     const memberSession = sessions.create({ projectId, name: "m", aiTool: "claude", workingDir: flightTree.path, credentialMode: "host_environment" });

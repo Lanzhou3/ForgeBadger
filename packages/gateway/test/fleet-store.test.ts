@@ -14,8 +14,9 @@ import { UserRepository } from "../src/db/repositories/user-repository.js";
 import { ProjectManagerRepository } from "../src/db/repositories/project-manager-repository.js";
 import { CopilotConversationLog } from "../src/services/agent/conversation-log.js";
 import { AgentError } from "../src/services/agent/types.js";
-import { isFleetStore, scopeKind, workStore } from "../src/services/execution/store.js";
+import { isFleetStore, loadScope, scopeKind, taskStore } from "../src/services/execution/store.js";
 import { FleetStore, normalizeFileScope, parseFileScope } from "../src/services/fleet/fleet-store.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-fleet-store-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -77,7 +78,7 @@ describe("FleetStore", () => {
     assert.equal(conversation?.project_id, f.projectId, "the lead conversation is bound to the project");
     assert.equal(f.store.getFleetByProject(f.projectId)?.id, fleet.id);
     assert.equal(scopeKind(f.db, f.userId, fleet.id), "fleet");
-    assert.ok(isFleetStore(workStore(f.db, f.userId, fleet.id)));
+    assert.ok(isFleetStore(taskStore(f.db, f.userId, fleet.id)));
 
     assert.throws(() => f.store.createFleet({ projectId: f.projectId }), rejectsWith("FLEET_EXISTS"));
     const plain = addProject(f.db, f.userId, projectDir(false), "plain");
@@ -104,13 +105,13 @@ describe("FleetStore", () => {
     const task = f.store.addTask(fleet.id, { description: "Mine", createdBy: "owner" });
     f.store.appendJournal(fleet.id, null, "owner note");
     assert.equal(f.other.getFleet(fleet.id), undefined);
-    assert.equal(f.other.getGoal(fleet.id), undefined);
+    assert.equal(loadScope(f.db, f.otherId, fleet.id), undefined);
     assert.equal(f.other.getFleetByProject(f.projectId), undefined);
     assert.deepEqual(f.other.listFleets(), []);
     assert.deepEqual(f.other.listTasks(fleet.id), []);
     assert.deepEqual(f.other.recentJournal(fleet.id), []);
     assert.equal(scopeKind(f.db, f.otherId, fleet.id), undefined);
-    assert.equal(workStore(f.db, f.otherId, fleet.id).getGoal(fleet.id), undefined, "the shared work store resolves nothing across tenants");
+    assert.deepEqual(taskStore(f.db, f.otherId, fleet.id).listTasks(fleet.id), [], "the shared task store resolves nothing across tenants");
     assert.throws(() => f.other.updateFleet(fleet.id, { title: "stolen" }), rejectsWith("COPILOT_NOT_FOUND"));
     assert.throws(() => f.other.setStatus(fleet.id, "paused"), rejectsWith("COPILOT_NOT_FOUND"));
     assert.throws(() => f.other.addTask(fleet.id, { description: "x", createdBy: "owner" }), rejectsWith("COPILOT_NOT_FOUND"));
@@ -135,7 +136,7 @@ describe("FleetStore", () => {
   it("loads as an execution scope without pretending to be a goal row", () => {
     const f = tracked(fixture());
     const fleet = f.store.createFleet({ projectId: f.projectId, instructions: "standing orders" });
-    const goal = f.store.getGoal(fleet.id)!;
+    const goal = scopeOfFleet(f.store.getFleet(fleet.id)!);
     assert.deepEqual([goal.id, goal.spec, goal.status, goal.project_id, goal.conversation_id, goal.workspace_kind],
       [fleet.id, "standing orders", "active", f.projectId, fleet.conversation_id, null]);
     const [task] = f.store.addTasks(fleet.id, [{ description: "Lead task", verifyCommand: "make check" }]);
@@ -227,7 +228,7 @@ describe("FleetStore", () => {
     assert.deepEqual([updated.title, updated.instructions, JSON.parse(updated.grants_json)], ["Ops", "New orders", ["sandbox_checks"]]);
     assert.throws(() => f.store.updateFleet(fleet.id, { grants: ["root"] }), rejectsWith("FLEET_INPUT_INVALID"));
     const paused = f.store.setStatus(fleet.id, "paused", "run_rate_limit");
-    assert.deepEqual([paused.status, paused.paused_reason, f.store.getGoal(fleet.id)!.status], ["paused", "run_rate_limit", "paused"]);
+    assert.deepEqual([paused.status, paused.paused_reason, f.store.getFleet(fleet.id)!.status], ["paused", "run_rate_limit", "paused"]);
     assert.deepEqual([f.store.setStatus(fleet.id, "active", "ignored").paused_reason], [null]);
     assert.throws(() => f.store.setStatus(fleet.id, "completed" as never), rejectsWith("FLEET_INPUT_INVALID"));
 

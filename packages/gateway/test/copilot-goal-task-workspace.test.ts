@@ -23,14 +23,15 @@ import {
 } from "../src/services/execution/task-worktree.js";
 import { goalCheckSandboxCapability, prepareCheckSandbox, stateRootOf } from "../src/services/agent/command-sandbox.js";
 import { runSandboxCommand, sandboxCommandEnv } from "../src/services/agent/goal-sandbox.js";
-import { createGoalSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
-import { createGoalIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
-import { createGoalTools } from "../src/services/agent/tools/fleet-task-tool.js";
+import { createFleetSandboxTools } from "../src/services/agent/tools/fleet-sandbox-tool.js";
+import { createFleetIntegrateTools } from "../src/services/agent/tools/fleet-integrate-tool.js";
+import { createFleetTaskTools } from "../src/services/agent/tools/fleet-task-tool.js";
 import { CODING_READS, GOAL_TOOLS } from "../src/services/agent/tool-surface.js";
 import { GOAL_GRANT_TOOLS } from "../src/services/agent/goal-grants.js";
 import { defaultCopilotTeam, setCopilotTeamRoster } from "../src/services/agent/team-roster.js";
 import { AgentError } from "../src/services/agent/types.js";
 import type { AgentToolContext } from "../src/services/agent/tool-registry.js";
+import { scopeOfFleet } from "../src/services/execution/scope.js";
 
 const stateRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fb-goal-task-state-")));
 process.env.FORGEBADGER_STATE_DIR = stateRoot;
@@ -58,7 +59,7 @@ function fixture(): Fixture {
   const runId = insertScopedRun(db, user.id, fleet.conversation_id, goalId);
   return {
     db, userId: user.id, projectDir, store, goalId, taskA: a!.id, taskB: b!.id, project: { id: projectId, path: projectDir },
-    context: { db, userId: user.id, masterKey: "k", runId } as AgentToolContext, goal: () => store.getGoal(goalId)!
+    context: { db, userId: user.id, masterKey: "k", runId } as AgentToolContext, goal: () => scopeOfFleet(store.getFleet(goalId)!)
   };
 }
 
@@ -272,10 +273,10 @@ describe("fleet task worktrees", () => {
     assert.deepEqual(status, { exists: false, dirty: false, lost: true, integrated: false });
     // passes is refused while the committed work is not in the goal branch
     f.store.markTaskVerified(f.goalId, f.taskA, 0, "verify: ok");
-    await assert.rejects(tool(createGoalTools(), "fleet_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context),
+    await assert.rejects(tool(createFleetTaskTools(), "fleet_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context),
       rejectsWith("COPILOT_GOAL_TASK_NOT_INTEGRATED"));
     // run_checks with taskId restores the worktree instead of falling back to the goal tree
-    const run = await tool(createGoalSandboxTools(), "fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context) as { exitCode: number; workspace: string };
+    const run = await tool(createFleetSandboxTools(), "fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context) as { exitCode: number; workspace: string };
     assert.deepEqual([run.exitCode, run.workspace], [0, "task-worktree"]);
     assert.equal(fs.readFileSync(path.join(a.path, "feat-a.txt"), "utf8"), "a\n");
     assert.equal(fs.existsSync(path.join(goalWs.path, "feat-a.txt")), false);
@@ -284,13 +285,13 @@ describe("fleet task worktrees", () => {
     await integrateTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     fs.rmSync(a.path, { recursive: true, force: true });
     assert.equal((await taskWorkspaceStatus(f.db, f.goal(), f.taskA)).integrated, true);
-    await tool(createGoalTools(), "fleet_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context);
+    await tool(createFleetTaskTools(), "fleet_update_task").execute({ taskId: f.taskA, status: "passes", evidence: "ok" }, f.context);
     // a lost worktree is re-created by ensure (re-dispatch) with the same committed work
     const again = await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     assert.equal(fs.readFileSync(path.join(again.path, "feat-a.txt"), "utf8"), "a\n");
     // file_read with a taskId restores too and never reads the goal tree
     fs.rmSync(a.path, { recursive: true, force: true });
-    const read = await tool(createGoalSandboxTools(), "fleet_file_read").execute({ path: "feat-a.txt", taskId: f.taskA }, f.context) as { content: string };
+    const read = await tool(createFleetSandboxTools(), "fleet_file_read").execute({ path: "feat-a.txt", taskId: f.taskA }, f.context) as { content: string };
     assert.match(read.content, /a/);
   });
 
@@ -317,8 +318,8 @@ describe("fleet task worktrees", () => {
     await ready(f);
     const a = await ensureTaskWorkspace(f.db, f.userId, f.goal(), f.taskA);
     fs.writeFileSync(path.join(a.path, "feat-a.txt"), "a\n");
-    const integrate = tool(createGoalIntegrateTools(), "fleet_integrate_task");
-    const run = () => tool(createGoalSandboxTools(), "fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
+    const integrate = tool(createFleetIntegrateTools(), "fleet_integrate_task");
+    const run = () => tool(createFleetSandboxTools(), "fleet_run_checks").execute({ command: "test -f feat-a.txt", taskId: f.taskA }, f.context);
     await run();
     assert.match(f.store.listTasks(f.goalId).find(t => t.id === f.taskA)!.evidence ?? "", /verified-tree: [a-f0-9]{40}/);
     const notReady = rejectsWith("COPILOT_GOAL_TASK_NOT_READY");
@@ -430,9 +431,9 @@ describe("fleet task worktrees", () => {
   });
 
   describe("tools", () => {
-    const checks = (name: string) => tool(createGoalSandboxTools(), name);
-    const integrate = tool(createGoalIntegrateTools(), "fleet_integrate_task");
-    const update = tool(createGoalTools(), "fleet_update_task");
+    const checks = (name: string) => tool(createFleetSandboxTools(), name);
+    const integrate = tool(createFleetIntegrateTools(), "fleet_integrate_task");
+    const update = tool(createFleetTaskTools(), "fleet_update_task");
 
     it("fleet_run_checks with taskId runs in the task tree and refreshes the verify record; without it, in the goal tree", async () => {
       const f = tracked(fixture());
