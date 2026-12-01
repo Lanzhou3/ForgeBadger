@@ -63,7 +63,10 @@ rl.on("line", (line) => {
   if (msg.method === "session/new") {
     if (mode === "auth") { send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } }); return; }
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "remote-1", modes } });
-    update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review changes", input: { hint: "target" } }] });
+    update({ sessionUpdate: "available_commands_update", availableCommands: [
+      { name: "review", description: "Review changes", input: { hint: "target" } },
+      ...Array.from({ length: 249 }, (_, i) => ({ name: "cmd-" + i, description: "Command " + i })),
+    ] });
     return;
   }
   if (msg.method === "session/load") {
@@ -77,7 +80,10 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/prompt") {
     pendingPromptId = msg.id;
-    const text = msg.params.prompt[0].text;
+    const blocks = msg.params.prompt;
+    const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
+    const images = blocks.filter((b) => b.type === "image");
+    const imageNote = images.length ? " [" + images.length + " image " + images.map((i) => i.mimeType).join(",") + "]" : "";
     update({ sessionUpdate: "plan", entries: [{ content: "Inspect", priority: "high", status: "in_progress" }] });
     update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking " } });
     update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hard" } });
@@ -94,7 +100,7 @@ rl.on("line", (line) => {
     }
     if (text.includes("slow")) return;
     update({ sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" });
-    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done " + text } });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done " + text + imageNote } });
     finish("end_turn");
     return;
   }
@@ -139,7 +145,8 @@ describe("ACP runtime", () => {
   async function mount(): Promise<void> {
     manager = new AcpRuntimeManager({ db, eventBus, agents, storeDir });
     const app = express();
-    app.use(express.json());
+    // Mirrors the route-scoped limit in server.ts so pasted images parse.
+    app.use(express.json({ limit: "16mb" }));
     app.locals.jwtSecret = secret;
     app.locals.db = db;
     app.use("/api/v1/acp", createAcpRoutes(manager));
@@ -234,7 +241,10 @@ describe("ACP runtime", () => {
     assert.equal(ready.agentInfo?.name, "Mock Agent");
     assert.equal(ready.capabilities.loadSession, true);
     assert.equal(ready.modes?.currentId, "default");
-    assert.equal((await waitFor(() => detail(id), (s) => s.commands.length > 0, "commands")).commands[0]?.name, "review");
+    const withCommands = await waitFor(() => detail(id), (s) => s.commands.length > 0, "commands");
+    assert.equal(withCommands.commands[0]?.name, "review");
+    // OpenCode already publishes ~200; the list must not be truncated at that scale.
+    assert.equal(withCommands.commands.length, 250);
 
     assert.equal((await api("GET", `/sessions/${id}`, undefined, otherToken)).status, 404);
 
@@ -349,5 +359,53 @@ describe("ACP runtime", () => {
     assert.equal(failed.authMethods[0]?.name, "Log in");
     assert.equal(failed.live, false);
     assert.equal(failed.canResume, true);
+  });
+
+  it("forwards pasted images as ACP image blocks and keeps them in the transcript", async () => {
+    const id = await createSession();
+    await waitFor(() => detail(id), (s) => s.status === "idle", "idle");
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const image = { mimeType: "image/png", data: png };
+
+    assert.equal((await api("POST", `/sessions/${id}/prompt`, { text: "look here", images: [image] })).status, 202);
+    const done = await waitFor(() => detail(id), (s) => s.status === "idle" && s.turnCount === 1, "image turn");
+    const user = done.timeline.find((item) => item.kind === "user");
+    assert.ok(user && user.kind === "user");
+    assert.deepEqual(user.images, [image]);
+    const agent = done.timeline.find((item) => item.kind === "agent");
+    assert.equal(agent && agent.kind === "agent" ? agent.text : "", "Done look here [1 image image/png]");
+
+    // An image alone is a valid prompt; the agent decides what it can do with it.
+    assert.equal((await api("POST", `/sessions/${id}/prompt`, { images: [image] })).status, 202);
+    const onlyImage = await waitFor(() => detail(id), (s) => s.status === "idle" && s.turnCount === 2, "image-only turn");
+    const lastUser = onlyImage.timeline.filter((item) => item.kind === "user").at(-1);
+    assert.ok(lastUser && lastUser.kind === "user");
+    assert.equal(lastUser.text, "");
+
+    const reject = async (body: unknown) => (await api("POST", `/sessions/${id}/prompt`, body)).status;
+    assert.equal(await reject({}), 400, "empty prompt");
+    assert.equal(await reject({ text: "   " }), 400, "blank text");
+    assert.equal(await reject({ text: "x", images: [{ mimeType: "image/svg+xml", data: png }] }), 400, "unsupported type");
+    assert.equal(await reject({ text: "x", images: [{ mimeType: "image/png", data: "not base64!" }] }), 400, "bad base64");
+    assert.equal(await reject({ text: "x", images: Array.from({ length: 5 }, () => image) }), 400, "more than four images");
+    assert.equal(
+      await reject({ text: "x", images: [{ mimeType: "image/png", data: "A".repeat(2_900_001) }] }),
+      400,
+      "image over 2 MB",
+    );
+
+    // A paste while a turn runs queues the image and drains it with the text.
+    await api("POST", `/sessions/${id}/prompt`, { text: "permission please" });
+    const waiting = await waitFor(() => detail(id), (s) => s.status === "awaiting_permission", "permission");
+    await api("POST", `/sessions/${id}/prompt`, { text: "queued with image", images: [image] });
+    const queuedDetail = await waitFor(() => detail(id), (s) => s.queuedCount === 1, "queued image");
+    assert.equal(queuedDetail.queue[0]?.images?.length, 1);
+    const pending = waiting.timeline.find((item) => item.kind === "permission");
+    assert.ok(pending && pending.kind === "permission");
+    await api("POST", `/sessions/${id}/permissions/${pending.id}`, { optionId: "yes" });
+    const drained = await waitFor(() => detail(id), (s) => s.status === "idle" && s.turnCount === 4, "drained queue");
+    const lastAgent = drained.timeline.filter((item) => item.kind === "agent").at(-1);
+    assert.equal(lastAgent && lastAgent.kind === "agent" ? lastAgent.text : "", "Done queued with image [1 image image/png]");
   });
 });

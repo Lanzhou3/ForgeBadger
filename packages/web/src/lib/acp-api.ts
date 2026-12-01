@@ -42,7 +42,7 @@ interface TimelineBase {
   createdAt: number;
 }
 
-export type AcpUserItem = TimelineBase & { kind: "user"; text: string };
+export type AcpUserItem = TimelineBase & { kind: "user"; text: string; images?: AcpImageRef[] };
 export type AcpAgentItem = TimelineBase & { kind: "agent"; text: string };
 export type AcpThoughtItem = TimelineBase & { kind: "thought"; text: string };
 export type AcpToolItem = TimelineBase & {
@@ -98,6 +98,26 @@ export interface AcpConfigOption {
   options: AcpSelectOption[];
 }
 
+export interface AcpCommand {
+  name: string;
+  description: string;
+  hint?: string;
+}
+
+/** An image attached to a prompt; `data` is bare base64, no data: prefix. */
+export interface AcpImageRef {
+  mimeType: string;
+  data: string;
+}
+
+/** Context consumption reported by the agent through `usage_update`. */
+export interface AcpUsage {
+  used?: number;
+  size?: number;
+  costAmount?: number;
+  costCurrency?: string;
+}
+
 export interface AcpSessionSummary {
   id: string;
   projectId: string;
@@ -132,10 +152,10 @@ export interface AcpSessionDetail extends AcpSessionSummary {
   modes: { currentId: string; available: AcpSelectOption[] } | null;
   models: { currentId: string; available: AcpSelectOption[] } | null;
   configOptions: AcpConfigOption[];
-  commands: Array<{ name: string; description: string; hint?: string }>;
+  commands: AcpCommand[];
   plan: AcpPlanEntry[] | null;
-  usage: { used?: number; size?: number; costAmount?: number; costCurrency?: string } | null;
-  queue: Array<{ id: string; text: string; createdAt: number }>;
+  usage: AcpUsage | null;
+  queue: Array<{ id: string; text: string; createdAt: number; images?: AcpImageRef[] }>;
   activeTurnId: string | null;
   turnStartedAt: number | null;
   timeline: AcpTimelineItem[];
@@ -171,8 +191,11 @@ export async function getAcpSession(id: string, since?: number): Promise<AcpSess
   return (await fetchJson<{ session: AcpSessionDetail }>(`${base}/sessions/${enc(id)}${query}`)).session;
 }
 
-export async function sendAcpPrompt(id: string, text: string): Promise<AcpSessionSummary> {
-  return (await post<{ session: AcpSessionSummary }>(`${base}/sessions/${enc(id)}/prompt`, { text })).session;
+export async function sendAcpPrompt(id: string, text: string, images: AcpImageRef[] = []): Promise<AcpSessionSummary> {
+  return (await post<{ session: AcpSessionSummary }>(`${base}/sessions/${enc(id)}/prompt`, {
+    text,
+    ...(images.length > 0 ? { images } : {}),
+  })).session;
 }
 
 export async function removeAcpQueuedPrompt(id: string, queueId: string): Promise<AcpSessionSummary> {

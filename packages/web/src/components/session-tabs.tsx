@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ArrowLeftRight, ChevronRight, Columns2, MoreHorizontal, Plus, Unlink2, X } from "lucide-react";
+import { ArrowLeftRight, ChevronRight, Columns2, MoreHorizontal, Plus, ShieldAlert, Unlink2, X } from "lucide-react";
 import {
   DndContext, PointerSensor, closestCenter, useSensor, useSensors,
   type DragEndEvent, type Modifier,
@@ -26,6 +26,8 @@ import { SessionLaunchDialog } from "@/components/sessions/session-launch-dialog
 import { useLanguage } from "@/hooks/use-language";
 import { useSessionWorkStates } from "@/hooks/use-session-work-states";
 import { getSession, type SessionWorkState } from "@/lib/api";
+import { acpSessionQueryKey, getAcpSession } from "@/lib/acp-api";
+import { useAcpSessionList } from "@/components/acp/use-acp-session";
 import { getCliBrand } from "@/lib/cli-brand";
 import { FORGEBADGER_GATEWAY_EVENT } from "@/lib/gateway-events";
 import type { GatewayEvent } from "@/lib/notifications";
@@ -43,6 +45,8 @@ import {
   removeSessionTab,
   sessionTabGroupColor,
   sessionTabGroupKey,
+  sessionTabHref,
+  sessionTabSupportsSplit,
   sessionToTab,
   setSessionTabGroupCollapsed,
   splitSessionTabsByVisibility,
@@ -74,15 +78,23 @@ const TAB_DRAG_MODIFIERS = [horizontalDrag];
  * sessions/[id]/page.tsx and use-terminal-writer.ts; the page's own fetches
  * then resolve from the cache.
  */
-function prefetchSessionData(queryClient: QueryClient, sessionId: string) {
+function prefetchSessionData(queryClient: QueryClient, tab: SessionTab) {
+  if (tab.runtime === "acp") {
+    void queryClient.prefetchQuery({
+      queryKey: acpSessionQueryKey(tab.id),
+      queryFn: () => getAcpSession(tab.id),
+      retry: false,
+    });
+    return;
+  }
   void queryClient.prefetchQuery({
-    queryKey: ["session", sessionId],
-    queryFn: () => getSession(sessionId),
+    queryKey: ["session", tab.id],
+    queryFn: () => getSession(tab.id),
     retry: false,
   });
   void queryClient.prefetchQuery({
-    queryKey: ["session-writer", sessionId],
-    queryFn: () => getSessionWriter(sessionId),
+    queryKey: ["session-writer", tab.id],
+    queryFn: () => getSessionWriter(tab.id),
     retry: false,
   });
 }
@@ -126,7 +138,7 @@ export function SessionTabs({
   const router = useRouter();
   const pathname = usePathname();
   const { t } = useLanguage();
-  const workStates = useSessionWorkStates();
+  const terminalWorkStates = useSessionWorkStates();
   const [tabs, setTabs] = useState<SessionTab[]>([]);
   const [splitGroups, setSplitGroups] = useState<SplitGroup[]>([]);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(new Set());
@@ -145,6 +157,30 @@ export function SessionTabs({
   const lastDragPointRef = useRef<{ x: number; y: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
+  // ACP chats in the strip need their own status source: the work-state
+  // snapshot endpoint only knows terminal sessions, and chat permissions have
+  // no tab-level signal otherwise. One list query serves every chat tab.
+  const hasAcpTabs = tabs.some((tab) => tab.runtime === "acp");
+  const acpList = useAcpSessionList(hasAcpTabs);
+  const acpById = useMemo(
+    () => new Map((acpList.data ?? []).map((summary) => [summary.id, summary] as const)),
+    [acpList.data],
+  );
+  const workStates = useMemo(() => {
+    if (acpById.size === 0) return terminalWorkStates;
+    const merged = new Map(terminalWorkStates);
+    for (const [id, summary] of acpById) {
+      const working =
+        summary.status === "running" || summary.status === "awaiting_permission" || summary.status === "initializing";
+      merged.set(id, { sessionId: id, state: working ? "working" : "idle", updatedAt: summary.updatedAt });
+    }
+    return merged;
+  }, [terminalWorkStates, acpById]);
+  const acpStatusFor = (tab: SessionTab): string | undefined => {
+    const summary = acpById.get(tab.id);
+    if (!summary) return undefined;
+    return summary.live || summary.status === "initializing" ? "running" : summary.status;
+  };
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
   );
@@ -275,7 +311,7 @@ export function SessionTabs({
     // Prefer the most recently used running session; fall back to the session
     // list when nothing is running anymore.
     const nextActive = getLatestRunningTab(nextTabs);
-    router.push(nextActive ? `/sessions/${nextActive.id}` : "/sessions");
+    router.push(nextActive ? sessionTabHref(nextActive) : "/sessions");
   }, [activeSessionId, router]);
 
   const handleDissolveSplit = useCallback((groupId: string) => {
@@ -556,6 +592,8 @@ export function SessionTabs({
                                   key={tab.id}
                                   tab={tab}
                                   workState={workStates.get(tab.id)?.state}
+                                  runtimeStatus={acpStatusFor(tab)}
+                                  pendingApprovals={acpById.get(tab.id)?.pendingPermissionCount}
                                   active={isFocused}
                                   inSplit={splitActive && !isFocused}
                                   now={now}
@@ -568,7 +606,9 @@ export function SessionTabs({
                                       : undefined
                                   }
                                   onToggleSplit={
-                                    onToggleSplitTab && !isFocused ? () => onToggleSplitTab(tab.id) : undefined
+                                    onToggleSplitTab && !isFocused && sessionTabSupportsSplit(tab)
+                                      ? () => onToggleSplitTab(tab.id)
+                                      : undefined
                                   }
                                   onClose={() => closeTab(tab.id)}
                                   onReorder={moveTab}
@@ -589,13 +629,15 @@ export function SessionTabs({
                       }
 
                       const tab = unit.tab;
-                      const active = tab.id === activeSessionId || pathname === `/sessions/${tab.id}`;
+                      const active = tab.id === activeSessionId || pathname === sessionTabHref(tab);
                       const inSplit = !active && Boolean(splitSessionIds?.has(tab.id));
                       return (
                         <SessionTabItem
                           key={tab.id}
                           tab={tab}
                           workState={workStates.get(tab.id)?.state}
+                          runtimeStatus={acpStatusFor(tab)}
+                          pendingApprovals={acpById.get(tab.id)?.pendingPermissionCount}
                           active={active}
                           inSplit={inSplit}
                           now={now}
@@ -603,7 +645,9 @@ export function SessionTabs({
                           closeLabel={t("sessions.closeTab")}
                           reorderLabel={t("sessions.reorderTab").replace("{session}", tab.label)}
                           onToggleSplit={
-                            onToggleSplitTab && !active ? () => onToggleSplitTab(tab.id) : undefined
+                            onToggleSplitTab && !active && sessionTabSupportsSplit(tab)
+                              ? () => onToggleSplitTab(tab.id)
+                              : undefined
                           }
                           onClose={() => closeTab(tab.id)}
                           onReorder={moveTab}
@@ -638,7 +682,8 @@ export function SessionTabs({
                   upsertSessionTab(tab);
                   notifySessionTabsChanged();
                 }
-                router.push(`/sessions/${id}`);
+                const target = tabs.find((entry) => entry.id === id);
+                router.push(id ? (target ? sessionTabHref(target) : `/sessions/${id}`) : "/sessions");
               }}
             />
           )}
@@ -665,6 +710,8 @@ function SessionTabItem({
   tab,
   projectColorDot,
   workState,
+  runtimeStatus,
+  pendingApprovals,
   active,
   inSplit = false,
   now,
@@ -679,6 +726,10 @@ function SessionTabItem({
   tab: SessionTab;
   projectColorDot?: string;
   workState?: SessionWorkState["state"];
+  /** Live status for tabs whose owner keeps it elsewhere (ACP chats). */
+  runtimeStatus?: string | undefined;
+  /** Permission prompts waiting on the user, shown as a warning badge. */
+  pendingApprovals?: number | undefined;
   active: boolean;
   inSplit?: boolean;
   now: number | null;
@@ -753,7 +804,7 @@ function SessionTabItem({
             style={{ backgroundColor: projectColorDot }}
           />
         ) : null}
-        <SessionWorkDot tab={tab} state={workState} />
+        <SessionWorkDot tab={runtimeStatus ? { ...tab, status: runtimeStatus } : tab} state={workState} />
         {/* Official CLI logo; fall back to the text short label for unknown CLIs.
             mcode renders its full app-icon tile (blue tile + white card + thin
             frame), so it gets one size step up here to match the visual weight
@@ -773,7 +824,7 @@ function SessionTabItem({
         )}
       </span>
       <Link
-        href={`/sessions/${tab.id}`}
+        href={sessionTabHref(tab)}
         draggable={false}
         aria-current={active ? "page" : undefined}
         className="min-w-0 flex-1 truncate"
@@ -783,11 +834,12 @@ function SessionTabItem({
             onNavigate();
           }
         }}
-        onMouseEnter={() => prefetchSessionData(queryClient, tab.id)}
+        onMouseEnter={() => prefetchSessionData(queryClient, tab)}
       >
         {text}
         {relativeSuffix ? <span className="text-muted-foreground">{relativeSuffix}</span> : null}
       </Link>
+      <AcpPendingBadge count={pendingApprovals ?? 0} />
       {onToggleSplit ? (
         <button
           type="button"
@@ -861,7 +913,7 @@ function OverflowTabsMenu({
             <DropdownMenuItem
               key={tab.id}
               onSelect={() => onNavigate(tab.id)}
-              onMouseEnter={() => prefetchSessionData(queryClient, tab.id)}
+              onMouseEnter={() => prefetchSessionData(queryClient, tab)}
             >
               <span className="flex min-w-0 items-center gap-2">
                 <SessionWorkDot tab={tab} state={workStates.get(tab.id)?.state} />
@@ -900,6 +952,27 @@ function SessionWorkDot({ tab, state }: { tab: SessionTab; state?: SessionWorkSt
 }
 
 /**
+ * "Waiting for you" on a chat tab: a permission prompt blocks the turn until
+ * the user answers, so the strip is the place it must be visible from another
+ * page.
+ */
+function AcpPendingBadge({ count }: { count: number }) {
+  const { t } = useLanguage();
+  if (count <= 0) return null;
+  const label = t("sessions.acpAwaitingApproval").replace("{count}", String(count));
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className="forgebadger-tabular-nums inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 text-[10px] font-medium text-warning"
+    >
+      <ShieldAlert className="size-2.5" aria-hidden="true" />
+      {count}
+    </span>
+  );
+}
+
+/**
  * "+" appended after a project's last tab: opens the CLI picker and creates a
  * new session for that project with the chosen CLI.
  */
@@ -934,9 +1007,10 @@ function NewCliSessionButton({
         open={open}
         onOpenChange={setOpen}
         onCreated={(session) => {
-          upsertSessionTab(sessionToTab(session));
+          const created = sessionToTab(session);
+          upsertSessionTab(created);
           notifySessionTabsChanged();
-          router.push(`/sessions/${session.id}`);
+          router.push(sessionTabHref(created));
         }}
       />
     </>

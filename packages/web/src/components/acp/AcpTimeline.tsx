@@ -47,6 +47,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useAcpCopy, type AcpCopy } from "./acp-copy";
 import { AcpDiffView } from "./AcpDiffView";
+import { AcpMessageImages } from "./AcpMessageImages";
 import {
   diffStats,
   formatDuration,
@@ -476,9 +477,12 @@ function UserBubble({ item }: { item: AcpUserItem }) {
   return (
     <div className="group flex justify-end">
       <div className="flex max-w-[85%] flex-col items-end gap-1">
-        <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-brand/15 bg-brand/[0.07] px-3.5 py-2 text-sm leading-relaxed text-foreground">
-          {item.text}
-        </div>
+        {item.images?.length ? <AcpMessageImages images={item.images} /> : null}
+        {item.text ? (
+          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-brand/15 bg-brand/[0.07] px-3.5 py-2 text-sm leading-relaxed text-foreground">
+            {item.text}
+          </div>
+        ) : null}
         <button
           type="button"
           aria-label="Copy"

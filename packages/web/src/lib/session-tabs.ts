@@ -8,6 +8,12 @@ export interface SessionTab {
   projectName?: string;
   aiTool?: string;
   status?: string;
+  /**
+   * Which surface the tab opens: a terminal session or an ACP conversation.
+   * Older stored tabs carry no value and are terminals, so this stays
+   * optional — no migration is needed.
+   */
+  runtime?: "terminal" | "acp";
   /** Most recent prompt line captured from terminal input, shown in the tab. */
   lastPrompt?: string;
   updatedAt: number;
@@ -31,15 +37,27 @@ export function sessionToTab(session: Session, now = Date.now()): SessionTab {
   const fallbackLabel = session.name
     || session.runtimeSessionName
     || `Session ${session.id.slice(0, 8)}`;
+  const runtime = session.runtime === "acp" ? "acp" as const : undefined;
   return {
     id: session.id,
     label: fallbackLabel,
+    // Terminals stay implicit: older stored tabs have no runtime value either.
+    ...(runtime ? { runtime } : {}),
     ...(session.projectId ? { projectId: session.projectId } : {}),
     ...(session.projectName ? { projectName: session.projectName } : {}),
     ...(session.aiTool ? { aiTool: session.aiTool } : {}),
     ...(session.status ? { status: session.status } : {}),
     updatedAt: now
   };
+}
+
+/**
+ * Detail route for a tab. Terminal sessions and ACP conversations live on
+ * different pages, so every navigation in the strip goes through here.
+ */
+export function sessionTabHref(tab: Pick<SessionTab, "id" | "runtime">): string {
+  const id = encodeURIComponent(tab.id);
+  return tab.runtime === "acp" ? `/sessions/acp/${id}` : `/sessions/${id}`;
 }
 
 export function readSessionTabs(storage: BrandStorage = window.localStorage): SessionTab[] {
@@ -337,4 +355,14 @@ function isSessionTab(value: unknown): value is SessionTab {
   if (typeof value !== "object" || value === null) return false;
   const tab = value as Partial<SessionTab>;
   return typeof tab.id === "string" && typeof tab.label === "string" && typeof tab.updatedAt === "number";
+}
+
+/**
+ * Whether a tab may join a split workspace. Splits render PTY panes, so an ACP
+ * conversation cannot join until that view can host a chat. Every gate (tab
+ * strip affordance, drop target, board action) asks this one question so
+ * opening the door later is a single change here.
+ */
+export function sessionTabSupportsSplit(tab: Pick<SessionTab, "runtime">): boolean {
+  return tab.runtime !== "acp";
 }

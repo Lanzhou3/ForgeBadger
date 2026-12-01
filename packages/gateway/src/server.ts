@@ -154,6 +154,8 @@ export function createServer(deps: ServerDeps): express.Express {
   // blocks (multi-MB); keep the management API at the default body limit.
   // Workspace file edits can carry up to 1 MB of content (plus JSON overhead).
   app.use("/v1", express.json({ limit: "64mb" }));
+  // ACP prompts carry pasted images as inline base64 (up to 4 × 2 MB).
+  app.use("/api/v1/acp/sessions", express.json({ limit: "16mb" }));
   app.use("/api/v1/projects/*/workspace/file", express.json({ limit: "2mb" }));
   app.use("/api/v1/copilot/skills", express.json({ limit: "8mb" }));
   app.use(express.json());

@@ -51,8 +51,14 @@ export interface TimelineBase {
 
 export type AcpPermissionItem = Extract<AcpTimelineItem, { kind: "permission" }>;
 
+/** An image the user attached to a prompt; `data` is bare base64, no data: prefix. */
+export interface AcpImageRef {
+  mimeType: string;
+  data: string;
+}
+
 export type AcpTimelineItem =
-  | (TimelineBase & { kind: "user"; text: string })
+  | (TimelineBase & { kind: "user"; text: string; images?: AcpImageRef[] | undefined })
   | (TimelineBase & { kind: "agent"; text: string })
   | (TimelineBase & { kind: "thought"; text: string })
   | (TimelineBase & {
@@ -108,6 +114,7 @@ export interface AcpQueuedPrompt {
   id: string;
   text: string;
   createdAt: number;
+  images?: AcpImageRef[] | undefined;
 }
 
 export interface AcpUsage {

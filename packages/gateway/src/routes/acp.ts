@@ -15,7 +15,30 @@ const createSessionSchema = z
   })
   .strict();
 
-const promptSchema = z.object({ text: z.string().trim().min(1).max(32_000) }).strict();
+/** 2 MB of image bytes is ~2.8M base64 chars; the session route body limit allows four. */
+const MAX_IMAGE_BASE64_CHARS = 2_900_000;
+
+const promptSchema = z
+  .object({
+    text: z.string().trim().max(32_000).optional(),
+    images: z
+      .array(
+        z
+          .object({
+            mimeType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+            data: z
+              .string()
+              .min(1)
+              .max(MAX_IMAGE_BASE64_CHARS)
+              .regex(/^[A-Za-z0-9+/]+={0,2}$/, "image data must be base64"),
+          })
+          .strict(),
+      )
+      .max(4)
+      .optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.text || value.images?.length), "text or images is required");
 
 const permissionSchema = z
   .object({
@@ -99,8 +122,8 @@ export function createAcpRoutes(acpManager: AcpRuntimeManager): Router {
   router.post(
     "/sessions/:id/prompt",
     respond((req) => {
-      const { text } = promptSchema.parse(req.body ?? {});
-      return { session: acpManager.sendPrompt(userIdOf(req), param(req, "id"), text) };
+      const { text, images } = promptSchema.parse(req.body ?? {});
+      return { session: acpManager.sendPrompt(userIdOf(req), param(req, "id"), text ?? "", images ?? []) };
     }, "Invalid prompt input", 202),
   );
 

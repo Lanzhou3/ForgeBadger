@@ -290,13 +290,11 @@ export default function SessionsPage() {
   };
 
   const openSession = (session: Session) => {
-    if (session.runtime === "acp") {
-      router.push(sessionHref(session));
-      return;
-    }
+    // Both kinds open in the same tab strip; the tab's runtime decides which
+    // detail page it navigates to.
     upsertSessionTab(sessionToTab(session));
     notifySessionTabsChanged();
-    router.push(`/sessions/${session.id}`);
+    router.push(sessionHref(session));
   };
 
   const openLaunchForProject = (projectId: string, projectName: string) => {

@@ -18,6 +18,7 @@ import {
   setAcpMode,
   setAcpModel,
   stopAcpSession,
+  type AcpImageRef,
   type AcpSessionDetail,
 } from "@/lib/acp-api";
 import { FORGEBADGER_GATEWAY_CONNECTED, FORGEBADGER_GATEWAY_EVENT } from "@/lib/gateway-events";
@@ -92,7 +93,11 @@ export function useAcpSession(id: string) {
     sync();
   };
 
-  const send = useMutation({ mutationFn: (text: string) => sendAcpPrompt(id, text), onSuccess: sync, onError });
+  const send = useMutation({
+    mutationFn: (input: { text: string; images?: AcpImageRef[] }) => sendAcpPrompt(id, input.text, input.images ?? []),
+    onSuccess: sync,
+    onError,
+  });
   const cancel = useMutation({ mutationFn: () => cancelAcpTurn(id), onSuccess: sync, onError });
   const respond = useMutation({
     mutationFn: (input: { requestId: string; optionId?: string; decision?: "allow" | "reject" }) =>

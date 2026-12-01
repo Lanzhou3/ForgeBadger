@@ -4,6 +4,7 @@ import type {
   AcpCommand,
   AcpConfigOption,
   AcpErrorCode,
+  AcpImageRef,
   AcpPermissionItem,
   AcpPermissionOption,
   AcpPermissionState,
@@ -259,10 +260,12 @@ export function parseConfigOptions(raw: unknown): AcpConfigOption[] {
 
 function parseCommands(raw: unknown): AcpCommand[] {
   if (!Array.isArray(raw)) return [];
+  // OpenCode publishes ~200 commands (skills + plugins + builtins); the cap is
+  // only a guard against a pathological list, not a UI page size.
   return raw
     .map(asObj)
     .filter((item): item is Obj => Boolean(item && typeof item.name === "string"))
-    .slice(0, 200)
+    .slice(0, 1000)
     .map((item) => {
       const input = asObj(item.input);
       return {
@@ -376,15 +379,23 @@ export class AcpSessionState {
     return this.record.timeline[this.record.timeline.length - 1];
   }
 
-  startTurn(text: string): string {
+  startTurn(text: string, images: readonly AcpImageRef[] = []): string {
     const turnId = randomUUID();
     const rev = this.bump();
     this.record.activeTurnId = turnId;
     this.record.turnStartedAt = Date.now();
     this.record.turnCount += 1;
     this.record.lastPrompt = deriveTitle(text);
-    if (!this.record.title) this.record.title = deriveTitle(text);
-    this.push({ kind: "user", id: randomUUID(), rev, turnId, createdAt: Date.now(), text });
+    if (!this.record.title && text) this.record.title = deriveTitle(text);
+    this.push({
+      kind: "user",
+      id: randomUUID(),
+      rev,
+      turnId,
+      createdAt: Date.now(),
+      text,
+      ...(images.length > 0 ? { images: images.map((image) => ({ ...image })) } : {}),
+    });
     return turnId;
   }
 
@@ -633,8 +644,13 @@ export class AcpSessionState {
     }
   }
 
-  enqueue(text: string): AcpQueuedPrompt {
-    const item = { id: randomUUID(), text, createdAt: Date.now() };
+  enqueue(text: string, images: readonly AcpImageRef[] = []): AcpQueuedPrompt {
+    const item = {
+      id: randomUUID(),
+      text,
+      createdAt: Date.now(),
+      ...(images.length > 0 ? { images: images.map((image) => ({ ...image })) } : {}),
+    };
     this.record.queue.push(item);
     this.touch(true);
     return item;

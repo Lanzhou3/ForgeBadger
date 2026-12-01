@@ -22,6 +22,7 @@ import { AcpSessionStore } from "./acp-store.js";
 import type {
   AcpAgentInfo,
   AcpErrorCode,
+  AcpImageRef,
   AcpSessionDetail,
   AcpSessionStatus,
   AcpSessionSummary,
@@ -614,20 +615,20 @@ export class AcpRuntimeManager {
 
   // ── turns ──────────────────────────────────────────────────────────────
 
-  sendPrompt(userId: string, sessionId: string, text: string): AcpSessionSummary {
+  sendPrompt(userId: string, sessionId: string, text: string, images: readonly AcpImageRef[] = []): AcpSessionSummary {
     const entry = this.requireOwned(userId, sessionId);
     const trimmed = text.trim();
-    if (!trimmed) {
-      throw new AcpRuntimeError(400, "ACP_EMPTY_PROMPT", "Prompt text is required");
+    if (!trimmed && images.length === 0) {
+      throw new AcpRuntimeError(400, "ACP_EMPTY_PROMPT", "Prompt text or an image is required");
     }
     const status = entry.state.record.status;
     if (!entry.client && status !== "initializing") {
       throw new AcpRuntimeError(409, "ACP_SESSION_INACTIVE", "This chat is stopped; resume it first");
     }
     if (status === "idle" && entry.client && entry.state.record.queue.length === 0) {
-      this.runTurn(entry, trimmed);
+      this.runTurn(entry, trimmed, images);
     } else {
-      entry.state.enqueue(trimmed);
+      entry.state.enqueue(trimmed, images);
       this.changed(entry);
     }
     return this.summary(entry);
@@ -645,22 +646,28 @@ export class AcpRuntimeManager {
   private drainQueue(entry: Entry): void {
     if (entry.state.record.status !== "idle" || !entry.client) return;
     const next = entry.state.dequeue();
-    if (next) this.runTurn(entry, next.text);
+    if (next) this.runTurn(entry, next.text, next.images ?? []);
   }
 
-  private runTurn(entry: Entry, text: string): void {
+  private runTurn(entry: Entry, text: string, images: readonly AcpImageRef[] = []): void {
     const client = entry.client;
     const state = entry.state;
     const remoteSessionId = state.record.remoteSessionId;
     if (!client || !remoteSessionId) return;
-    const turnId = state.startTurn(text);
+    const turnId = state.startTurn(text, images);
     state.setStatus("running");
     this.setWork(entry, "working");
     this.changed(entry);
     client
       .request<{ stopReason?: string } | null>(
         "session/prompt",
-        { sessionId: remoteSessionId, prompt: [{ type: "text", text }] },
+        {
+          sessionId: remoteSessionId,
+          prompt: [
+            ...(text ? [{ type: "text", text }] : []),
+            ...images.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
+          ],
+        },
         TURN_TIMEOUT_MS,
       )
       .then(

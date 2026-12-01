@@ -1,15 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowDown,
-  ArrowLeft,
   ChevronRight,
   Copy,
-  GitBranch,
   KeyRound,
   Loader2,
   MoreHorizontal,
@@ -22,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { SessionTabs } from "@/components/session-tabs";
 import { CliBrandIcon } from "@/components/cli-brand-icon";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -32,18 +31,27 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { SessionInspectorPanel } from "@/components/sessions/session-inspector-panel";
+import { SessionQuotaStrip, supportsProviderQuota } from "@/components/sessions/provider-quota-panel";
 import { createSession, type RuntimeAdapterId } from "@/lib/api";
-import type { AcpSessionDetail, AcpSessionStatus } from "@/lib/acp-api";
+import type { AcpImageRef, AcpSessionDetail, AcpSessionStatus } from "@/lib/acp-api";
+import { createAcpSession } from "@/lib/acp-api";
+import { notifySessionTabsChanged, sessionToTab, upsertSessionTab } from "@/lib/session-tabs";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAcpCopy, type AcpCopy } from "./acp-copy";
+import { acpSummaryToBoardSession } from "./acp-board";
+import { buildHostCommands } from "./acp-host-commands";
+import { AcpChangesPanel } from "./AcpChangesPanel";
 import { AcpComposer } from "./AcpComposer";
-import { AcpSidePanel } from "./AcpSidePanel";
+import { AcpMessageImages } from "./AcpMessageImages";
+import { collectTouchedFiles } from "./acp-timeline-model";
 import { AcpTimeline, type PermissionDecision } from "./AcpTimeline";
 import { useAcpSession } from "./use-acp-session";
 
 const PANEL_PREF_KEY = "forgebadger.acp.sidePanel";
+/** Matches the shared SessionInspectorPanel's aside/sheet breakpoint. */
+const DESKTOP_QUERY = "(min-width: 1024px)";
 
 export function acpStatusMeta(status: AcpSessionStatus, c: AcpCopy) {
   switch (status) {
@@ -70,29 +78,59 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
   const detail = query.data;
 
   const [draft, setDraft] = useState("");
-  const [optimistic, setOptimistic] = useState<{ text: string; turnCount: number } | null>(null);
-  const [panelOpen, setPanelOpen] = useState(true);
-  const [mobilePanel, setMobilePanel] = useState(false);
+  const [images, setImages] = useState<AcpImageRef[]>([]);
+  const [optimistic, setOptimistic] = useState<{ text: string; images: AcpImageRef[]; turnCount: number } | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [now, setNow] = useState(() => Date.now());
+  const [composerHeight, setComposerHeight] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerObserver = useRef<ResizeObserver | null>(null);
 
-  useEffect(() => {
-    const saved = window.localStorage.getItem(PANEL_PREF_KEY);
-    if (saved !== null) setPanelOpen(saved === "1");
+  // The composer grows with pasted images, queued chips and the status
+  // banner; the "jump to latest" pill sits just above whatever it is now.
+  // A callback ref (not an effect) because the composer only mounts after the
+  // session detail has loaded.
+  const measureComposer = useCallback((element: HTMLDivElement | null) => {
+    composerObserver.current?.disconnect();
+    composerObserver.current = null;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) setComposerHeight(entry.contentRect.height);
+    });
+    observer.observe(element);
+    composerObserver.current = observer;
   }, []);
-  const togglePanel = () => {
-    if (window.matchMedia?.("(min-width: 1280px)").matches) {
-      setPanelOpen((open) => {
-        window.localStorage.setItem(PANEL_PREF_KEY, open ? "0" : "1");
-        return !open;
-      });
-    } else {
-      setMobilePanel(true);
+  useEffect(() => () => composerObserver.current?.disconnect(), []);
+
+  // Same default as the terminal inspector: expanded on desktop unless the
+  // user collapsed it before; below that breakpoint the shared panel renders as
+  // a sheet, so it starts closed and the toggle opens it.
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") {
+      setPanelOpen(true);
+      return;
+    }
+    let stored: string | null = null;
+    try {
+      stored = window.localStorage.getItem(PANEL_PREF_KEY);
+    } catch {
+      // Storage access is optional.
+    }
+    setPanelOpen(window.matchMedia(DESKTOP_QUERY).matches && stored !== "0");
+  }, []);
+  const setPanel = (open: boolean) => {
+    setPanelOpen(open);
+    try {
+      window.localStorage.setItem(PANEL_PREF_KEY, open ? "1" : "0");
+    } catch {
+      // Persisting the pane preference is optional.
     }
   };
+  const togglePanel = () => setPanel(!panelOpen);
 
   const active = detail?.status === "running" || detail?.status === "awaiting_permission";
   useEffect(() => {
@@ -133,13 +171,40 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
 
   const onSend = (text: string) => {
     if (!detail) return;
-    if (detail.status === "idle" && detail.queue.length === 0) setOptimistic({ text, turnCount: detail.turnCount });
+    const attached = images;
+    if (detail.status === "idle" && detail.queue.length === 0) {
+      setOptimistic({ text, images: attached, turnCount: detail.turnCount });
+    }
     setDraft("");
+    setImages([]);
     setAtBottom(true);
-    send.mutate(text, { onError: () => { setOptimistic(null); setDraft(text); } });
+    send.mutate(
+      { text, images: attached },
+      {
+        onError: () => {
+          setOptimistic(null);
+          setDraft(text);
+          setImages(attached);
+        },
+      },
+    );
   };
 
   const onRespond = useCallback((decision: PermissionDecision) => respond.mutate(decision), [respond]);
+
+  // Landing here from a deep link, a notification or the board must leave a tab
+  // behind: the strip is how the user gets back to their other sessions. Writes
+  // are gated on the fields the strip renders so polling does not churn storage.
+  const syncedTabKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!detail) return;
+    const tab = sessionToTab(acpSummaryToBoardSession(detail));
+    const key = `${tab.id}|${tab.label}|${tab.status ?? ""}`;
+    if (syncedTabKey.current === key) return;
+    syncedTabKey.current = key;
+    upsertSessionTab(tab);
+    notifySessionTabsChanged();
+  }, [detail]);
 
   const openTerminal = async () => {
     if (!detail?.cliId) return;
@@ -150,6 +215,46 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
       toast.error(error instanceof Error ? error.message : c.actionFailed);
     }
   };
+
+  const openNewChat = async () => {
+    if (!detail) return;
+    try {
+      const created = await createAcpSession({ projectId: detail.projectId, agentId: detail.agentId });
+      router.push(`/sessions/acp/${created.id}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : c.createFailed);
+    }
+  };
+
+  // ACP leaves session lifecycle to the client, so the slash palette needs its
+  // own entries for the actions the adapters never advertise as commands.
+  const hostCommands = useMemo(
+    () =>
+      buildHostCommands(
+        {
+          live: detail?.live ?? false,
+          canResume: detail?.canResume ?? false,
+          cliId: detail?.cliId ?? null,
+          status: detail?.status ?? "idle",
+        },
+        {
+          stopTurn: c.cmdStopTurn,
+          stopSession: c.cmdStopSession,
+          resume: c.cmdResume,
+          newChat: c.cmdNewChat,
+          openTerminal: c.cmdOpenTerminal,
+        },
+        {
+          stopTurn: () => cancel.mutate(),
+          stopSession: () => stop.mutate(),
+          resume: () => resume.mutate(),
+          newChat: () => void openNewChat(),
+          openTerminal: () => void openTerminal(),
+        },
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [detail, c, cancel, stop, resume, router],
+  );
 
   if (query.isLoading) return <ConversationSkeleton />;
   if (!detail) {
@@ -166,83 +271,69 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
 
   const meta = acpStatusMeta(detail.status, c);
   const hasTurns = detail.timeline.some((item) => item.kind === "user") || optimistic !== null;
+  const touchedFiles = collectTouchedFiles(detail.timeline).length;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* Header */}
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 bg-background/80 px-3 backdrop-blur max-md:pl-16 md:px-4">
-        <Button asChild size="icon-sm" variant="ghost" className="shrink-0" aria-label={c.back}>
-          <Link href="/sessions">
-            <ArrowLeft className="size-4" />
-          </Link>
-        </Button>
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card shadow-xs">
-          <CliBrandIcon aiTool={detail.cliId ?? detail.agentId} className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-sm font-semibold text-foreground" title={detail.title || detail.agentLabel}>
-              {detail.title || detail.agentLabel}
-            </h1>
-            <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium", meta.pill)}>
+      {/* Same chrome row as a terminal session: the shared tab strip carries the
+          title, navigation and status, so chats and terminals are one list. */}
+      <SessionTabs
+        activeSessionId={detail.id}
+        trailing={
+          <>
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium",
+                meta.pill,
+              )}
+            >
               <span className={cn("size-1.5 rounded-full", meta.dot)} />
               {meta.label}
             </span>
-          </div>
-          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span className="truncate">{detail.projectName}</span>
-            <span aria-hidden="true">·</span>
-            <span className="shrink-0">{detail.agentLabel}</span>
-            {detail.workspaceBranch ? (
-              <span className="hidden min-w-0 items-center gap-1 truncate font-mono sm:inline-flex">
-                <span aria-hidden="true">·</span>
-                <GitBranch className="size-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{detail.workspaceBranch}</span>
-              </span>
-            ) : null}
-          </div>
-        </div>
-        <Button
-          size="icon-sm"
-          variant={panelOpen ? "secondary" : "ghost"}
-          aria-label={c.togglePanel}
-          title={c.togglePanel}
-          onClick={togglePanel}
-          className="shrink-0"
-        >
-          <PanelRight className="size-4" />
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="icon-sm" variant="ghost" aria-label="More" className="shrink-0">
-              <MoreHorizontal className="size-4" />
+            <Button
+              size="icon-sm"
+              variant={panelOpen ? "secondary" : "ghost"}
+              aria-label={c.togglePanel}
+              aria-pressed={panelOpen}
+              title={c.togglePanel}
+              onClick={togglePanel}
+              className="shrink-0"
+            >
+              <PanelRight className="size-4" />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-48">
-            <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(detail.workingDir)}>
-              <Copy className="size-3.5" />
-              {c.menuCopyPath}
-            </DropdownMenuItem>
-            {detail.cliId ? (
-              <DropdownMenuItem onSelect={() => void openTerminal()}>
-                <TerminalSquare className="size-3.5" />
-                {c.openTerminal}
-              </DropdownMenuItem>
-            ) : null}
-            {detail.live ? (
-              <DropdownMenuItem disabled={stop.isPending} onSelect={() => stop.mutate()}>
-                <Square className="size-3.5" />
-                {c.menuStop}
-              </DropdownMenuItem>
-            ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(true)}>
-              <Trash2 className="size-3.5" />
-              {c.menuDelete}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </header>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon-sm" variant="ghost" aria-label="More" className="shrink-0">
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-48">
+                <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(detail.workingDir)}>
+                  <Copy className="size-3.5" />
+                  {c.menuCopyPath}
+                </DropdownMenuItem>
+                {detail.cliId ? (
+                  <DropdownMenuItem onSelect={() => void openTerminal()}>
+                    <TerminalSquare className="size-3.5" />
+                    {c.openTerminal}
+                  </DropdownMenuItem>
+                ) : null}
+                {detail.live ? (
+                  <DropdownMenuItem disabled={stop.isPending} onSelect={() => stop.mutate()}>
+                    <Square className="size-3.5" />
+                    {c.menuStop}
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(true)}>
+                  <Trash2 className="size-3.5" />
+                  {c.menuDelete}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        }
+      />
 
       <div className="flex min-h-0 flex-1">
         {/* Conversation column */}
@@ -262,8 +353,13 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
                   <AcpTimeline detail={detail} now={now} onRespond={onRespond} respondPending={respond.isPending} />
                   {optimistic ? (
                     <div className="mt-7 flex justify-end">
-                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-brand/15 bg-brand/[0.07] px-3.5 py-2 text-sm leading-relaxed text-foreground opacity-70">
-                        {optimistic.text}
+                      <div className="flex max-w-[85%] flex-col items-end gap-1.5 opacity-70">
+                        {optimistic.images.length > 0 ? <AcpMessageImages images={optimistic.images} /> : null}
+                        {optimistic.text ? (
+                          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-brand/15 bg-brand/[0.07] px-3.5 py-2 text-sm leading-relaxed text-foreground">
+                            {optimistic.text}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   ) : null}
@@ -279,14 +375,15 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
                 setAtBottom(true);
                 scrollToBottom(true);
               }}
-              className="forgebadger-panel-pop absolute bottom-[calc(var(--acp-composer-h,140px)+8px)] left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-[11px] text-muted-foreground shadow-raised backdrop-blur hover:text-foreground"
+              className="forgebadger-panel-pop absolute left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 py-1 text-[11px] text-muted-foreground shadow-raised backdrop-blur hover:text-foreground"
+              style={{ bottom: `${composerHeight + 12}px` }}
             >
               <ArrowDown className="size-3" />
               {c.jumpLatest}
             </button>
           ) : null}
 
-          <div className="shrink-0 px-4 pb-4 md:px-6">
+          <div ref={measureComposer} className="shrink-0 px-4 pb-4 md:px-6">
             <div className="mx-auto w-full max-w-3xl space-y-2">
               <StatusBanner
                 detail={detail}
@@ -297,7 +394,9 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
               <AcpComposer
                 detail={detail}
                 draft={draft}
+                images={images}
                 onDraftChange={setDraft}
+                onImagesChange={setImages}
                 textareaRef={textareaRef}
                 onSend={onSend}
                 onCancel={() => cancel.mutate()}
@@ -305,6 +404,7 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
                 onSetMode={(id) => setMode.mutate(id)}
                 onSetModel={(id) => setModel.mutate(id)}
                 onSetConfig={(configId, value) => setConfig.mutate({ configId, value })}
+                hostCommands={hostCommands}
                 sending={send.isPending}
                 cancelling={cancel.isPending}
               />
@@ -312,18 +412,19 @@ export function AcpConversation({ sessionId }: { sessionId: string }) {
           </div>
         </div>
 
-        {/* Side panel */}
-        {panelOpen ? (
-          <aside className="hidden w-80 shrink-0 border-l border-border/70 bg-muted/[0.15] xl:block">
-            <AcpSidePanel detail={detail} />
-          </aside>
-        ) : null}
-        <Sheet open={mobilePanel} onOpenChange={setMobilePanel}>
-          <SheetContent side="right" className="w-[340px] p-0">
-            <SheetTitle className="sr-only">{c.togglePanel}</SheetTitle>
-            <AcpSidePanel detail={detail} />
-          </SheetContent>
-        </Sheet>
+        {/* Inspector: the same shell the terminal session uses (resizable,
+            width persisted, sheet below lg). */}
+        <SessionInspectorPanel
+          open={panelOpen}
+          onOpenChange={setPanel}
+          quotaStrip={
+            supportsProviderQuota(detail.cliId) ? <SessionQuotaStrip aiTool={detail.cliId} /> : undefined
+          }
+          gitContent={<AcpChangesPanel detail={detail} />}
+          gitCount={touchedFiles}
+          taskContent={null}
+          taskAvailable={false}
+        />
       </div>
 
       <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>

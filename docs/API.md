@@ -1205,7 +1205,7 @@ and survive Gateway restarts as `stopped` sessions that can be resumed.
 | `GET` | `/api/v1/acp/sessions` | Summaries (no timeline), most recent activity first. |
 | `POST` | `/api/v1/acp/sessions` | `{ projectId, agentId, workspaceMode?: "project" \| "worktree", prompt? }` → `201` with status `initializing`; the handshake runs in the background and `prompt` is queued until it finishes. `409 ACP_AGENT_NOT_INSTALLED` carries the install command in `message`. |
 | `GET` | `/api/v1/acp/sessions/:id?since=<revision>` | Detail. With `since`, `timeline` holds only items whose `rev` is newer and `timelineComplete` is `false`. |
-| `POST` | `/api/v1/acp/sessions/:id/prompt` | `{ text }` → `202`. Starts a turn when idle, otherwise appends to `queue`; never blocks for the turn. |
+| `POST` | `/api/v1/acp/sessions/:id/prompt` | `{ text?, images?: [{ mimeType, data }] }` → `202`; `text` or at least one image is required (≤4 images, each ≤2 MB decoded, bare base64, `image/png` \| `image/jpeg` \| `image/webp` \| `image/gif`; the route takes a 16 MB body). Starts a turn when idle, otherwise appends to `queue` with its images; never blocks for the turn. |
 | `DELETE` | `/api/v1/acp/sessions/:id/queue/:queueId` | Drop a queued prompt. |
 | `POST` | `/api/v1/acp/sessions/:id/permissions/:requestId` | `{ optionId }` (one of the request's options) or `{ decision: "allow" \| "reject" }`. |
 | `POST` | `/api/v1/acp/sessions/:id/cancel` | Answers open permission requests with `cancelled`, sends `session/cancel`, clears the queue. |
@@ -1215,7 +1215,7 @@ and survive Gateway restarts as `stopped` sessions that can be resumed.
 | `DELETE` | `/api/v1/acp/sessions/:id` | Stops and deletes the transcript. The worktree, if any, is left in place. |
 | `GET` | `/api/v1/acp/sessions/:id/git/changes` | Git status of the session's working directory. |
 
-Timeline items (`kind`): `user`, `agent`, `thought`, `tool` (title, `toolKind`,
+Timeline items (`kind`): `user` (`text`, optional `images`), `agent`, `thought`, `tool` (title, `toolKind`,
 `status`, `content` of `text`/`diff`/`terminal`/`resource`, `locations`,
 `rawInput`/`rawOutput`), `plan`, `permission` (`state`: `pending` →
 `approved`/`rejected`/`cancelled`/`expired`), `turn_end` (`stopReason`,
