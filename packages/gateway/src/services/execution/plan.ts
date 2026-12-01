@@ -124,7 +124,9 @@ export function planActions(state: PlanState): PlanAction[] {
     const settled = task.dispatch_status === 'completed' || task.dispatch_status === 'failed' || task.dispatch_status === 'ended';
     if (settled) {
       if (!task.verify_command) { actions.push(defer(task, 'evidence')); continue; }
-      if (task.verified_at !== null) { actions.push(defer(task, 'evidence')); continue; }
+      // A receipt, or a check that already ran for this attempt and did not pass:
+      // either way the lead decides, and the same command must not run again next pass.
+      if (task.verified_at !== null || task.verify_exit_code !== null) { actions.push(defer(task, 'evidence')); continue; }
       if (verifies <= 0) { actions.push(defer(task, 'limit')); continue; }
       verifies -= 1;
       actions.push({ kind: 'verify', taskId: task.id, seq: task.seq, command: task.verify_command });

@@ -211,6 +211,10 @@ export async function advanceFleetPlan(
         passed = true;
         store.appendJournal(fleetId, null, `Plan runner verified task ${action.taskId} and marked it passes.`, action.taskId);
       } else {
+        // Record the failed run so the next pass defers instead of re-running the
+        // same shell command every sweep. Verified_at stays null (no receipt):
+        // a new dispatch or a contract change clears the exit code again.
+        store.recordFailedVerification(fleetId, action.taskId, exitCode, `verify: ${action.command} exited ${exitCode}`);
         store.appendJournal(fleetId, null, `Plan runner verification of task ${action.taskId} exited ${exitCode}; the flagship decides what to change.`, action.taskId);
       }
       verified.push({ taskId: action.taskId, exitCode, passed });

@@ -15,7 +15,8 @@
 -- `blocked` is platform-owned: the lead cannot set it, and the sweep clears it back
 -- to `pending` when the reason disappears. No table holds a foreign key to
 -- fleet_tasks (fleet_events/fleet_timers/fleet_journal keep plain task ids), so the
--- rebuild cannot orphan rows; the three indexes are recreated exactly.
+-- rebuild cannot orphan rows; the three existing indexes are recreated exactly and
+-- a partial index on `blocked` rows is added for the sweep.
 
 CREATE TABLE fleet_tasks_rebuild (
  id text PRIMARY KEY NOT NULL,

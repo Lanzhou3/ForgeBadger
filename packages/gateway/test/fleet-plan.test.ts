@@ -125,10 +125,13 @@ describe('deterministic scheduler', () => {
   it('never re-verifies a task that already carries a receipt, and defers tasks with no check', () => {
     const tasks = [
       row({ id: 'verified', seq: 1, dispatch_status: 'completed', verify_command: 'pnpm test', verified_at: 10 }),
-      row({ id: 'no-check', seq: 2, dispatch_status: 'completed' })
+      row({ id: 'no-check', seq: 2, dispatch_status: 'completed' }),
+      // A check that already ran and failed for this attempt: the lead decides, the
+      // runner must not run the same shell command again on the next pass.
+      row({ id: 'red', seq: 3, dispatch_status: 'completed', verify_command: 'pnpm test', verify_exit_code: 2 })
     ];
-    const actions = planActions({ nodes: [{ taskId: 'verified' }, { taskId: 'no-check' }], tasks, running: 0, limit: 6 });
-    assert.deepEqual(actions.map(action => action.kind === 'defer' ? action.reason : action.kind), ['evidence', 'evidence']);
+    const actions = planActions({ nodes: [{ taskId: 'verified' }, { taskId: 'no-check' }, { taskId: 'red' }], tasks, running: 0, limit: 6 });
+    assert.deepEqual(actions.map(action => action.kind === 'defer' ? action.reason : action.kind), ['evidence', 'evidence', 'evidence']);
   });
 
   it('summarises a batch for the owner and the flagship', () => {
@@ -197,19 +200,32 @@ describe('plan runner', () => {
     assert.deepEqual(passed, [`${task.id}:plan: pnpm test exited 0`]);
   });
 
-  it('leaves a failed verification to the flagship', async () => {
+  it('leaves a failed verification to the flagship and does not run it again', async () => {
     const f = fixture();
     const task = f.store.addTask(f.fleetId, { description: 'Checked', acceptance: ['a'], verifyCommand: 'pnpm test', createdBy: 'owner' });
     f.store.setTaskDispatched(f.fleetId, task.id, randomUUID(), null);
     f.store.settleDispatch(task.id, 'completed');
     activate(f, [{ taskId: task.id }]);
     let passes = 0;
+    let runs = 0;
     const result = await advanceFleetPlan(f.deps, f.userId, f.fleetId, {
-      verify: async () => ({ exitCode: 2 }),
+      verify: async () => { runs += 1; return { exitCode: 2 }; },
       pass: async () => { passes += 1; }
     });
     assert.deepEqual([result.verified[0]!.exitCode, result.verified[0]!.passed, passes], [2, false, 0]);
     assert.ok(f.store.recentJournal(f.fleetId, 3).some(entry => entry.note.includes('exited 2; the flagship decides')));
+    // The failed run is recorded, so the next pass defers instead of re-running it.
+    const after = f.store.getTask(f.fleetId, task.id)!;
+    assert.deepEqual([after.verified_at, after.verify_exit_code, after.task_digest], [null, 2, null]);
+    const second = await advanceFleetPlan(f.deps, f.userId, f.fleetId, {
+      verify: async () => { runs += 1; return { exitCode: 2 }; },
+      pass: async () => { passes += 1; }
+    });
+    assert.deepEqual([second.status, runs], ['idle', 1]);
+    assert.deepEqual(second.deferred, [{ taskId: task.id, seq: 1, reason: 'evidence' }]);
+    // A fresh dispatch clears it, so the new attempt gets its check as usual.
+    f.store.setTaskDispatched(f.fleetId, task.id, randomUUID(), null);
+    assert.equal(f.store.getTask(f.fleetId, task.id)!.verify_exit_code, null);
   });
 });
 describe('plan preview', () => {

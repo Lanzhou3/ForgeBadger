@@ -2,8 +2,7 @@ import { z } from 'zod';
 import type { Database } from '../../../db/types.js';
 import { AgentError } from '../types.js';
 import { isFleetStore, workStore, loadScope, type WorkStore } from '../../execution/store.js';
-import { normalizeAcceptance, normalizeFileScope, parseAcceptance, type FleetStore, type FleetTaskRow } from '../../fleet/fleet-store.js';
-import { taskWorkspaceStatus } from '../../execution/task-worktree.js';
+import { normalizeAcceptance, normalizeFileScope } from '../../fleet/fleet-store.js';
 import { linkGoalTasksToBoard } from '../../execution/board.js';
 import { updateTaskStatus } from '../../execution/task-status.js';
 import type { AgentTool, AgentToolContext } from '../tool-registry.js';
@@ -49,30 +48,6 @@ const updateTaskInput = z.object({
 }).strict().refine(value => value.status !== undefined || value.acceptance !== undefined || value.maxAttempts !== undefined, { message: 'status, acceptance or maxAttempts is required' })
   .refine(value => value.evidence === undefined || value.status !== undefined, { message: 'evidence goes with a status' });
 
-
-/** A task with its own worktree (directory or kept branch) may only pass once that work is in the goal branch; otherwise the owner would merge a goal branch missing it. */
-async function assertTaskIntegrated(db: Database, userId: string, goalId: string, taskId: string): Promise<void> {
-  const goal = loadScope(db, userId, goalId);
-  if (!goal) return;
-  const state = await taskWorkspaceStatus(db, goal, taskId);
-  if (!state.exists && !state.lost) return;
-  if (state.integrated) return;
-  throw new AgentError('COPILOT_GOAL_TASK_NOT_INTEGRATED', state.lost
-    ? 'The worktree directory of this task is missing and its branch holds work that is not in the goal branch; run fleet_integrate_task (it restores the worktree) or re-dispatch the task, then mark it passes'
-    : `This task works in its own worktree and its changes are ${state.dirty ? 'not committed and ' : ''}not in the goal branch yet; run fleet_integrate_task first, then mark it passes`);
-}
-
-/** The lead replaces a task's criteria; a real change is journaled. */
-function setLeadAcceptance(store: FleetStore, fleetId: string, taskId: string, acceptance: string[], runId: unknown): FleetTaskRow {
-  const current = store.getTask(fleetId, taskId);
-  if (!current) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
-  const updated = store.setAcceptance(fleetId, taskId, acceptance);
-  if (updated.acceptance_json !== current.acceptance_json) {
-    const criteria = parseAcceptance(updated.acceptance_json).map((entry, index) => `${index + 1}. ${entry}`).join(' ');
-    store.appendJournal(fleetId, typeof runId === 'string' ? runId : null, `Lead set the acceptance criteria of task #${updated.seq}: ${criteria}`, taskId);
-  }
-  return updated;
-}
 
 export function goalIdForRun(context: AgentToolContext): string {
   const runId = context.runId;

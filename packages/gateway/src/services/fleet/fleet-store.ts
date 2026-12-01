@@ -379,7 +379,7 @@ export class FleetStore implements WorkStore {
     return this.db.transaction(() => inputs.map(task => this.insertTask(fleetId, {
       description: task.description, verifyCommand: task.verifyCommand, workItemId: task.workItemId,
       details: task.details, fileScope: task.fileScope, acceptance: task.acceptance, createdBy: 'lead',
-    dependsOn: task.dependsOn, maxAttempts: task.maxAttempts
+      dependsOn: task.dependsOn, maxAttempts: task.maxAttempts
     }))).immediate();
   }
 
@@ -427,6 +427,21 @@ export class FleetStore implements WorkStore {
     this.db.prepare(`UPDATE fleet_tasks SET verified_at=?, verify_exit_code=?, evidence=?, task_digest=?, verified_commit=?, updated_at=?
         WHERE user_id=? AND fleet_id=? AND id=?`)
       .run(now, exitCode, evidence, fleetTaskDigest(existing), binding?.commit ?? null, now, this.userId, fleetId, taskId);
+    return this.getTask(fleetId, taskId)!;
+  }
+
+  /**
+   * A check that ran and did not pass. Not a receipt (`verified_at` stays null), but
+   * it records that this attempt already ran its machine check, so the plan runner
+   * does not re-run the same command on every pass. A new dispatch or a contract
+   * change clears it like any other receipt.
+   */
+  recordFailedVerification(fleetId: string, taskId: string, exitCode: number, summary: string): FleetTaskRow {
+    const existing = this.getTask(fleetId, taskId);
+    if (!existing) throw new AgentError('COPILOT_NOT_FOUND', 'Task not found');
+    const evidence = existing.evidence?.trim() ? `${existing.evidence}\n${summary}` : summary;
+    this.db.prepare('UPDATE fleet_tasks SET verify_exit_code=?, evidence=?, updated_at=? WHERE user_id=? AND fleet_id=? AND id=?')
+      .run(exitCode, evidence, Date.now(), this.userId, fleetId, taskId);
     return this.getTask(fleetId, taskId)!;
   }
 
